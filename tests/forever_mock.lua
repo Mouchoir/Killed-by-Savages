@@ -248,6 +248,24 @@ for _, horde in ipairs(HORDE) do
 end
 Mock.HORDE = HORDE
 
+-- The guild's event log as the server keeps it: per guild, its last hundred
+-- lines, each with the server time it happened at.
+local guildLogs = {}
+Mock.guildLogs = guildLogs
+Mock.GUILD_LOG_KEPT = 100
+
+-- A line of a guild's log, now: "invite", "join", "promote", "demote",
+-- "remove" or "quit", with the client's two names and rank.
+function Mock.GuildEvent(guild, kind, player1, player2, rank)
+	local log = guildLogs[guild]
+	if not log then
+		log = {}
+		guildLogs[guild] = log
+	end
+	log[#log + 1] = { kind = kind, player1 = player1, player2 = player2, rank = rank, at = math.floor(server) }
+	while #log > Mock.GUILD_LOG_KEPT do table.remove(log, 1) end
+end
+
 -- The French client's answer to a whisper nobody can receive.
 local NOT_PLAYING = "Aucun joueur nommé '%s' ne joue actuellement."
 Mock.NOT_PLAYING = NOT_PLAYING
@@ -313,6 +331,7 @@ local function NewFrame(client, kind, name)
 	function methods.HookScript(self, handler, fn) self.scripts[handler] = fn end
 	function methods.Show(self) self.shown = true end
 	function methods.Hide(self) self.shown = false end
+	function methods.SetShown(self, shown) self.shown = shown and true or false end
 	function methods.IsShown(self) return self.shown end
 	function methods.IsVisible(self) return self.shown end
 	function methods.SetText(self, text)
@@ -499,7 +518,20 @@ function Mock.NewClient(spec)
 		env.geterrorhandler = function() return function(message) error(message, 0) end end
 		env.securecallfunction = function(fn, ...) return fn(...) end
 		env.securecall = function(fn, ...) return fn(...) end
-		env.hooksecurefunc = function() end
+		-- A hook runs after the function it watches, with the same arguments,
+		-- and what the function returned still reaches the caller.
+		env.hooksecurefunc = function(owner, name, hook)
+			if type(owner) == "string" then owner, name, hook = env, owner, name end
+			local original = owner[name]
+			if type(original) ~= "function" or type(hook) ~= "function" then error("hooksecurefunc(): nothing to hook") end
+			owner[name] = function(...)
+				local results = { original(...) }
+				hook(...)
+				return unpack(results, 1, table.maxn(results))
+			end
+		end
+		-- The call stack, as a test sets it: where a chat whisper came from.
+		env.debugstack = function() return client.stack end
 		env.strsplit = function(delimiter, text) return unpack((function()
 			local out = {}
 			for piece in (text .. delimiter):gmatch("(.-)" .. delimiter:gsub("%p", "%%%0")) do out[#out + 1] = piece end
@@ -706,8 +738,21 @@ function Mock.NewClient(spec)
 		env.GetBuildInfo = function() return "1.60.1", "70790", "Nov 4 2026", 16001 end
 		env.GetLocale = function() return st.locale end
 		env.C_AddOns = { GetAddOnMetadata = function(_, field) if field == "Version" then return client.version or "0.1.0-test" end end }
-		env.C_CVar = { GetCVar = function() return "0" end, GetCVarBool = function() return false end }
+		-- Console variables: what was set, else "0". The game keeps an enemy
+		-- nameplate distance of 60 at most here (a guess for Forever).
+		st.cvars = st.cvars or {}
+		env.C_CVar = {
+			GetCVar = function(name) return st.cvars[name] or "0" end,
+			GetCVarBool = function(name) return st.cvars[name] == "1" end,
+			SetCVar = function(name, value)
+				value = tostring(value)
+				if name == "nameplateMaxDistance" and (tonumber(value) or 0) > 60 then return false end
+				st.cvars[name] = value
+				return true
+			end,
+		}
 		env.GetCVar = env.C_CVar.GetCVar
+		env.SetCVar = env.C_CVar.SetCVar
 		env.InCombatLockdown = function() return st.combat == true end
 
 		-- The honor sentences of the French Forever client, as read in game.
@@ -760,7 +805,12 @@ function Mock.NewClient(spec)
 				return vector
 			end,
 			GetMapInfo = function(mapID) return { mapID = mapID, name = st.zone } end,
+			SetUserWaypoint = function(point) st.waypoint = point end,
 		}
+		env.UiMapPoint = { CreateFromCoordinates = function(mapID, x, y) return { uiMapID = mapID, x = x, y = y } end }
+		env.C_SuperTrack = { SetSuperTrackedUserWaypoint = function(on) st.superTracked = on end }
+		env.UnitInParty = function() return false end
+		env.UnitInRaid = function() return nil end
 
 		-- Group
 		env.IsInRaid = function() return st.group ~= nil and st.group.kind == "raid" end
@@ -829,17 +879,57 @@ function Mock.NewClient(spec)
 			if facts.effective ~= nil then return facts.effective end
 			return facts.level or 0
 		end
+		-- Enemy pets: st.petOwners[petGuid] is the owner's GUID. A pet unit is
+		-- of its owner's faction. The client tells the owner through a player
+		-- unit shown with the pet (st.ownerSecret: secret) or the pet's
+		-- tooltip (st.tooltipSecret: secret; st.noPetTooltip: no such line).
+		local function ownerOfPet(unit)
+			local guid = unitGuid(unit)
+			return guid and st.petOwners and st.petOwners[guid]
+		end
 		env.UnitFactionGroup = function(unit)
 			if unit == "player" then return "Alliance", "Alliance" end
 			local facts = factsOf(unit)
 			if facts then return facts.faction, facts.faction end
+			local owner = ownerOfPet(unit)
+			facts = owner and players[owner]
+			if facts then return facts.faction, facts.faction end
 		end
+		env.UnitIsOtherPlayersPet = function(unit) return ownerOfPet(unit) ~= nil end
+		env.UnitIsOwnerOrControllerOfUnit = function(owner, pet)
+			if st.ownerSecret then return SECRET end
+			local guid = ownerOfPet(pet)
+			return guid ~= nil and unitGuid(owner) == guid
+		end
+		env.UNITNAME_TITLE_PET = "Familier de %s"
+		env.UNITNAME_TITLE_MINION = "Serviteur de %s"
+		env.C_TooltipInfo = { GetUnit = function(unit)
+			local guid = unitGuid(unit)
+			if not guid then return nil end
+			if st.tooltipSecret then return SECRET end
+			local lines = { { leftText = guid } }
+			local owner = ownerOfPet(unit)
+			if owner and not st.noPetTooltip then
+				lines[2] = { leftText = env.UNITNAME_TITLE_PET:format(players[owner].name) }
+			end
+			return { lines = lines }
+		end }
 		env.UnitExists = function(unit) return unitGuid(unit) ~= nil end
 		env.UnitIsPlayer = function(unit)
 			local guid = unitGuid(unit)
 			return guid ~= nil and guid:find("^Player") ~= nil
 		end
 		env.UnitIsPVP = function() return true end
+		-- The character's own state after a death: st.dead (a corpse, the
+		-- spirit not released), st.ghost (released).
+		env.UnitIsDead = function(unit)
+			if unit == "player" then return st.dead == true end
+			return false
+		end
+		env.UnitIsGhost = function(unit)
+			if unit == "player" then return st.ghost == true end
+			return false
+		end
 		-- The rating of a unit the client knows: what the test gave the player
 		-- (facts.con, a number of the enum above), nothing otherwise.
 		env.C_PlayerInfo = { GetContentDifficultyCreatureForPlayer = function(unit)
@@ -861,11 +951,20 @@ function Mock.NewClient(spec)
 			end
 			return nil
 		end
+		-- The sex as the client numbers it: facts.sex when the test sets it
+		-- (1 for one the client does not know), else 2 (male). st.noSexByGuid:
+		-- GetPlayerInfoByGUID says 1, only a unit tells.
 		env.GetPlayerInfoByGUID = function(guid)
 			if rawequal(guid, SECRET) then error("bad argument #1 to 'GetPlayerInfoByGUID' (secret)") end
 			local facts = players[guid]
 			if not facts then return nil end
-			return facts.class:lower(), facts.class, facts.race, facts.race, 2, facts.name, facts.realm
+			local sex = st.noSexByGuid and 1 or (facts.sex or 2)
+			return facts.class:lower(), facts.class, facts.race, facts.race, sex, facts.name, facts.realm
+		end
+		env.UnitSex = function(unit)
+			if unit == "player" then return st.sex or 2 end
+			local facts = factsOf(unit)
+			return facts and (facts.sex or 2) or nil
 		end
 		env.GetGuildInfo = function(unit)
 			if unit == "player" then
@@ -913,6 +1012,36 @@ function Mock.NewClient(spec)
 			end,
 			IsGuildOfficer = function() return OFFICER_RANKS[rankOf(st.guid) or st.rank] == true end,
 		}
+		-- The event log: asked for, answered a moment later on an event, then
+		-- read line by line, the oldest first, each dated by its age as the
+		-- client gives it (whole years, months, days and hours). An invite
+		-- answers the first rank's name whoever was invited, a join an empty
+		-- string, as seen on Forever.
+		env.QueryGuildEventLog = function()
+			client.logAsks = (client.logAsks or 0) + 1
+			later(0.3, function()
+				local held = {}
+				for index, line in ipairs(st.guild and guildLogs[st.guild] or {}) do held[index] = line end
+				client.heldGuildLog, client.heldGuildLogAt = held, math.floor(server)
+				client.fire("GUILD_EVENT_LOG_UPDATE")
+			end)
+		end
+		env.GetNumGuildEvents = function() return client.heldGuildLog and #client.heldGuildLog or 0 end
+		env.GetGuildEventInfo = function(index)
+			local line = client.heldGuildLog and client.heldGuildLog[index]
+			if not line then return nil end
+			if st.secretGuildLog then return SECRET, SECRET, SECRET, SECRET, 0, 0, 0, 0 end
+			local hours = math.floor(math.max(0, math.floor(server) - line.at) / 3600)
+			local days = math.floor(hours / 24)
+			hours = hours - days * 24
+			local years = math.floor(days / 365)
+			days = days - years * 365
+			local months = math.floor(days / 30)
+			days = days - months * 30
+			local rank = line.rank or ""
+			if line.kind == "invite" then rank = RANKS[1] elseif line.kind == "join" then rank = "" end
+			return line.kind, line.player1, line.player2, rank, years, months, days, hours
+		end
 
 		-- PvP counters and the scoreboard
 		env.GetPVPSessionStats = function()
@@ -999,6 +1128,16 @@ function Mock.NewClient(spec)
 				deliver(client, prefix, text, channel, target)
 				return RESULT.Success
 			end,
+			-- A chat whisper, of the player or of any addon: nobody by that
+			-- name playing, and the server says so in the sender's chat.
+			SendChatMessage = function(text, chatType, _, target)
+				assert(type(text) == "string", "message must be a string")
+				if chatType ~= "WHISPER" then return end
+				for _, other in ipairs(clients) do
+					if other.online and other.state.name == target then return end
+				end
+				later(0.05, function() client.system(NOT_PLAYING:format(target)) end)
+			end,
 		}
 
 		-- Every file of the addon, in TOC order, with one shared namespace.
@@ -1040,6 +1179,8 @@ function Mock.NewClient(spec)
 
 	function client.login()
 		client.filters = {}
+		-- A new session holds no answer of the server's event log yet.
+		client.heldGuildLog = nil
 		boot()
 		client.online = true
 		-- A test seam: runs once the files are loaded, before any event.

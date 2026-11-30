@@ -6,12 +6,18 @@ local _, ns = ...
 -- classes chosen, among every enemy of the period: the boards hold them all,
 -- so that one far down the list is found too. No level there: a death does
 -- not say its killer's.
+--
+-- In the Savages look one board at a time, chosen on the left of the bar
+-- (the most killed, our killers), the face, race, class and level of each
+-- enemy, and the card of the one chosen: its numbers against the guild, its
+-- hunters, its victims, its bounty or a button to put one.
 --------------------------------------------------------------------------------
 
 local Theme = ns.Theme
 local Stats = ns.Stats
 local ListView = ns.ListView
 local Filters = ns.Filters
+local Look = ns.Look
 local L = ns.L
 
 local function VictimRows(period, bucket, filter)
@@ -19,7 +25,7 @@ local function VictimRows(period, bucket, filter)
 	for _, victim in ipairs(Stats.Victims(period, bucket, filter)) do
 		rows[#rows + 1] = {
 			rank = #rows + 1, name = victim.name or victim.tail, race = victim.race, class = ns.UI.ClassName(victim.class), classFile = victim.class,
-			count = victim.count, kb = victim.kb, by = victim.byCount,
+			count = victim.count, kb = victim.kb, by = victim.byCount, tail = victim.tail, level = victim.level,
 		}
 	end
 	return rows
@@ -32,7 +38,7 @@ local function KillerRows(period, bucket, filter)
 			rank = #rows + 1, name = killer.name or killer.key, race = killer.race,
 			class = killer.kind == "e" and L.TOOLTIP_PET or ns.UI.ClassName(killer.class),
 			classFile = killer.kind ~= "e" and killer.class or nil,
-			count = killer.count, victims = killer.victimCount,
+			count = killer.count, victims = killer.victimCount, tail = killer.kind ~= "e" and killer.tail or nil,
 		}
 	end
 	return rows
@@ -76,41 +82,268 @@ local function BuildBoards(frame, filterFn, searchable)
 	leftTitle:SetPoint("TOPLEFT", 0, -2 - top)
 	-- Each board is half the tab wide: 352 px of columns fit beside its
 	-- scrollbar in the 820 px window.
+	-- Since the bounties, the class is the name's colour and its column
+	-- shows the price on the enemy's head; a click puts one, or shows it.
+	local function Hunted(data)
+		if data.bountyId then
+			ns.UI.SelectBounty(data.bountyId)
+		elseif data.tail and ns.UI.OpenBountyForm then
+			ns.UI.OpenBountyForm({ tail = data.tail, name = data.name, class = data.classFile, race = data.race, level = data.level })
+		end
+	end
 	frame.victims = ListView.New(frame, {
-		{ key = "name", title = L.COL_ENEMY, width = 158, icon = "race", sort = "text" },
-		{ key = "class", title = L.COL_CLASS, width = 62, muted = true, classColor = "classFile" },
+		{ key = "name", title = L.COL_ENEMY, width = 158, icon = "race", sort = "text", classColor = "classFile" },
+		{ key = "bountyText", title = L.COL_BOUNTY, width = 62, align = "RIGHT", sort = "number", sortBy = "bountyCopper" },
 		{ key = "count", title = L.COL_KILLS, width = 46, align = "RIGHT", sort = "number", format = Theme.Number, tip = L.COL_HUNT_KILLS_TIP },
 		{ key = "kb", title = L.COL_KB_SHORT, width = 42, align = "RIGHT", sort = "number", format = Theme.Number },
 		{ key = "by", title = L.COL_BY, width = 44, align = "RIGHT", sort = "number", format = Theme.Number, tip = L.COL_BY_TIP },
-	}, { emptyText = L.EMPTY_HUNT, sortKey = "count" })
+	}, { emptyText = L.EMPTY_HUNT, sortKey = "count", onClick = Hunted })
 	frame.victims.panel:SetPoint("TOPLEFT", 0, -24 - top)
 	frame.victims.panel:SetPoint("BOTTOMRIGHT", frame, "BOTTOM", -6, 0)
 	local rightTitle = Theme.Divider(frame, L.HUNT_KILLERS, half - 12)
 	rightTitle:SetPoint("TOPRIGHT", 0, -2 - top)
 	frame.killers = ListView.New(frame, {
-		{ key = "name", title = L.COL_ENEMY, width = 170, icon = "race", sort = "text" },
-		{ key = "class", title = L.COL_CLASS, width = 62, muted = true, classColor = "classFile" },
+		{ key = "name", title = L.COL_ENEMY, width = 170, icon = "race", sort = "text", classColor = "classFile" },
+		{ key = "bountyText", title = L.COL_BOUNTY, width = 62, align = "RIGHT", sort = "number", sortBy = "bountyCopper" },
 		{ key = "count", title = L.COL_DEATHS, width = 56, align = "RIGHT", sort = "number", format = Theme.Number, tip = L.COL_HUNT_DEATHS_TIP },
 		{ key = "victims", title = L.COL_VICTIMS, width = 56, align = "RIGHT", sort = "number", format = Theme.Number, tip = L.COL_VICTIMS_TIP },
-	}, { emptyText = L.EMPTY_KILLERS, sortKey = "count" })
+	}, { emptyText = L.EMPTY_KILLERS, sortKey = "count", onClick = Hunted })
 	frame.killers.panel:SetPoint("TOPLEFT", frame, "TOP", 6, -24 - top)
 	frame.killers.panel:SetPoint("BOTTOMRIGHT", 0, 0)
 	frame.filterFn = filterFn
 end
-ns.UI.BuildBoards = BuildBoards
+
+-- The price on each enemy's head, when one is open.
+local function Priced(rows)
+	for _, row in ipairs(rows) do
+		local bounty = row.tail and ns.Bounty.ForTarget(row.tail)
+		row.bountyCopper = bounty and ns.Bounty.Pot(bounty) or -1
+		row.bountyText = bounty and ns.UI.Money(row.bountyCopper) or ""
+		row.bountyId = bounty and bounty.id or nil
+	end
+	return rows
+end
 
 local function RefreshBoards(frame, period, bucket)
 	local filter = frame.filterFn and frame.filterFn() or nil
-	frame.victimRows = VictimRows(period, bucket, filter)
-	frame.killerRows = KillerRows(period, bucket, filter)
+	frame.victimRows = Priced(VictimRows(period, bucket, filter))
+	frame.killerRows = Priced(KillerRows(period, bucket, filter))
 	frame.period = period
 	ShowBoards(frame)
 end
-ns.UI.RefreshBoards = RefreshBoards
+
+--------------------------------------------------------------------------------
+-- Savages
+--------------------------------------------------------------------------------
+
+-- The rows of the Savages boards: the same, with the face, the sex, the
+-- line under the name and the price as the list writes it.
+local function SavagesRows(period, bucket, filter)
+	local victims, killers = {}, {}
+	for _, victim in ipairs(Stats.Victims(period, bucket, filter)) do
+		victims[#victims + 1] = {
+			rank = #victims + 1, name = victim.name or victim.tail, race = victim.race, sex = victim.sex, class = ns.UI.ClassName(victim.class),
+			classFile = victim.class, count = victim.count, kb = victim.kb, by = victim.byCount, tail = victim.tail, key = victim.tail,
+			level = victim.level, subText = Look.EnemyLine(victim.race, victim.class, victim.level, victim.sex),
+		}
+	end
+	for _, killer in ipairs(Stats.Killers(period, bucket, filter)) do
+		local pet = killer.kind == "e"
+		killers[#killers + 1] = {
+			rank = #killers + 1, name = killer.name or killer.key, race = killer.race, sex = killer.sex,
+			class = pet and L.TOOLTIP_PET or ns.UI.ClassName(killer.class), classFile = not pet and killer.class or nil,
+			count = killer.count, victims = killer.victimCount, tail = not pet and killer.tail or nil, key = killer.key,
+			subText = pet and L.TOOLTIP_PET or Look.EnemyLine(killer.race, killer.class, nil, killer.sex),
+		}
+	end
+	for _, rows in ipairs({ victims, killers }) do
+		for _, row in ipairs(rows) do
+			local bounty = row.tail and ns.Bounty.ForTarget(row.tail)
+			row.bountyCopper = bounty and ns.Bounty.Pot(bounty) or -1
+			row.bountyId = bounty and bounty.id or nil
+			row.bountyText = ""
+			if bounty then
+				row.bountyText = ns.UI.Money(row.bountyCopper)
+				if bounty.mode == "k" then row.bountyText = L.LOOK_PER_KILL:format(row.bountyText) end
+			end
+		end
+	end
+	return victims, killers
+end
+
+local function Gold()
+	local r, g, b = Look.Rgb("gold")
+	return r, g, b, 11
+end
+
+local function EnemyColumn(width)
+	return { key = "name", title = L.COL_ENEMY, width = width, kind = "who", sort = "text",
+		face = function(data) return data.race, data.sex, data.classFile end, sub = function(data) return data.subText end }
+end
+
+-- Both boards in the same place, one shown: the bar applies to both.
+local function ShowBoardsSavages(frame)
+	ShowBoards(frame)
+	local list = frame.list or "victims"
+	if list == "killers" then
+		frame.victims.panel:Hide()
+		frame.killers.panel:Show()
+	else
+		frame.killers.panel:Hide()
+		frame.victims.panel:Show()
+	end
+	if frame.views then frame.views:Select(list) end
+end
+
+local function BuildSavages(frame)
+	frame.savages = true
+	frame.list = "victims"
+	frame.views = Look.Seg(frame, {
+		{ value = "victims", text = L.HUNT_MOST_KILLED }, { value = "killers", text = L.HUNT_KILLERS },
+	}, function(value)
+		frame.list = value
+		frame.sheetClosed = false
+		ns.UI.Refresh()
+	end)
+	frame.views.frame:SetPoint("TOPLEFT", 8, -2)
+	frame.filters = Filters.New(frame, { search = true, classes = true, searchTip = L.FILTER_SEARCH_TIP_ENEMIES,
+		placeholder = L.LOOK_SEARCH_ENEMIES, searchWidth = 170 }, { class = function(row) return row.classFile end },
+		function() ShowBoardsSavages(frame) end)
+	frame.filters.frame:SetPoint("TOPLEFT", frame.views.frame, "TOPRIGHT", 10, 2)
+	frame.filters.frame:SetPoint("TOPRIGHT", 0, 0)
+	local function Chosen(list)
+		return function(data) return frame.selected and frame.selected.list == list and frame.selected.key == data.key end
+	end
+	local function Choose(list)
+		return function(data)
+			frame.selected, frame.sheetClosed = { list = list, key = data.key }, false
+			ns.UI.Refresh()
+		end
+	end
+	frame.victims = ListView.New(frame, {
+		{ key = "rank", title = L.COL_RANK, width = 40, kind = "rank" },
+		EnemyColumn(250),
+		{ key = "bountyText", title = L.COL_BOUNTY, width = 96, kind = "text", sort = "number", sortBy = "bountyCopper", tone = Gold },
+		{ key = "count", title = L.COL_KILLS, width = 80, align = "RIGHT", kind = "num", sort = "number", format = Theme.Number, tip = L.COL_HUNT_KILLS_TIP },
+		{ key = "kb", title = L.COL_KB, width = 100, align = "RIGHT", kind = "num", sort = "number", format = Theme.Number },
+		{ key = "by", title = L.COL_BY, width = 80, align = "RIGHT", kind = "num", sort = "number", format = Theme.Number, tip = L.COL_BY_TIP },
+	}, { savages = true, emptyText = L.EMPTY_HUNT, sortKey = "count", selected = Chosen("victims"), onClick = Choose("victims") })
+	frame.killers = ListView.New(frame, {
+		{ key = "rank", title = L.COL_RANK, width = 40, kind = "rank" },
+		EnemyColumn(250),
+		{ key = "bountyText", title = L.COL_BOUNTY, width = 96, kind = "text", sort = "number", sortBy = "bountyCopper", tone = Gold },
+		{ key = "count", title = L.COL_DEATHS, width = 110, align = "RIGHT", kind = "num", sort = "number", format = Theme.Number, tip = L.COL_HUNT_DEATHS_TIP },
+		{ key = "victims", title = L.COL_VICTIMS, width = 110, align = "RIGHT", kind = "num", sort = "number", format = Theme.Number, tip = L.COL_VICTIMS_TIP },
+	}, { savages = true, emptyText = L.EMPTY_KILLERS, sortKey = "count", selected = Chosen("killers"), onClick = Choose("killers") })
+	for _, view in ipairs({ frame.victims, frame.killers }) do
+		view.panel:SetPoint("TOPLEFT", 0, -30)
+		view.panel:SetPoint("BOTTOMRIGHT", 0, 0)
+	end
+	frame.killers.panel:Hide()
+end
+
+local function RefreshSavages(frame, period, bucket)
+	local filter = frame.filterFn and frame.filterFn() or nil
+	frame.victimRows, frame.killerRows = SavagesRows(period, bucket, filter)
+	frame.period = period
+	local list = frame.list or "victims"
+	local rows = list == "killers" and frame.killerRows or frame.victimRows
+	-- The first of the board shown is chosen until another is clicked.
+	if not frame.selected or frame.selected.list ~= list then
+		frame.selected = rows[1] and { list = list, key = rows[1].key } or nil
+	end
+	ShowBoardsSavages(frame)
+end
+
+local function Sheet(frame, sheet, period, bucket)
+	local chosen = frame.savages and frame.selected
+	if not chosen then return false end
+	local rows = chosen.list == "killers" and frame.killerRows or frame.victimRows
+	for _, row in ipairs(rows or {}) do
+		if row.key == chosen.key then
+			Look.ShowEnemy(sheet, { tail = row.tail, name = row.name, race = row.race, sex = row.sex, class = row.classFile, level = row.level },
+				period, bucket)
+			return true
+		end
+	end
+	return false
+end
+
+-- An enemy of the Me tab's boards, on the Hunt tab with its card.
+function ns.UI.ShowHuntEnemy(list, key)
+	ns.UI.SelectTab("hunt")
+	local hunt = ns.UI.Frame() and ns.UI.Frame().tabFrames.hunt
+	if not (hunt and hunt.savages) then return end
+	hunt.list = list
+	hunt.selected = { list = list, key = key }
+	hunt.sheetClosed = false
+	if hunt.filters and hunt.filters:Active() then hunt.filters:Reset() end
+	ns.UI.Refresh()
+end
+
+-- The Me tab's two boards, side by side, each its own title inside it: the
+-- enemies I kill most, those who kill me. A click shows the enemy's card on
+-- the Hunt tab.
+local function BuildBoardsSavages(frame, filterFn)
+	frame.savages = true
+	frame.filterFn = filterFn
+	local function ClassColumn()
+		return { key = "class", title = L.COL_CLASS, width = 68, kind = "text", sort = "text",
+			tone = function(data)
+				if not data.classFile then return Look.Rgb("muted") end
+				local r, g, b = Theme.ClassColor(data.classFile)
+				return r, g, b, 11
+			end }
+	end
+	local function Name(width)
+		return { key = "name", title = L.COL_ENEMY, width = width, kind = "who", sort = "text", faceSize = 18,
+			face = function(data) return data.race, data.sex, data.classFile end }
+	end
+	frame.victims = ListView.New(frame, {
+		Name(162), ClassColumn(),
+		{ key = "count", title = L.COL_KILLS, width = 42, align = "RIGHT", kind = "num", sort = "number", format = Theme.Number },
+		{ key = "kb", title = L.COL_KB_SHORT, width = 44, align = "RIGHT", kind = "num", sort = "number", format = Theme.Number },
+	}, { savages = true, caption = L.HUNT_MOST_KILLED, emptyText = L.EMPTY_HUNT, sortKey = "count",
+		onClick = function(data) ns.UI.ShowHuntEnemy("victims", data.key) end })
+	frame.victims.panel:SetPoint("TOPLEFT", 0, 0)
+	frame.victims.panel:SetPoint("BOTTOMRIGHT", frame, "BOTTOM", -6, 0)
+	frame.killers = ListView.New(frame, {
+		Name(176), ClassColumn(),
+		{ key = "count", title = L.COL_DEATHS, width = 70, align = "RIGHT", kind = "num", sort = "number", format = Theme.Number },
+	}, { savages = true, caption = L.LOOK_MY_KILLERS, emptyText = L.EMPTY_KILLERS, sortKey = "count",
+		onClick = function(data) ns.UI.ShowHuntEnemy("killers", data.key) end })
+	frame.killers.panel:SetPoint("TOPLEFT", frame, "TOP", 6, 0)
+	frame.killers.panel:SetPoint("BOTTOMRIGHT", 0, 0)
+end
+
+local function RefreshBoardsSavages(frame, period, bucket)
+	local filter = frame.filterFn and frame.filterFn() or nil
+	frame.victimRows, frame.killerRows = SavagesRows(period, bucket, filter)
+	frame.period = period
+	ShowBoards(frame)
+end
+
+-- The boards for the Me tab, in the look of the board.
+function ns.UI.BuildBoards(frame, filterFn, searchable)
+	if Look.Active() then return BuildBoardsSavages(frame, filterFn) end
+	return BuildBoards(frame, filterFn, searchable)
+end
+
+function ns.UI.RefreshBoards(frame, period, bucket)
+	if frame.savages then return RefreshBoardsSavages(frame, period, bucket) end
+	return RefreshBoards(frame, period, bucket)
+end
 
 ns.UI.RegisterTab({
 	key = "hunt",
 	title = L.TAB_HUNT,
-	Build = function(frame) BuildBoards(frame, nil, true) end,
-	Refresh = RefreshBoards,
+	Build = function(frame)
+		if Look.Active() then return BuildSavages(frame) end
+		return BuildBoards(frame, nil, true)
+	end,
+	Refresh = function(frame, period, bucket)
+		if frame.savages then return RefreshSavages(frame, period, bucket) end
+		return RefreshBoards(frame, period, bucket)
+	end,
+	Sheet = Sheet,
 })

@@ -18,6 +18,7 @@ read_globals = {
 	"PanelTemplates_SelectTab", "PanelTemplates_DeselectTab", "PanelTemplates_SetNumTabs", "PanelTemplates_TabResize",
 	"Settings", "STANDARD_TEXT_FONT", "GameFontNormalHuge", "GameFontNormalLarge", "LOCALIZED_CLASS_NAMES_MALE",
 	"ChatFrame_AddMessageEventFilter", "ChatFrameUtil", "ERR_CHAT_PLAYER_NOT_FOUND_S",
+	"UnitIsOtherPlayersPet", "UnitIsOwnerOrControllerOfUnit", "C_TooltipInfo", "UnitIsDead", "UnitIsGhost",
 	"FCF_OpenNewWindow", "FCF_Close", "FCF_IsChatWindowIndexActive", "FCFDock_GetSelectedWindow",
 	"FCFDock_SelectWindow", "GENERAL_CHAT_DOCK", "GetChatWindowInfo", "NUM_CHAT_WINDOWS", "Constants", "C_UI", "ReloadUI",
 	"HideUIPanel", "SettingsPanel",
@@ -28,12 +29,17 @@ read_globals = {
 
 	-- Units and players
 	"UnitGUID", "UnitName", "UnitFullName", "GetUnitName", "UnitClass", "UnitRace", "UnitLevel", "UnitEffectiveLevel", "UnitFactionGroup",
-	"UnitExists", "UnitIsPlayer", "UnitIsPVP", "UnitTokenFromGUID", "GetPlayerInfoByGUID",
+	"UnitExists", "UnitIsPlayer", "UnitIsPVP", "UnitTokenFromGUID", "GetPlayerInfoByGUID", "UnitSex",
 	"GetRealmName", "GetNormalizedRealmName", "BNGetInfo",
 
 	-- Guild
 	"IsInGuild", "GetGuildInfo", "GetNumGuildMembers", "GetGuildRosterInfo", "GuildRoster", "C_GuildInfo",
 	"GuildControlGetRankFlags", "GuildControlGetNumRanks", "GuildControlGetRankName",
+	"QueryGuildEventLog", "GetNumGuildEvents", "GetGuildEventInfo",
+	"UnitInParty", "UnitInRaid", "UiMapPoint", "C_SuperTrack", "C_CVar", "GetCVar", "SetCVar", "C_NamePlate", "Screenshot",
+	"MailFrame", "MailFrameTab_OnClick", "MailFrameTab2", "SendMailNameEditBox", "SendMailSubjectEditBox", "SendMailMoney",
+	"MoneyInputFrame_SetCopper", "GetInboxNumItems", "GetInboxHeaderInfo", "SendMail", "GetSendMailMoney",
+	"TooltipDataProcessor", "GameTooltip_AddBlankLineToTooltip", "GetCursorPosition", "GLOBAL_MOUSE_DOWN",
 	"C_PlayerInfo", "Enum", "QuestDifficultyColors", "C_Texture",
 
 	-- PvP
@@ -45,7 +51,7 @@ read_globals = {
 	"RequestInspectHonorData", "InspectFrame",
 
 	-- Hidden messages
-	"C_ChatInfo",
+	"C_ChatInfo", "hooksecurefunc", "debugstack",
 }
 
 globals = {

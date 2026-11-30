@@ -164,6 +164,13 @@ local function IsEnemyDeath(death, killedGuids)
 	return faction == nil or faction == Identity.me.enemyFaction
 end
 
+-- The guild of a player the record names, and where it came from: the unit
+-- itself, a look a moment before, the book of the week (Identity.PlayerFacts).
+local function GuildOf(facts, counter)
+	ns.Count(counter .. (facts.guild and (facts.guildFrom or "unit") or "none"))
+	return facts.guild
+end
+
 local function VictimFields(facts)
 	if type(facts) ~= "table" or facts.kind ~= "Player" then return {} end
 	return {
@@ -172,6 +179,8 @@ local function VictimFields(facts)
 		vrace = Safe(facts.race) ~= SECRET and facts.race or nil,
 		vlevel = type(facts.level) == "number" and facts.level > 0 and facts.level or nil,
 		vcon = Identity.CONS[facts.con] and facts.con or nil,
+		vsex = Identity.Sex(facts.sex),
+		vguild = GuildOf(facts, "detect.victimGuild."),
 	}
 end
 
@@ -579,6 +588,20 @@ end
 -- Our deaths
 --------------------------------------------------------------------------------
 
+-- The last deaths to a pet, and how its owner was found or not: what tells,
+-- on Forever, whether the owner lookup works at all.
+local PET_OWNER_TRAIL = 10
+
+local function NotePetOwner(owner)
+	ns.Count("detect.petOwner." .. (owner and owner.how or "none"))
+	local debug = ns.db and ns.db.debug
+	if type(debug) ~= "table" then return end
+	local trail = type(debug.petOwner) == "table" and debug.petOwner or {}
+	debug.petOwner = trail
+	trail[#trail + 1] = { at = Util.Now(), how = owner and owner.how or "none", named = owner and owner.name ~= nil or false }
+	while #trail > PET_OWNER_TRAIL do table.remove(trail, 1) end
+end
+
 local function KillerFields(first)
 	local guid = first.sourceGUID
 	if type(guid) ~= "string" or guid == SECRET then return nil end
@@ -595,17 +618,126 @@ local function KillerFields(first)
 		-- unit the client knows (a target, a nameplate) as the recap is read.
 		fields.klevel = type(facts.level) == "number" and facts.level > 0 and facts.level or nil
 		fields.kcon = Identity.CONS[facts.con] and facts.con or nil
+		fields.ksex = Identity.Sex(facts.sex)
+		fields.kguild = GuildOf(facts, "detect.killerGuild.")
 		if fields.kname == nil and Safe(first.sourceName) ~= SECRET then fields.kname = Safe(first.sourceName) end
 		return fields
 	elseif kind == "Pet" then
-		-- The recap does not name a pet's owner; the pet's name is kept.
+		-- The recap does not name a pet's owner: the client may have told it
+		-- while the pet was a unit it knew (see Identity.PetOwner).
 		fields.kkind = "e"
 		fields.kname = Safe(first.sourceName) ~= SECRET and Safe(first.sourceName) or nil
+		local owner = Identity.PetOwner(guid)
+		if owner and owner.guid then
+			local facts = Identity.PlayerFacts(owner.guid)
+			fields.otail = facts.tail
+			fields.oname = Safe(facts.name) ~= SECRET and facts.name or owner.name
+			fields.oclass = Safe(facts.class) ~= SECRET and facts.class or nil
+			fields.orace = Safe(facts.race) ~= SECRET and facts.race or nil
+			fields.olevel = type(facts.level) == "number" and facts.level > 0 and facts.level or nil
+			fields.ocon = Identity.CONS[facts.con] and facts.con or nil
+			-- The player behind the pet: its sex and guild go where a
+			-- killer's do.
+			fields.ksex = Identity.Sex(facts.sex)
+			fields.kguild = GuildOf(facts, "detect.killerGuild.")
+		elseif owner then
+			fields.oname = owner.name
+		end
+		NotePetOwner(owner)
 		return fields
 	end
 	return nil
 end
 
+-- What dealt a hit of the recap, by its GUID: an enemy "player", a "pet",
+-- the character itself ("self": a curse that hurts its bearer, an item),
+-- the world ("env": a fall, drowning, lava; no source), anything else
+-- ("npc"), or "secret" when the client hides it.
+local function SourceOf(event)
+	if Safe(event.event) == "ENVIRONMENTAL_DAMAGE" then return "env" end
+	local guid = Safe(event.sourceGUID)
+	if guid == SECRET then return "secret" end
+	if type(guid) ~= "string" or guid == "" then return "env" end
+	if guid == Identity.me.guid then return "self" end
+	local kind = Util.GuidKind(guid)
+	if kind == "Player" then return "player" end
+	if kind == "Pet" then return "pet" end
+	return "npc"
+end
+
+local VIA = { npc = "n", env = "e", self = "s", secret = "u" }
+
+local function Stamp(event)
+	local at = Safe(event.timestamp)
+	if type(at) == "number" and at == at and at > -math.huge and at < math.huge then return at end
+	return nil
+end
+
+-- The recap's verdict: the hit whose source is the killer, and when the
+-- blow that killed was not that enemy's, what dealt it and how many
+-- seconds the enemy's hit came before. A blow by an enemy player or a pet
+-- is theirs. Any other blow (a creature, a fall, drowning, the character's
+-- own curse) makes the death a PvP one only when an enemy player or pet
+-- hit within Records.HIT_WINDOW seconds before it; the latest such hit
+-- names the killer. The recap keeps only the last hits, so an enemy's hit
+-- pushed out of it by others is not seen. nil, and the blow's source, for
+-- a death that is no PvP death.
+local function Judge(events)
+	local blow = events[1]
+	local source = SourceOf(blow)
+	if source == "player" or source == "pet" then return blow, nil, nil, source end
+	-- The moment of death, as Blizzard's recap frame takes it: the latest
+	-- hit of the recap.
+	local deathAt
+	for index = 1, #events do
+		local event = events[index]
+		local at = type(event) == "table" and not Util.IsSecretTable(event) and Stamp(event) or nil
+		if at and (not deathAt or at > deathAt) then deathAt = at end
+	end
+	if not deathAt then return nil, nil, nil, source end
+	local best, bestAt
+	for index = 2, #events do
+		local event = events[index]
+		if type(event) == "table" and not Util.IsSecretTable(event) then
+			local kind = SourceOf(event)
+			local at = Stamp(event)
+			if (kind == "player" or kind == "pet") and at and deathAt - at <= Records.HIT_WINDOW
+				and (not bestAt or at > bestAt) then
+				best, bestAt = event, at
+			end
+		end
+	end
+	if not best then return nil, nil, nil, source end
+	local after = math.max(0, math.min(Records.HIT_WINDOW, math.floor(deathAt - bestAt + 0.5)))
+	return best, VIA[source], after, source
+end
+
+-- A recap told apart from the next: its last hit's time, source and amount.
+-- nil when the client gives no time.
+local function RecapKey(events)
+	local blow = events[1]
+	local at = Stamp(blow)
+	if not at then return nil end
+	return ("%s|%s|%s"):format(tostring(at), tostring(Safe(blow.sourceGUID)), tostring(Safe(blow.amount)))
+end
+
+-- The last deaths read, and what their recap said: what tells, on Forever,
+-- how often a death is a PvP one only through an enemy's earlier hit, and
+-- whether the recap's times are readable at all.
+local DEATH_TRAIL = 10
+
+local function NoteDeath(entry)
+	local debug = ns.db and ns.db.debug
+	if type(debug) ~= "table" then return end
+	local trail = type(debug.deaths) == "table" and debug.deaths or {}
+	debug.deaths = trail
+	trail[#trail + 1] = entry
+	while #trail > DEATH_TRAIL do table.remove(trail, 1) end
+end
+
+-- true and the killer's fields, or true and nil for a death that is no PvP
+-- death, or false while the recap is not there yet; "stale" when the recap
+-- there is still the one of the death before.
 local function ReadRecap(death)
 	if not (C_DeathRecap and Fn(C_DeathRecap.GetRecapEvents)) then return true, nil end
 	if Get(C_DeathRecap.HasRecapEvents) ~= true then return false end
@@ -615,8 +747,32 @@ local function ReadRecap(death)
 	end
 	local first = events[1]
 	if type(first) ~= "table" or Util.IsSecretTable(first) then return true, nil end
-	local okRead, fields = pcall(KillerFields, first)
-	if not okRead then return true, nil end
+	-- The recap of the death before, still there: the client has not made
+	-- this one yet. Not seen in game; a guard, so a death to a creature
+	-- never takes the killer of the death before.
+	local okKey, key = pcall(RecapKey, events)
+	key = okKey and key or nil
+	local char = Char()
+	if key and key == char.lastRecap then return false, "stale" end
+	local okJudge, hit, via, after, source = pcall(Judge, events)
+	if not okJudge then return true, nil end
+	char.lastRecap = key
+	local entry = { at = death.t, events = #events, blow = source, stamped = Stamp(first) ~= nil }
+	if not hit then
+		entry.verdict = "pve"
+		NoteDeath(entry)
+		ns.Count("detect.deathNotPvp." .. tostring(source))
+		return true, nil
+	end
+	local okRead, fields = pcall(KillerFields, hit)
+	if not okRead or not fields then
+		entry.verdict = "unread"
+		NoteDeath(entry)
+		return true, nil
+	end
+	fields.via, fields.after = via, after
+	entry.verdict, entry.after = via and "after" or "pvp", after
+	NoteDeath(entry)
 	return true, fields
 end
 
@@ -630,10 +786,14 @@ function Detect.OnPlayerDead()
 		return
 	end
 	lastDeathAt = now
+	-- How long the character had been alive again, before the death is
+	-- noted: any death, a creature's or in a dungeon too, starts a new wait.
+	local alive = Detect.AliveFor(now)
+	Char().diedAt = now
 	local bucket = Bucket()
 	if not bucket then return end
 	-- The recap is readable in battlegrounds too; the position is not.
-	local death = { t = now, bucket = bucket, pos = Util.Position(), lifeHK = lastHK, sub = Get(GetSubZoneText) }
+	local death = { t = now, bucket = bucket, pos = Util.Position(), lifeHK = lastHK, sub = Get(GetSubZoneText), alive = alive }
 	local attempt = 0
 	local function try()
 		attempt = attempt + 1
@@ -643,10 +803,12 @@ function Detect.OnPlayerDead()
 				local record = {
 					type = "D", t = death.t, bucket = death.bucket, lifeHK = death.lifeHK or Detect.ReadLifeHK() or 0,
 					mapID = death.pos.mapID, x = death.pos.x, y = death.pos.y, sub = death.bucket == "b" and death.sub or nil,
+					alive = death.alive,
 				}
 				for key, value in pairs(fields) do record[key] = value end
 				Records.AppendOwn(record)
 				ns.Count("detect.death." .. fields.kkind)
+				if fields.via then ns.Count("detect.deathAfterHit." .. fields.via) end
 			else
 				ns.Count("detect.deathNotPvp")
 			end
@@ -654,11 +816,54 @@ function Detect.OnPlayerDead()
 		end
 		if attempt < #RECAP_DELAYS then
 			Util.After(RECAP_DELAYS[attempt + 1], "recap", try)
+		elseif fields == "stale" then
+			ns.Count("detect.recapStale")
 		else
 			ns.Count("detect.deathNoRecap")
 		end
 	end
 	Util.After(RECAP_DELAYS[1], "recap", try)
+end
+
+--------------------------------------------------------------------------------
+-- Revives
+--
+-- When the character last came back to life: from a ghost (PLAYER_UNGHOST,
+-- a corpse run or a spirit healer), or raised before releasing its spirit
+-- (PLAYER_ALIVE while no ghost; the same event fires as the spirit is
+-- released, a ghost then). Kept in the character's data, so a /reload
+-- loses nothing. A death then says how long the character had been alive
+-- again: a killer whose kills come again and again in the first minute
+-- waits by the body.
+--------------------------------------------------------------------------------
+
+-- Whole seconds alive since the last revive, at a death at time now. nil
+-- when no revive after the last death is known, or longer than an hour:
+-- nothing of camping then.
+function Detect.AliveFor(now)
+	local char = Char()
+	local revived, died = char.revivedAt, char.diedAt
+	if type(revived) ~= "number" or type(died) ~= "number" or revived < died then return nil end
+	local since = now - revived
+	if since < 0 or since > Records.ALIVE_MAX then return nil end
+	return math.floor(since)
+end
+
+function Detect.OnRevive(event)
+	if not started then return end
+	-- The spirit released: a ghost, not alive yet.
+	if Get(UnitIsGhost, "player") ~= false or Get(UnitIsDead, "player") ~= false then
+		ns.Count("detect.released")
+		return
+	end
+	local char = Char()
+	-- Alive again after a death noted, and only once for it.
+	if type(char.diedAt) ~= "number" or (type(char.revivedAt) == "number" and char.revivedAt >= char.diedAt) then
+		ns.Count("detect.reviveIgnored")
+		return
+	end
+	char.revivedAt = Util.Now()
+	ns.Count(event == "PLAYER_UNGHOST" and "detect.revive.ghost" or "detect.revive.raised")
 end
 
 --------------------------------------------------------------------------------
@@ -749,12 +954,16 @@ local function MatchRuns(guid, after, head)
 					if record.type == "K" then
 						run.kills = run.kills + 1
 					else
-						-- A journal from before 0.1.13 can hold a death twice in a row.
+						-- A journal from before 0.1.13 can hold a death twice in a
+						-- row; one from before 1.0.7 deaths to the character's own
+						-- blow, which are no PvP deaths.
 						local key = record.ktail or record.kname
-						if not (lastDeath and key == lastDeath.key and math.abs(record.t - lastDeath.t) <= DEATH_WINDOW) then
+						if Records.NotPvp(record, guid) then
+							key = nil
+						elseif not (lastDeath and key == lastDeath.key and math.abs(record.t - lastDeath.t) <= DEATH_WINDOW) then
 							run.deaths = run.deaths + 1
 						end
-						lastDeath = { key = key, t = record.t }
+						if key then lastDeath = { key = key, t = record.t } end
 					end
 				end
 			else
@@ -899,6 +1108,8 @@ ns.On("PARTY_KILL", Detect.OnPartyKill)
 ns.On("UNIT_DIED", Detect.OnUnitDied)
 ns.On("PLAYER_PVP_KILLS_CHANGED", Detect.OnKillsChanged)
 ns.On("PLAYER_DEAD", Detect.OnPlayerDead)
+ns.On("PLAYER_ALIVE", function() Detect.OnRevive("PLAYER_ALIVE") end)
+ns.On("PLAYER_UNGHOST", function() Detect.OnRevive("PLAYER_UNGHOST") end)
 ns.On("PVP_MATCH_COMPLETE", Detect.OnMatchComplete)
 ns.Hook("Login", Detect.Start)
 ns.Hook("EnteringWorld", Detect.OnEnteringWorld)

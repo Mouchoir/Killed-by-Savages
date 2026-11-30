@@ -3,12 +3,43 @@ local _, ns = ...
 --------------------------------------------------------------------------------
 -- Minimap button, through LibDataBroker and LibDBIcon so that button
 -- managers recognise it. Left click opens the board, right click the options.
+-- Its tooltip never shows the milestone; in the Savages look it says, as
+-- the design draws it, my kills and place this week and the guild's latest.
 --------------------------------------------------------------------------------
 
 local Util = ns.Util
 local Theme = ns.Theme
 local Stats = ns.Stats
 local L = ns.L
+
+-- "1st", "2nd", "21st", "12th"; "1re", "2e" in French.
+local function Ordinal(n)
+	if n == 1 then return L.LOOK_ORD_1 end
+	local last, tens = n % 10, n % 100
+	if tens < 11 or tens > 13 then
+		if last == 1 then return L.LOOK_ORD_ST:format(n) end
+		if last == 2 then return L.LOOK_ORD_ND:format(n) end
+		if last == 3 then return L.LOOK_ORD_RD:format(n) end
+	end
+	return L.LOOK_ORD_TH:format(n)
+end
+
+-- My player's kills and place this week, and the guild's latest kill.
+local function SavagesLines(tooltip)
+	for _, row in ipairs(Stats.Players("week", "all")) do
+		if row.me and (row.kills or 0) > 0 then
+			tooltip:AddLine(L.LOOK_MINIMAP_YOU:format(row.kills, Ordinal(row.rank or 0)), 0.93, 0.84, 0.66)
+		end
+	end
+	for _, item in ipairs(Stats.Feed(20, "all", "week")) do
+		local record = item.record
+		if record.type == "K" and type(record.vname) == "string" then
+			local ago = ns.UI and ns.UI.Ago and ns.UI.Ago(Util.Now() - (item.t or 0)) or ""
+			tooltip:AddLine(L.LOOK_MINIMAP_LAST:format(record.vname, ago), 0.93, 0.84, 0.66)
+			return
+		end
+	end
+end
 
 local Minimap = {}
 ns.MinimapButton = Minimap
@@ -41,6 +72,7 @@ local function Register()
 			if ok and guild then
 				tooltip:AddLine(L.MINIMAP_WEEK:format(guild.kills, guild.distinct), 0.93, 0.84, 0.66)
 			end
+			if ns.Look and ns.Look.Active() then Util.Guard("minimap-lines", SavagesLines, tooltip) end
 			-- Our own addon behind a guildmate's: said here too, in orange,
 			-- while the player wants to be reminded of it.
 			local newer = ns.Sync and ns.Sync.Reminder()

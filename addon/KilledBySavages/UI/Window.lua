@@ -7,17 +7,26 @@ local _, ns = ...
 -- a row of tabs under a bronze hairline, then the band: the enemies killed
 -- over the period, the guild's progress to its next milestone, and the
 -- period and bucket filters. Each tab fills the content area below.
+--
+-- In the Savages look (UI/Look.lua) the board is another shell: the rail on
+-- the left (the logo, one icon and label per tab, their counts, Options at
+-- the bottom), the header where the count of the period leads, the content
+-- right of the rail, and the card docked outside on the right. A tab whose
+-- head is its own (ownHead) takes the header's room too. The look is read
+-- when the board is built (Look.Freeze), once a session.
 --------------------------------------------------------------------------------
 
 local Util = ns.Util
 local Theme = ns.Theme
 local Stats = ns.Stats
+local Look = ns.Look
 local L = ns.L
 
 local UI = {}
 ns.UI = UI
 
 local WIDTH, HEIGHT = 820, 560
+local S_WIDTH, S_HEIGHT = 880, 580  -- the Savages board
 local TITLE_BAR = 21
 local PAD = Theme.PAD
 local BAND = 48
@@ -144,7 +153,11 @@ local function RefreshOutdated()
 	local n = #data.players
 	if n == 0 then
 		notice:Hide()
-		frame.footer:SetPoint("BOTTOMRIGHT", -PAD - 2, PAD - 7)
+		if frame.savages then
+			frame.footer:SetPoint("BOTTOMRIGHT", frame.footerArea, "BOTTOMRIGHT", 0, 0)
+		else
+			frame.footer:SetPoint("BOTTOMRIGHT", -PAD - 2, PAD - 7)
+		end
 		return
 	end
 	notice.count:SetText(tostring(n))
@@ -180,7 +193,11 @@ local function RefreshFooter(now)
 	if not frame or not frame.footer or not ns.Sync then return end
 	local status = ns.Sync.Status()
 	frame.footer:SetText(UI.SyncText(status))
-	frame.footer:SetTextColor(Theme.Color(status.phase == "busy" and "title" or "muted"))
+	if frame.savages then
+		frame.footer:SetTextColor(Look.Rgb(status.phase == "busy" and "gold" or "muted"))
+	else
+		frame.footer:SetTextColor(Theme.Color(status.phase == "busy" and "title" or "muted"))
+	end
 	local clock = Util.Clock()
 	if now or not outdatedAt or clock - outdatedAt >= OUTDATED_REFRESH then
 		outdatedAt = clock
@@ -247,6 +264,8 @@ local function BuildShell()
 	close:SetHitRectInsets(-4, -4, -4, -4)
 	-- HideUIPanel is blocked in combat; a plain Hide is not.
 	close:SetScript("OnClick", function() UI.Hide() end)
+	-- Bug / Suggestion, its twin on its left (see BugPanel).
+	if UI.BuildBugButton then Util.Guard("bug-button", UI.BuildBugButton, frame, close) end
 	if not close.GetNormalTexture or not close:GetNormalTexture() then
 		close:SetSize(22, 22)
 		local x = close:CreateFontString(nil, "OVERLAY", "GameFontNormal")
@@ -260,7 +279,8 @@ local function BuildShell()
 	local previous, previousRight
 	for _, key in ipairs(UI.tabOrder) do
 		local definition = UI.tabs[key]
-		local button = Theme.DarkButton(frame, definition.title, 104, 22)
+		-- Eight tabs since the bounties: 94 px each fit the window.
+		local button = Theme.DarkButton(frame, definition.title, 94, 22)
 		if definition.side == "right" then
 			if previousRight then
 				button:SetPoint("RIGHT", previousRight, "LEFT", -4, 0)
@@ -436,6 +456,314 @@ local function BuildShell()
 end
 
 --------------------------------------------------------------------------------
+-- The Savages shell
+--------------------------------------------------------------------------------
+
+local RAIL_WIDTH, RAIL_ITEM = 160, 32
+local HEAD_LEFT, HEAD_TOP, HEAD_WIDTH = 180, 30, 684
+local MS_WIDTH = 168              -- the milestone's thin bar
+
+-- One tab of the rail: its icon and label, its count, the claw marks and
+-- the red light of the tab chosen. The Options' in green.
+local function RailItem(parent, key)
+	local item = CreateFrame("Button", nil, parent)
+	item:SetSize(RAIL_WIDTH - 4, RAIL_ITEM)
+	item.key = key
+	item.rail = true
+	item.options = key == "options"
+	local lit = item:CreateTexture(nil, "BACKGROUND", nil, 0)
+	lit:SetPoint("TOPLEFT")
+	lit:SetPoint("BOTTOMLEFT")
+	lit:SetWidth(math.floor((RAIL_WIDTH - 4) * 0.8))
+	Look.Gradient(lit, "HORIZONTAL", "railOn", "railMid")
+	local fade = item:CreateTexture(nil, "BACKGROUND", nil, 0)
+	fade:SetPoint("TOPLEFT", lit, "TOPRIGHT")
+	fade:SetPoint("BOTTOMRIGHT")
+	Look.Gradient(fade, "HORIZONTAL", "railMid", "railOff")
+	item.lit, item.fade = lit, fade
+	local light = item:CreateTexture(nil, "HIGHLIGHT")
+	light:SetAllPoints()
+	light:SetColorTexture(1, 0.92, 0.78, 0.05)
+	local icon = item:CreateTexture(nil, "ARTWORK")
+	icon:SetSize(18, 18)
+	icon:SetPoint("LEFT", 12, 0)
+	local path = Look.ART.icons[key]
+	if path then icon:SetTexture(path) else icon:Hide() end
+	item.icon = icon
+	local label = Look.Text(item, 12, item.options and "teal" or "sand")
+	label:SetPoint("LEFT", icon, "RIGHT", 10, 0)
+	label:SetText(UI.tabs[key] and UI.tabs[key].title or key)
+	item.label = label
+	local badge = Look.Badge(item)
+	badge:SetPoint("LEFT", label, "RIGHT", 12, 0)
+	item.badge = badge
+	local slash = item:CreateTexture(nil, "OVERLAY")
+	slash:SetSize(24, 20)
+	slash:SetPoint("TOPRIGHT", -4, -6)
+	slash:SetTexture(Look.ART.slashes)
+	slash:SetAlpha(0.9)
+	slash:Hide()
+	item.slash = slash
+	function item:SetSelected(on)
+		self.selected = on and true or false
+		if on then
+			self.lit:Show()
+			self.fade:Show()
+			self.slash:Show()
+		else
+			self.lit:Hide()
+			self.fade:Hide()
+			self.slash:Hide()
+		end
+		local color = on and "bone" or (self.options and "teal" or "sand")
+		self.label:SetTextColor(Look.Rgb(color))
+		self.icon:SetVertexColor(Look.Rgb(color))
+		self.icon:SetAlpha((on or self.options) and 1 or 0.75)
+	end
+	function item:SetBadge(count)
+		self.badge:SetCount(count)
+	end
+	item:SetScript("OnClick", function() UI.SelectTab(key) end)
+	item:SetSelected(false)
+	return item
+end
+
+-- The rail: the guild's logo and the board's name, the tabs, Options at
+-- the bottom.
+local function BuildRail()
+	local rail = CreateFrame("Frame", nil, frame)
+	rail:SetPoint("TOPLEFT", 6, -28)
+	rail:SetSize(RAIL_WIDTH, S_HEIGHT - 34)
+	local shade = rail:CreateTexture(nil, "BACKGROUND", nil, 2)
+	shade:SetAllPoints()
+	shade:SetColorTexture(0, 0, 0, 0.30)
+	local edge = rail:CreateTexture(nil, "BORDER")
+	edge:SetWidth(1)
+	edge:SetPoint("TOPRIGHT")
+	edge:SetPoint("BOTTOMRIGHT")
+	edge:SetColorTexture(0.847, 0.78, 0.64, 0.12)
+	frame.rail = rail
+
+	-- The logo in its ring: bone outside, ink inside.
+	local brand = CreateFrame("Frame", nil, rail)
+	brand:SetPoint("TOPLEFT", 12, -12)
+	brand:SetSize(RAIL_WIDTH - 16, 46)
+	local ring = Look.Disc(brand, 54, "ring", "ARTWORK", 0)
+	ring:SetPoint("CENTER", brand, "LEFT", 23, 0)
+	local ink = Look.Disc(brand, 50, "ink", "ARTWORK", 1)
+	ink:SetPoint("CENTER", brand, "LEFT", 23, 0)
+	local logo = brand:CreateTexture(nil, "ARTWORK", nil, 2)
+	logo:SetSize(46, 46)
+	logo:SetPoint("LEFT", 0, 0)
+	logo:SetTexture(Look.ART.logo)
+	local name = Look.Text(brand, 21, "bone", true)
+	name:SetPoint("BOTTOMLEFT", brand, "LEFT", 56, -1)
+	name:SetText(L.LOOK_BRAND)
+	local tagline = Look.Text(brand, 10, "muted")
+	tagline:SetPoint("TOPLEFT", brand, "LEFT", 57, -3)
+	tagline:SetText(L.LOOK_BRAND_SUB)
+	rail.brand, rail.name, rail.tagline = brand, name, tagline
+
+	frame.tabButtons = {}
+	local y = -80
+	for _, key in ipairs(UI.tabOrder) do
+		local item = RailItem(rail, key)
+		if UI.tabs[key].side == "right" then
+			item:SetPoint("BOTTOMLEFT", 2, 14)
+		else
+			item:SetPoint("TOPLEFT", 2, y)
+			y = y - RAIL_ITEM
+		end
+		frame.tabButtons[key] = item
+	end
+end
+
+-- The header: the count of the period and since when, the milestone as a
+-- thin bar, the period and zone filters on the right, more discreet.
+local function BuildHeader()
+	local head = CreateFrame("Frame", nil, frame)
+	head:SetPoint("TOPLEFT", HEAD_LEFT, -HEAD_TOP)
+	head:SetSize(HEAD_WIDTH, 66)
+	frame.head = head
+	-- The Classic band's name: what looks at the numbers finds them there too.
+	frame.band = head
+
+	local number = Look.Text(head, 34, "bone", true)
+	number:SetPoint("TOPLEFT", 0, -1)
+	number:SetText("0")
+	head.number = number
+	local label = Look.Text(head, 13, "label")
+	label:SetPoint("TOPLEFT", number, "TOPRIGHT", 10, -6)
+	label:SetText(L.HEADER_ENEMIES_KILLED)
+	head.label = label
+	local since = Look.Text(head, 10, "muted")
+	since:SetPoint("TOPLEFT", label, "BOTTOMLEFT", 0, -3)
+	head.since = since
+
+	-- The milestone: a thin bar, the count and the next step after it.
+	local bar = CreateFrame("Frame", nil, head)
+	bar:SetPoint("TOPLEFT", 2, -46)
+	bar:SetSize(420, 10)
+	local back = bar:CreateTexture(nil, "BACKGROUND")
+	back:SetPoint("LEFT", 0, 0)
+	back:SetSize(MS_WIDTH, 4)
+	back:SetColorTexture(Look.Rgb("msBack"))
+	local fill = bar:CreateTexture(nil, "ARTWORK")
+	fill:SetPoint("LEFT", back, "LEFT", 0, 0)
+	fill:SetSize(1, 4)
+	Look.Gradient(fill, "HORIZONTAL", "msFrom", "msTo")
+	local text = Look.Text(bar, 10, "muted")
+	text:SetPoint("LEFT", back, "RIGHT", 10, 0)
+	bar.back, bar.fill, bar.text = back, fill, text
+	bar:EnableMouse(true)
+	bar:SetScript("OnEnter", function(self)
+		local milestone = Stats.Milestone()
+		if Theme.TooltipStart(self, L.MILESTONE_TITLE) then
+			Theme.TooltipLine(L.MILESTONE_NEXT:format(milestone.next))
+			Theme.TooltipLine(L.MILESTONE_DISTINCT:format(milestone.distinct))
+			Theme.TooltipLine(L.MILESTONE_SCOPE)
+			Theme.TooltipShow()
+		end
+	end)
+	bar:SetScript("OnLeave", Theme.TooltipHide)
+	head.bar = bar
+
+	local periods = Look.Seg(head, {
+		{ value = "week", text = L.PERIOD_WEEK }, { value = "last", text = L.PERIOD_LAST }, { value = "all", text = L.PERIOD_ALL },
+	}, function(value) UI.SetPeriod(value) end)
+	periods.frame:SetPoint("TOPRIGHT", head, "TOPRIGHT", 0, -6)
+	for _, button in ipairs(periods.buttons) do
+		Theme.Tip(button, function(self) return self.label:GetText() end, function(self) return UI.PeriodTip(self.value) end)
+	end
+	head.periods = periods
+	local buckets = Look.Seg(head, {
+		{ value = "w", text = L.BUCKET_WORLD }, { value = "b", text = L.BUCKET_BG }, { value = "all", text = L.BUCKET_ALL },
+	}, function(value) UI.SetBucket(value) end)
+	buckets.frame:SetPoint("TOPRIGHT", periods.frame, "BOTTOMRIGHT", 0, -6)
+	head.buckets = buckets
+end
+
+-- The footer, under the content: the sync on the left, the outdated notice
+-- on the right, as in Classic.
+local function BuildSavagesFooter()
+	local area = CreateFrame("Frame", nil, frame)
+	area:SetPoint("TOPLEFT", HEAD_LEFT, -(S_HEIGHT - 26))
+	area:SetSize(HEAD_WIDTH, 14)
+	frame.footerArea = area
+	local footer = Look.Text(frame, 10, "muted")
+	footer:SetPoint("BOTTOMLEFT", area, "BOTTOMLEFT", 0, 0)
+	footer:SetPoint("BOTTOMRIGHT", area, "BOTTOMRIGHT", 0, 0)
+	frame.footer = footer
+	local notice = CreateFrame("Frame", nil, frame)
+	notice:SetPoint("BOTTOMRIGHT", area, "BOTTOMRIGHT", 0, 0)
+	notice:SetHeight(14)
+	notice:EnableMouse(true)
+	notice.rest = Look.Text(notice, 10, "gold")
+	notice.rest:SetPoint("BOTTOMRIGHT", 0, 0)
+	notice.count = Look.Text(notice, 10, "gold")
+	notice.count:SetPoint("BOTTOMRIGHT", notice.rest, "BOTTOMLEFT", -3, 0)
+	notice.dots = {}
+	notice:SetScript("OnEnter", ShowOutdated)
+	notice:SetScript("OnLeave", Theme.TooltipHide)
+	notice:Hide()
+	frame.outdated = notice
+end
+
+local function BuildSavagesShell()
+	frame = CreateFrame("Frame", NAME, UIParent, "BackdropTemplate")
+	frame.savages = true
+	frame:SetSize(S_WIDTH, S_HEIGHT)
+	frame:SetToplevel(true)
+	frame:SetClampedToScreen(true)
+	frame:SetMovable(true)
+	frame:EnableMouse(true)
+	frame:RegisterForDrag("LeftButton")
+	frame:SetScript("OnDragStart", function(self) self:StartMoving() end)
+	frame:SetScript("OnDragStop", function(self)
+		self:StopMovingOrSizing()
+		SavePosition()
+	end)
+	frame:Hide()
+	-- The client's frame and title bar; the plain background inside.
+	Look.Frame(frame)
+
+	local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	title:SetPoint("TOPLEFT", 30, -4)
+	title:SetPoint("TOPRIGHT", -60, -4)
+	title:SetJustifyH("CENTER")
+	frame.title = title
+	local close = Theme.TryCreate("Button", nil, frame, { "UIPanelCloseButton" })
+	close:SetPoint("TOPRIGHT", 1, 0)
+	close:SetFrameLevel(frame:GetFrameLevel() + 20)
+	close:SetHitRectInsets(-4, -4, -4, -4)
+	close:SetScript("OnClick", function() UI.Hide() end)
+	frame.close = close
+	if UI.BuildBugButton then Util.Guard("bug-button", UI.BuildBugButton, frame, close) end
+	if not close.GetNormalTexture or not close:GetNormalTexture() then
+		close:SetSize(22, 22)
+		local x = close:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+		x:SetPoint("CENTER")
+		x:SetText("x")
+	end
+
+	BuildRail()
+	BuildHeader()
+
+	-- Content: right of the rail, under the header; for a tab whose head is
+	-- its own, from the header's top.
+	local content = CreateFrame("Frame", nil, frame)
+	content:SetPoint("TOPLEFT", HEAD_LEFT - 8, -102)
+	content:SetPoint("BOTTOMRIGHT", -16, 34)
+	frame.content = content
+	local full = CreateFrame("Frame", nil, frame)
+	full:SetPoint("TOPLEFT", HEAD_LEFT - 8, -HEAD_TOP)
+	full:SetPoint("BOTTOMRIGHT", -16, 34)
+	frame.contentFull = full
+	frame.tabFrames = {}
+
+	BuildSavagesFooter()
+
+	-- The card of what is chosen, docked on the right; its cross puts it
+	-- away until a row is chosen again.
+	frame.sheet = Look.NewCard(frame, function()
+		local tabFrame = frame.tabFrames[state.tab]
+		if tabFrame then tabFrame.sheetClosed = true end
+	end)
+
+	local sinceTick, sinceRoster = 0, 0
+	frame:SetScript("OnUpdate", function(_, elapsed)
+		elapsed = tonumber(elapsed) or 0
+		sinceTick = sinceTick + elapsed
+		sinceRoster = sinceRoster + elapsed
+		if sinceRoster >= ROSTER_REFRESH then
+			sinceRoster = 0
+			Util.Guard("roster", ns.Identity.RequestRoster)
+		end
+		if sinceTick >= 1 then
+			sinceTick = 0
+			Util.Guard("footer", RefreshFooter)
+		end
+	end)
+	if type(UISpecialFrames) == "table" then
+		table.insert(UISpecialFrames, NAME)
+	end
+	frame:SetScript("OnShow", function()
+		if Util.Fn(PlaySound) and type(SOUNDKIT) == "table" and SOUNDKIT.IG_CHARACTER_INFO_OPEN then
+			pcall(PlaySound, SOUNDKIT.IG_CHARACTER_INFO_OPEN)
+		end
+		if ns.Killfeed then Util.Guard("killfeed-remind", ns.Killfeed.Remind) end
+	end)
+	frame:SetScript("OnHide", function()
+		if Util.Fn(PlaySound) and type(SOUNDKIT) == "table" and SOUNDKIT.IG_CHARACTER_INFO_CLOSE then
+			pcall(PlaySound, SOUNDKIT.IG_CHARACTER_INFO_CLOSE)
+		end
+	end)
+	RestorePosition()
+	frame:SetScale(tonumber(Settings().scale) or 1)
+	return frame
+end
+
+--------------------------------------------------------------------------------
 -- Our own addon behind: a small dialog over the board
 --------------------------------------------------------------------------------
 
@@ -455,11 +783,21 @@ local function BuildUpdateDialog()
 	dialog:SetPoint("CENTER", frame, "CENTER", 0, 40)
 	dialog:SetFrameLevel(frame:GetFrameLevel() + 60)
 	dialog:EnableMouse(true)
-	Theme.Panel(dialog, 14, 4, { 0.10, 0.075, 0.05, 0.98 }, Theme.COLORS.lit)
-	Theme.Parchment(dialog, 0.12)
+	local savages = frame.savages
+	local Button = savages and function(parent, text, width, height) return Look.Button(parent, text, width, height) end or Theme.DarkButton
+	if savages then
+		Look.Dialog(dialog)
+	else
+		Theme.Panel(dialog, 14, 4, { 0.10, 0.075, 0.05, 0.98 }, Theme.COLORS.lit)
+		Theme.Parchment(dialog, 0.12)
+	end
 	local title = dialog:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
 	title:SetPoint("TOP", 0, -14)
 	title:SetTextColor(Theme.Color("gold"))
+	if savages then
+		Look.Font(title, 19, true)
+		title:SetTextColor(Look.Rgb("bone"))
+	end
 	title:SetText(L.UPDATE_DIALOG_TITLE)
 	local text = dialog:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 	text:SetPoint("TOPLEFT", 18, -42)
@@ -475,11 +813,11 @@ local function BuildUpdateDialog()
 	how:SetText(L.UPDATE_DIALOG_HOW)
 
 	-- Three buttons in a row, centred: 100 + 8 + 160 + 8 + 180 px.
-	local skip = Theme.DarkButton(dialog, L.UPDATE_SKIP, 160, 22)
+	local skip = Button(dialog, L.UPDATE_SKIP, 160, 22)
 	skip:SetPoint("BOTTOM", dialog, "BOTTOM", -40, 14)
-	local later = Theme.DarkButton(dialog, L.UPDATE_LATER, 100, 22)
+	local later = Button(dialog, L.UPDATE_LATER, 100, 22)
 	later:SetPoint("RIGHT", skip, "LEFT", -8, 0)
-	local never = Theme.DarkButton(dialog, L.UPDATE_NEVER, 180, 22)
+	local never = Button(dialog, L.UPDATE_NEVER, 180, 22)
 	never:SetPoint("LEFT", skip, "RIGHT", 8, 0)
 	later:SetScript("OnClick", function() dialog:Hide() end)
 	skip:SetScript("OnClick", function()
@@ -522,8 +860,11 @@ local function TabFrame(key)
 	if not definition then return nil end
 	local tabFrame = frame.tabFrames[key]
 	if not tabFrame then
-		tabFrame = CreateFrame("Frame", nil, frame.content)
+		-- In the Savages look a tab with a head of its own takes the header's room.
+		local area = (frame.savages and definition.ownHead) and frame.contentFull or frame.content
+		tabFrame = CreateFrame("Frame", nil, area)
 		tabFrame:SetAllPoints()
+		tabFrame.savages = frame.savages
 		tabFrame:Hide()
 		Util.Guard("tab-build:" .. key, definition.Build, tabFrame)
 		frame.tabFrames[key] = tabFrame
@@ -538,7 +879,10 @@ local function RefreshBadges()
 	for key, button in pairs(frame.tabButtons) do
 		local definition = UI.tabs[key]
 		local count = definition.Badge and definition.Badge() or 0
-		if count > 0 then
+		if button.rail then
+			-- The rail of the Savages look: a red pill after the label.
+			button:SetBadge(count)
+		elseif count > 0 then
 			local badge = button.badge
 			if not badge then
 				badge = CreateFrame("Frame", nil, button, "BackdropTemplate")
@@ -562,7 +906,53 @@ local function RefreshBadges()
 end
 UI.RefreshBadges = RefreshBadges
 
+-- The guild's name after the board's, unless the board's already says it.
+local function TitleText()
+	local guildName = ns.Identity.me.guild
+	if type(guildName) ~= "string" or guildName == "" or L.ADDON_NAME:lower():find(guildName:lower(), 1, true) then
+		guildName = nil
+	end
+	return L.ADDON_NAME .. (guildName and (" |cff998866" .. guildName .. "|r") or "")
+end
+
+-- The Savages header: the count of the period, since when, the milestone.
+-- A tab with a head of its own hides it.
+local function RefreshHeader()
+	local head = frame.head
+	local guild = Stats.Guild(state.period, state.bucket)
+	head.number:SetText(Theme.Number(guild.distinct))
+	local since = UI.PeriodText(state.period)
+	head.since:SetText(since ~= "" and since or L.PERIOD_ALL)
+	local milestone = Stats.Milestone()
+	head.bar.fill:SetWidth(math.max(1, math.floor(MS_WIDTH * milestone.progress)))
+	head.bar.text:SetText(L.LOOK_MILESTONE:format(Theme.Number(milestone.distinct), Theme.Number(milestone.next)))
+	head.periods:Select(state.period)
+	head.buckets:Select(state.bucket)
+	local definition = UI.tabs[state.tab]
+	if definition and definition.ownHead then head:Hide() else head:Show() end
+	frame.title:SetText(TitleText())
+end
+
+-- The card of the Savages look: what the tab shown says of its choice, or
+-- nothing (the tab has no card, nothing is chosen, or its cross was clicked).
+local function RefreshSheet()
+	local sheet = frame.sheet
+	if not sheet then return end
+	local definition = UI.tabs[state.tab]
+	local tabFrame = frame.tabFrames[state.tab]
+	local shown = false
+	if definition and definition.Sheet and tabFrame and tabFrame:IsShown() and not tabFrame.sheetClosed then
+		shown = definition.Sheet(tabFrame, sheet, state.period, state.bucket) == true
+	end
+	if shown then sheet:Show() else sheet:Hide() end
+end
+
+function UI.RefreshSheet()
+	if frame and frame.savages and frame:IsShown() then Util.Guard("sheet", RefreshSheet) end
+end
+
 local function RefreshBand()
+	if frame.savages then return RefreshHeader() end
 	local guild = Stats.Guild(state.period, state.bucket)
 	frame.band.number:SetText(Theme.Number(guild.distinct))
 	local milestone = Stats.Milestone()
@@ -590,6 +980,7 @@ function UI.Refresh()
 	if tabFrame and definition then
 		Util.Guard("tab-refresh:" .. state.tab, definition.Refresh, tabFrame, state.period, state.bucket)
 	end
+	if frame.savages then Util.Guard("sheet", RefreshSheet) end
 	Util.Guard("badges", RefreshBadges)
 	-- The dialog about a newer release leaves when the player no longer
 	-- wants to hear of it: the Options tab's box, unticked while it is up.
@@ -636,7 +1027,18 @@ function UI.Show()
 		if UI.tabs[settings.tab] then state.tab = settings.tab end
 		if settings.period == "week" or settings.period == "last" or settings.period == "all" then state.period = settings.period end
 		if settings.bucket == "w" or settings.bucket == "b" or settings.bucket == "all" then state.bucket = settings.bucket end
-		Util.Guard("window-build", BuildShell)
+		-- The look is read here, once: another one chosen later waits for a reload.
+		if Look.Freeze() then
+			if not Util.Guard("window-build", BuildSavagesShell) then
+				-- A board that could not be built in its look opens in Classic.
+				if frame then frame:Hide() end
+				frame = nil
+				Look.built = false
+				Util.Guard("window-build", BuildShell)
+			end
+		else
+			Util.Guard("window-build", BuildShell)
+		end
 		if not frame then return end
 	end
 	Util.Guard("roster", ns.Identity.RequestRoster)
@@ -653,6 +1055,8 @@ end
 
 function UI.Hide()
 	if frame then frame:Hide() end
+	-- A demo of the Tests panel ends with the board.
+	if ns.Bounty and ns.Bounty.demo then ns.Bounty.Demo(false) end
 end
 
 function UI.Toggle()

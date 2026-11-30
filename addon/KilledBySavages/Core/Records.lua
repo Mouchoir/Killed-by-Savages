@@ -12,6 +12,10 @@ local _, ns = ...
 --   K1  kill      seq;t;bucket;how;vtail;vname;vclass;vrace;vlevel;mapID;x;y;guild;lifeHK;sub;vcon
 --                 (vcon since 1.0.3: how the game rated the victim against
 --                 the author, T E F D I, or S for a level it hid; see Identity.Con)
+--                 ;vsex;vguild since 1.0.7, only when one of them is known:
+--                 the victim's sex as the client numbers it (2 male, 3
+--                 female) and the guild the victim was last seen in
+--                 (Identity.PlayerFacts). guild is the author's own.
 --   B1  backfill  the same fields: a kill the character's probe saw before
 --                 the addon's first count (see Import), counted like a kill
 --                 at its own time, but outside the chain: lifeHK repeats the
@@ -20,6 +24,18 @@ local _, ns = ...
 --   D1  death     seq;t;bucket;ktail;kname;kclass;krace;kkind;spell;mapID;x;y;lifeHK;sub;klevel;kcon
 --                 (klevel and kcon since 1.0.3: the killer's level and rating,
 --                 when the client still knew it as a unit)
+--                 ;alive;via;after;otail;oname;oclass;orace;olevel;ocon
+--                 since 1.0.7, only as far as one is there: alive is the
+--                 whole seconds the character had been alive again since its
+--                 last revive (up to an hour); via and after say the blow
+--                 that killed was no enemy's (n a creature, e the world: a
+--                 fall, drowning, s the character itself, u unreadable) and
+--                 how many seconds before it the killer named had hit, up to
+--                 ten; then the owner of a pet that killed, when the client
+--                 told it (otail empty when only its name is known)
+--                 ;ksex;kguild since 1.0.7, after all of those (written
+--                 empty to reach them): the sex and the guild of the player
+--                 behind the death, the killer or the pet's owner
 --   M1  match     seq;t;instanceID;duration;winner;hk;kb;deaths;honor;damage;healing;lifeHK;live;mapID;lines
 --   C1  backfill  the same fields: a match the probe saw before the addon's
 --                 first count, credited like a match, outside the chain
@@ -27,6 +43,24 @@ local _, ns = ...
 --   P1  profile   name;class;race;realm;playerKey;alias;level;baselineHK;lifeHK;version;role;main
 --                 (role since 1.0.1; main since 1.0.3: the tail of the player's
 --                 main character, "-" when its player names none)
+--                 ;sex since 1.0.7, when the client said it: 2 male, 3 female
+--
+-- Since 1.0.7, the bounties (see Bounty). Each adds no HK and carries the
+-- count the chain stands at, like a death. A bounty's id is the tail of the
+-- author of its first O1 and that record's seq ("1234-00ABCDEF.17"); a claim
+-- is the first kill record of a target's death, named by its author's tail
+-- and seq.
+--   O1  bounty    seq;t;lifeHK;ttail;tname;tclass;trace;tlevel;copper;days;mode;max;note;tsex
+--                 a price on an enemy player's head: copper up to 1000 gold,
+--                 days 1, 3, 7, 30, or 0 for life; mode 1 once, k each kill
+--                 (max kills paid: 3, 5 or 10); tsex when known. Its author
+--                 writing one again on its open bounty's target changes it
+--   U1  withdrawn seq;t;lifeHK;id
+--   G1  share     seq;t;lifeHK;id;copper      (0: taken back; the latest counts)
+--   V1  decision  seq;t;lifeHK;id;ctail;cseq;v   (the claim validated v or contested x)
+--   W1  witness   seq;t;lifeHK;ttail;mapID;x;y   (a bounty target seen dying close by, unhit)
+--   Y1  paid      seq;t;lifeHK;id;ctail;cseq;totail;copper;how   (how: m mail, t trade)
+--   R1  received  seq;t;lifeHK;id;ctail;cseq;fromtail;copper
 --
 -- A match record is the end-of-battleground scoreboard: my own row, then
 -- one line per guild teammate on the board (tail:name:kb:hk:deaths:honor,
@@ -49,6 +83,11 @@ Records.HOW = { kb = true, pet = true, grp = true, ast = true, unk = true, bg = 
 Records.MAX_LINES = 40
 Records.BUCKET = { w = true, b = true, u = true }
 Records.PAGE = 200
+Records.ALIVE_MAX = 3600         -- seconds alive since a revive worth writing
+-- A death whose blow was no enemy's (a creature, a fall, the character's
+-- own curse) is the enemy's who hit this many seconds before it at most.
+Records.HIT_WINDOW = 10
+Records.VIA = { n = true, e = true, s = true, u = true }
 -- No journal is that long: 270 records a day for ten years. A seq or a head
 -- above it is nobody's, whoever says it, and every loop over a journal is
 -- bounded by it.
@@ -57,6 +96,13 @@ local MAX_FUTURE = 300
 local MAX_LEVEL = 60
 local MAX_COUNT = 100000000     -- no lifetime count is that high
 local MAX_TEXT = 64             -- bytes of a name, a spell or a place
+
+-- The bounties' records, by type letter, and their bounds.
+Records.BOUNTY = { O = "O1", U = "U1", G = "G1", V = "V1", W = "W1", Y = "Y1", R = "R1" }
+Records.BOUNTY_DAYS = { [0] = true, [1] = true, [3] = true, [7] = true, [30] = true }
+Records.BOUNTY_MAX = { [3] = true, [5] = true, [10] = true }
+Records.MAX_COPPER = 1000 * 10000   -- a thousand gold
+Records.NOTE_MAX = 80               -- bytes of a bounty's note
 
 -- Decoded records, by their text. Kept for the session on purpose: the
 -- stats hold the same tables for as long as they hold a journal's numbers.
@@ -125,13 +171,17 @@ local function Join(...)
 end
 
 -- The fields of a record. Kills, deaths and matches have sixteen or
--- seventeen: one pattern cuts them, faster than field by field. Anything
--- else is cut field by field, however many it has.
+-- seventeen, a kill that knows its victim's sex or guild nineteen: one
+-- pattern cuts them, faster than field by field. Anything else is cut
+-- field by field, however many it has.
 local FIELD = "([^;]*)"
 local SEVENTEEN = "^" .. FIELD .. (";" .. FIELD):rep(15) .. ";?" .. FIELD .. "$"
+local NINETEEN = "^" .. FIELD .. (";" .. FIELD):rep(17) .. ";?" .. FIELD .. "$"
 
 local function Split(text)
 	local fields = { text:match(SEVENTEEN) }
+	if fields[1] then return fields end
+	fields = { text:match(NINETEEN) }
 	if fields[1] then return fields end
 	for field in (text .. ";"):gmatch("([^;]*);") do
 		fields[#fields + 1] = field
@@ -144,13 +194,30 @@ end
 --------------------------------------------------------------------------------
 
 function Records.EncodeKill(r)
-	return Join(r.backfill and "B1" or "K1", r.seq, r.t, r.bucket, r.how, r.vtail, r.vname, r.vclass, r.vrace, r.vlevel,
+	local text = Join(r.backfill and "B1" or "K1", r.seq, r.t, r.bucket, r.how, r.vtail, r.vname, r.vclass, r.vrace, r.vlevel,
 		r.mapID, r.x, r.y, r.guild, r.lifeHK, r.sub, r.vcon)
+	-- A kill that knows nothing of its victim's sex or guild keeps the text
+	-- it always had.
+	if r.vsex ~= nil or r.vguild ~= nil then text = text .. ";" .. Join(r.vsex, r.vguild) end
+	return text
 end
 
 function Records.EncodeDeath(r)
-	return Join("D1", r.seq, r.t, r.bucket, r.ktail, r.kname, r.kclass, r.krace, r.kkind, r.spell,
+	local text = Join("D1", r.seq, r.t, r.bucket, r.ktail, r.kname, r.kclass, r.krace, r.kkind, r.spell,
 		r.mapID, r.x, r.y, r.lifeHK, r.sub, r.klevel, r.kcon)
+	-- Only a death with a time alive, a blow that was no enemy's, a pet's
+	-- owner or the killer's sex or guild has those fields, as far as the
+	-- last one there: every other death keeps the text it always had.
+	local killer = r.ksex ~= nil or r.kguild ~= nil
+	local owner = r.oname ~= nil or r.otail ~= nil or killer
+	local via = r.via ~= nil or owner
+	if r.alive ~= nil or via then text = text .. ";" .. Field(r.alive) end
+	if via then text = text .. ";" .. Join(r.via, r.after) end
+	if owner then
+		text = text .. ";" .. Join(r.otail, r.oname, r.oclass, r.orace, r.olevel, r.ocon)
+	end
+	if killer then text = text .. ";" .. Join(r.ksex, r.kguild) end
+	return text
 end
 
 -- One scoreboard line: tail:name:kb:hk:deaths:honor. Built from cleaned
@@ -190,8 +257,42 @@ end
 function Records.EncodeProfile(p)
 	-- "-" is a player who names no main; nothing is a version that says
 	-- nothing of it, and must stay nothing when a holder passes it on.
-	return Join("P1", p.name, p.class, p.race, p.realm, p.playerKey, p.alias, p.level, p.baselineHK, p.lifeHK, p.version, p.role,
+	local text = Join("P1", p.name, p.class, p.race, p.realm, p.playerKey, p.alias, p.level, p.baselineHK, p.lifeHK, p.version, p.role,
 		p.main == false and "-" or p.main)
+	-- The character's sex, when its client said it; nothing otherwise.
+	if p.sex ~= nil then text = text .. ";" .. Field(p.sex) end
+	return text
+end
+
+-- A bounty's note: plain, on one line, cut to its bound.
+local function Note(text)
+	if text == nil or text == "" then return nil end
+	if #text > Records.NOTE_MAX then return (Util.Cut(text, Records.NOTE_MAX)) end
+	return text
+end
+
+function Records.EncodeBounty(r)
+	local kind = Records.BOUNTY[r.type]
+	if r.type == "O" then
+		local text = Join(kind, r.seq, r.t, r.lifeHK, r.ttail, r.tname, r.tclass, r.trace, r.tlevel, r.copper, r.days, r.mode, r.max,
+			Note(r.note and Clean(r.note) or nil))
+		-- The target's sex, when known; nothing otherwise.
+		if r.tsex ~= nil then text = text .. ";" .. Field(r.tsex) end
+		return text
+	elseif r.type == "U" then
+		return Join(kind, r.seq, r.t, r.lifeHK, r.id)
+	elseif r.type == "G" then
+		return Join(kind, r.seq, r.t, r.lifeHK, r.id, r.copper)
+	elseif r.type == "V" then
+		return Join(kind, r.seq, r.t, r.lifeHK, r.id, r.ctail, r.cseq, r.v)
+	elseif r.type == "W" then
+		return Join(kind, r.seq, r.t, r.lifeHK, r.ttail, r.mapID, r.x, r.y)
+	elseif r.type == "Y" then
+		return Join(kind, r.seq, r.t, r.lifeHK, r.id, r.ctail, r.cseq, r.totail, r.copper, r.how)
+	elseif r.type == "R" then
+		return Join(kind, r.seq, r.t, r.lifeHK, r.id, r.ctail, r.cseq, r.fromtail, r.copper)
+	end
+	return nil
 end
 
 function Records.Encode(r)
@@ -199,6 +300,7 @@ function Records.Encode(r)
 	if r.type == "D" then return Records.EncodeDeath(r) end
 	if r.type == "M" then return Records.EncodeMatch(r) end
 	if r.type == "X" then return Records.EncodeCounter(r) end
+	if Records.BOUNTY[r.type] then return Records.EncodeBounty(r) end
 	return nil
 end
 
@@ -222,6 +324,12 @@ local function DecodeFields(f)
 		if sub then record.sub = sub end
 		-- Since 1.0.3, last. A rating this version does not know reads as none.
 		if ns.Identity.CONS[f[17]] then record.vcon = f[17] end
+		-- Since 1.0.7, after it, when known: the victim's sex and guild.
+		-- Versions before read no further than 17.
+		local sex = ns.Identity.Sex(Num(f[18]))
+		if sex then record.vsex = sex end
+		local guild = Text(f[19])
+		if guild then record.vguild = guild end
 		return record
 	elseif kind == "D1" then
 		local record = {
@@ -235,6 +343,28 @@ local function DecodeFields(f)
 		local level = Level(f[16])
 		if level then record.klevel = level end
 		if ns.Identity.CONS[f[17]] then record.kcon = f[17] end
+		-- Since 1.0.7, after those: how long the character had been alive
+		-- again; what dealt the blow when it was no enemy, and how long after
+		-- the killer's hit; the owner of the pet that killed, when the client
+		-- told it. Versions before read no further than 17.
+		local alive = Num(f[18])
+		if alive and alive >= 0 and alive <= Records.ALIVE_MAX and alive % 1 == 0 then record.alive = alive end
+		if Records.VIA[f[19]] then
+			record.via = f[19]
+			local after = Num(f[20])
+			if after and after >= 0 and after <= Records.HIT_WINDOW and after % 1 == 0 then record.after = after end
+		end
+		if f[21] ~= nil then
+			record.otail, record.oname, record.oclass, record.orace = Str(f[21]), Text(f[22]), Str(f[23]), Text(f[24])
+			local ownerLevel = Level(f[25])
+			if ownerLevel then record.olevel = ownerLevel end
+			if ns.Identity.CONS[f[26]] then record.ocon = f[26] end
+		end
+		-- Then the sex and the guild of the player behind the death.
+		local sex = ns.Identity.Sex(Num(f[27]))
+		if sex then record.ksex = sex end
+		local guild = Text(f[28])
+		if guild then record.kguild = guild end
 		return record
 	elseif kind == "M1" or kind == "C1" then
 		return {
@@ -245,6 +375,33 @@ local function DecodeFields(f)
 		}
 	elseif kind == "X1" then
 		return { type = "X", seq = Num(f[2]), t = Num(f[3]), bucket = Str(f[4]), fromHK = Num(f[5]), toHK = Num(f[6]) }
+	elseif kind == "O1" then
+		local record = {
+			type = "O", seq = Num(f[2]), t = Num(f[3]), lifeHK = Num(f[4]), ttail = Str(f[5]), tname = Text(f[6]), tclass = Str(f[7]),
+			trace = Str(f[8]), tlevel = Level(f[9]), copper = Num(f[10]), days = Num(f[11]), mode = Str(f[12]), max = Num(f[13]),
+			note = Note(f[14]),
+		}
+		local sex = ns.Identity.Sex(Num(f[15]))
+		if sex then record.tsex = sex end
+		return record
+	elseif kind == "U1" then
+		return { type = "U", seq = Num(f[2]), t = Num(f[3]), lifeHK = Num(f[4]), id = Str(f[5]) }
+	elseif kind == "G1" then
+		return { type = "G", seq = Num(f[2]), t = Num(f[3]), lifeHK = Num(f[4]), id = Str(f[5]), copper = Num(f[6]) }
+	elseif kind == "V1" then
+		return { type = "V", seq = Num(f[2]), t = Num(f[3]), lifeHK = Num(f[4]), id = Str(f[5]), ctail = Str(f[6]), cseq = Num(f[7]), v = Str(f[8]) }
+	elseif kind == "W1" then
+		return { type = "W", seq = Num(f[2]), t = Num(f[3]), lifeHK = Num(f[4]), ttail = Str(f[5]), mapID = Num(f[6]), x = Num(f[7]), y = Num(f[8]) }
+	elseif kind == "Y1" then
+		return {
+			type = "Y", seq = Num(f[2]), t = Num(f[3]), lifeHK = Num(f[4]), id = Str(f[5]), ctail = Str(f[6]), cseq = Num(f[7]),
+			totail = Str(f[8]), copper = Num(f[9]), how = Str(f[10]),
+		}
+	elseif kind == "R1" then
+		return {
+			type = "R", seq = Num(f[2]), t = Num(f[3]), lifeHK = Num(f[4]), id = Str(f[5]), ctail = Str(f[6]), cseq = Num(f[7]),
+			fromtail = Str(f[8]), copper = Num(f[9]),
+		}
 	end
 	return nil
 end
@@ -282,6 +439,8 @@ function Records.DecodeProfile(text)
 		-- position and never look this far.
 		role = ns.Identity.IsRole(f[12]) and f[12] or nil,
 		main = main,
+		-- Since 1.0.7, after the main: nil from a version that does not say it.
+		sex = ns.Identity.Sex(Num(f[14])),
 	}
 end
 
@@ -295,6 +454,54 @@ end
 
 local function IsToken(text, max)
 	return type(text) == "string" and #text <= (max or 16) and text:match("^[%a_]+$") ~= nil
+end
+
+-- A bounty's id: the tail of the author of its first record, and that seq.
+function Records.IsBountyId(text)
+	if type(text) ~= "string" then return false end
+	local seq = tonumber(text:match("^%d+%-%x+%.(%d+)$"))
+	return seq ~= nil and seq >= 1 and seq <= Records.MAX_SEQ
+end
+
+local function IsSeq(value)
+	return type(value) == "number" and value >= 1 and value <= Records.MAX_SEQ and value % 1 == 0
+end
+
+local function IsCopper(value, positive)
+	return type(value) == "number" and value % 1 == 0 and value >= (positive and 1 or 0) and value <= Records.MAX_COPPER
+end
+
+-- The fields of a bounty record, beyond its seq, time and count.
+local function ValidBounty(r)
+	if r.type == "O" then
+		if not IsTail(r.ttail) then return false, "target" end
+		if r.tclass ~= nil and not IsToken(r.tclass) then return false, "class" end
+		if r.trace ~= nil and not IsToken(r.trace) then return false, "race" end
+		if not IsCopper(r.copper) then return false, "copper" end
+		if not Records.BOUNTY_DAYS[r.days] then return false, "days" end
+		if r.mode ~= "1" and r.mode ~= "k" then return false, "mode" end
+		if r.mode == "k" and not Records.BOUNTY_MAX[r.max] then return false, "max" end
+		if r.tsex ~= nil and not ns.Identity.Sex(r.tsex) then return false, "sex" end
+	elseif r.type == "W" then
+		if not IsTail(r.ttail) then return false, "target" end
+	else
+		if not Records.IsBountyId(r.id) then return false, "id" end
+		if r.type == "G" and not IsCopper(r.copper) then return false, "copper" end
+		if r.type == "V" or r.type == "Y" or r.type == "R" then
+			if not IsTail(r.ctail) or not IsSeq(r.cseq) then return false, "claim" end
+		end
+		if r.type == "V" and r.v ~= "v" and r.v ~= "x" then return false, "decision" end
+		if r.type == "Y" then
+			if not IsTail(r.totail) then return false, "to" end
+			if not IsCopper(r.copper, true) then return false, "copper" end
+			if r.how ~= "m" and r.how ~= "t" then return false, "how" end
+		end
+		if r.type == "R" then
+			if not IsTail(r.fromtail) then return false, "from" end
+			if not IsCopper(r.copper, true) then return false, "copper" end
+		end
+	end
+	return true
 end
 
 -- Whether a decoded record is plausible on its own. now bounds the time.
@@ -311,6 +518,7 @@ function Records.Validate(r, now)
 		if r.vclass ~= nil and not IsToken(r.vclass) then return false, "class" end
 		if r.vrace ~= nil and not IsToken(r.vrace) then return false, "race" end
 		if r.vlevel ~= nil and (r.vlevel < 1 or r.vlevel > MAX_LEVEL) then return false, "level" end
+		if r.vsex ~= nil and not ns.Identity.Sex(r.vsex) then return false, "sex" end
 		if type(r.lifeHK) ~= "number" or r.lifeHK < 0 or r.lifeHK > MAX_COUNT then return false, "lifeHK" end
 	elseif r.type == "D" then
 		if not Records.BUCKET[r.bucket] or r.bucket == "u" then return false, "bucket" end
@@ -318,6 +526,10 @@ function Records.Validate(r, now)
 		if r.ktail ~= nil and not IsTail(r.ktail) then return false, "killer" end
 		if r.kclass ~= nil and not IsToken(r.kclass) then return false, "class" end
 		if type(r.lifeHK) ~= "number" or r.lifeHK < 0 or r.lifeHK > MAX_COUNT then return false, "lifeHK" end
+		if (r.otail ~= nil or r.oname ~= nil) and r.kkind ~= "e" then return false, "owner" end
+		if r.otail ~= nil and not IsTail(r.otail) then return false, "owner" end
+		if r.oclass ~= nil and not IsToken(r.oclass) then return false, "class" end
+		if r.ksex ~= nil and not ns.Identity.Sex(r.ksex) then return false, "sex" end
 	elseif r.type == "M" then
 		if type(r.hk) ~= "number" or r.hk < 0 or r.hk > 500 then return false, "hk" end
 		if type(r.kb) ~= "number" or r.kb < 0 or r.kb > 200 then return false, "kb" end
@@ -333,6 +545,10 @@ function Records.Validate(r, now)
 		if not Records.BUCKET[r.bucket] then return false, "bucket" end
 		if type(r.fromHK) ~= "number" or type(r.toHK) ~= "number" or r.toHK <= r.fromHK then return false, "range" end
 		if r.fromHK < 0 or r.toHK > MAX_COUNT then return false, "range" end
+	elseif Records.BOUNTY[r.type] then
+		if type(r.lifeHK) ~= "number" or r.lifeHK < 0 or r.lifeHK > MAX_COUNT then return false, "lifeHK" end
+		local ok, why = ValidBounty(r)
+		if not ok then return false, why end
 	else
 		return false, "type"
 	end
@@ -508,6 +724,22 @@ ns.Hook("Login", Records.Rescope)
 -- The client can be late saying who we are and in which guild: looked at
 -- again once the world is there.
 ns.Hook("EnteringWorld", Records.Rescope)
+
+--------------------------------------------------------------------------------
+-- Deaths that are no PvP death
+--
+-- A death whose recap names the character itself as the killer: the blow
+-- was its own (a curse that hurts its bearer, an item). Versions before
+-- 1.0.7 wrote those as deaths to a player; from 1.0.7 such a death is
+-- written only when an enemy hit within the seconds before, and then names
+-- that enemy. Every client leaves the old ones out the same way, whoever's
+-- journal holds them.
+--------------------------------------------------------------------------------
+
+function Records.NotPvp(record, authorGuid)
+	return type(record) == "table" and record.type == "D" and record.ktail ~= nil
+		and record.ktail == Util.Tail(authorGuid)
+end
 
 --------------------------------------------------------------------------------
 -- Packed pages
@@ -883,6 +1115,7 @@ function Records.OwnProfile()
 		name = me.name, class = me.class, race = me.race, realm = me.realm, playerKey = me.playerKey,
 		alias = ns.Identity.Alias(), level = me.level, baselineHK = char.baselineHK, lifeHK = char.lifeHK,
 		version = ns.VERSION, role = ns.Identity.Role(), main = Util.Tail(ns.Identity.Main()) or false,
+		sex = me.sex,
 	}
 	local author = Records.Author(me.guid)
 	author.own = true

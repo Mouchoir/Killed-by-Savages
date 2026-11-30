@@ -197,6 +197,7 @@ local function Help()
 	ns.Print(L.HELP_DISCORD)
 	ns.Print(L.HELP_PREVIEW)
 	ns.Print(L.HELP_IMPORT)
+	ns.Print(L.HELP_ESSAI)
 	ns.Print(L.HELP_DEBUG)
 end
 
@@ -225,8 +226,8 @@ end
 -- Options tab, where the copy shortcut takes it.
 function ns.OpenDiscord()
 	ns.Print(L.DISCORD_CHAT:format(ns.DISCORD_URL))
-	ns.OpenOptions()
-	if ns.UI.FocusDiscord then ns.UI.FocusDiscord() end
+	-- Since 1.0.7 the link sits in the Bug / Suggestion panel of the title bar.
+	if ns.UI.ShowBugPanel then ns.UI.ShowBugPanel() end
 end
 
 local function HandleSlash(input)
@@ -245,6 +246,19 @@ local function HandleSlash(input)
 		Debug()
 	elseif command == "import" then
 		ns.Import.Manual()
+	elseif command == "essai" or command == "test" then
+		-- A moment played as a test: nothing recorded, nothing sent.
+		local name = (input or ""):match("^%s*%S+%s+(.-)%s*$") or ""
+		local alerts = ns.Alerts
+		if not (alerts and alerts.Test and alerts.TestNames) then
+			ns.Print(L.TEST_UNAVAILABLE)
+		elseif name == "" or name == "liste" or name == "list" then
+			local names = {}
+			for _, test in ipairs(alerts.TestNames()) do names[#names + 1] = test.name end
+			ns.Print(L.ESSAI_LIST:format(table.concat(names, ", ")))
+		elseif not alerts.Test(name) then
+			ns.Print(L.ESSAI_UNKNOWN)
+		end
 	elseif command == "verbose" then
 		ns.db.settings.verbose = not ns.db.settings.verbose
 		ns.Print("verbose " .. (ns.db.settings.verbose and "on" or "off"))

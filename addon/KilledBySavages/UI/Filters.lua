@@ -24,6 +24,8 @@ ns.Filters = Filters
 local HEIGHT = 24
 local ICON = 20
 local ICON_GAP = 2
+local RANKS_WIDTH = 118           -- the ranks to give, as wide as its name alone needs
+local RANKS_PAD = 24              -- around its text once it says how many
 Filters.HEIGHT = HEIGHT
 
 local ROLE_TEXT = { T = L.ROLE_TANK, H = L.ROLE_HEALER, D = L.ROLE_DAMAGE }
@@ -57,7 +59,10 @@ Filters.Tip = Tip
 --   and role(row) what the toggles and bounds compare (the row's class,
 --   level and role fields by default).
 -- onChange runs after every change the player makes.
+-- In the Savages look the bar is that look's (see NewSavages below); parts
+-- may then say placeholder (the search box's grey text) and searchWidth.
 function Filters.New(parent, parts, read, onChange)
+	if ns.Look and ns.Look.Active() then return Filters.NewSavages(parent, parts, read, onChange) end
 	read = read or {}
 	local bar = { classes = {}, roles = {}, text = "", classButtons = {}, roleButtons = {} }
 	local frame = CreateFrame("Frame", nil, parent)
@@ -211,8 +216,9 @@ function Filters.New(parent, parts, read, onChange)
 
 	if parts.ranks then
 		-- Only the rows marked for a guild rank to give. The button shows
-		-- for the members allowed to see those marks (SetRanksShown).
-		local button = SmallButton(frame, L.FILTER_RANKS, 118)
+		-- for the members allowed to see those marks (SetRanksShown), and
+		-- says how many rows that is (SetRanksCount).
+		local button = SmallButton(frame, L.FILTER_RANKS, RANKS_WIDTH)
 		Place(button, 10)
 		button:SetScript("OnClick", function()
 			bar.ranks = (not bar.ranks) or nil
@@ -256,6 +262,21 @@ function Filters.New(parent, parts, read, onChange)
 		end
 		self.ranksShown = shown and true or false
 		self:Update()
+	end
+
+	-- How many rows are marked, said on the button while there are any:
+	-- who may see them knows on opening the board that someone waits for a
+	-- rank, wherever that row sits on the list. The button grows with its
+	-- text, never under the width its name alone has.
+	function bar:SetRanksCount(marked)
+		local button = self.ranksButton
+		if not button then return end
+		marked = type(marked) == "number" and marked > 0 and marked or 0
+		if marked == self.ranksCount then return end
+		self.ranksCount = marked
+		button:SetLabel(marked > 0 and L.FILTER_RANKS_COUNT:format(marked) or L.FILTER_RANKS)
+		local width = button.label.GetStringWidth and button.label:GetStringWidth()
+		button:SetWidth(math.max(RANKS_WIDTH, type(width) == "number" and math.ceil(width) + RANKS_PAD or 0))
 	end
 
 	-- What is chosen shows: the classes left out fade, the roles chosen
@@ -376,6 +397,317 @@ function Filters.New(parent, parts, read, onChange)
 		self.minLevel, self.maxLevel, self.ranks = nil, nil, nil
 		self.text = ""
 		-- The boxes say it too; their handlers then find nothing new.
+		if self.searchBox then self.searchBox:SetText("") end
+		if self.minBox then self.minBox:SetText("") end
+		if self.maxBox then self.maxBox:SetText("") end
+		Changed()
+	end
+
+	bar:Update()
+	return bar
+end
+
+--------------------------------------------------------------------------------
+-- The Savages look's bar
+--
+-- The same filters in the look of the board: a dark search box with its
+-- magnifier, the round class crests, the level bounds, the role toggles; at
+-- the right end the ranks to give, and while something is set how many rows
+-- are left and the button that clears it all. Same fields and methods as
+-- the bar above.
+--------------------------------------------------------------------------------
+
+local CREST = 19
+local CREST_GAP = 2
+
+function Filters.NewSavages(parent, parts, read, onChange)
+	local Look = ns.Look
+	read = read or {}
+	local bar = { classes = {}, roles = {}, text = "", classButtons = {}, roleButtons = {}, savages = true }
+	local frame = CreateFrame("Frame", nil, parent)
+	frame:SetHeight(HEIGHT)
+	bar.frame = frame
+
+	local function ReadClass(row)
+		if read.class then return read.class(row) end
+		return row.class
+	end
+	local function ReadLevel(row)
+		if read.level then return read.level(row) end
+		return row.level
+	end
+	local function ReadRole(row)
+		if read.role then return read.role(row) end
+		return row.role
+	end
+
+	local function Changed()
+		bar:Update()
+		if onChange then Util.Guard("filters", onChange) end
+	end
+
+	local last
+	local function Place(region, gap)
+		if last then
+			region:SetPoint("LEFT", last, "RIGHT", gap, 0)
+		else
+			region:SetPoint("LEFT", frame, "LEFT", 0, 0)
+		end
+		last = region
+	end
+
+	if parts.search then
+		local box = Look.Search(frame, parts.searchWidth or 220, parts.placeholder or L.FILTER_SEARCH)
+		Place(box, 0)
+		box.onText = function(self)
+			local text = Util.Fold(Trim(self:GetText()))
+			if text == bar.text then return end
+			bar.text = text
+			Changed()
+		end
+		Tip(box, L.FILTER_SEARCH, parts.searchTip or L.FILTER_SEARCH_TIP)
+		bar.searchBox = box
+	end
+
+	if parts.classes then
+		local strip = CreateFrame("Frame", nil, frame)
+		strip:SetSize(CREST, HEIGHT)
+		Place(strip, 10)
+		bar.classStrip = strip
+	end
+
+	local function NewClassButton(index)
+		local button = CreateFrame("Button", nil, bar.classStrip)
+		button:SetSize(CREST, CREST)
+		button:SetPoint("LEFT", (index - 1) * (CREST + CREST_GAP), 0)
+		-- A bone ring around a class chosen, a black one always.
+		local ring = Look.Disc(button, CREST + 4, "bone", "BACKGROUND", 0)
+		ring:SetPoint("CENTER")
+		ring:Hide()
+		local edge = Look.Disc(button, CREST + 2, { 0, 0, 0, 1 }, "BACKGROUND", 1)
+		edge:SetPoint("CENTER")
+		button.icon = button:CreateTexture(nil, "ARTWORK")
+		button.icon:SetAllPoints()
+		button.ring = ring
+		local light = Look.Disc(button, CREST, { 1, 1, 1, 0.15 }, "HIGHLIGHT", 0)
+		light:SetPoint("CENTER")
+		button:SetScript("OnClick", function(self)
+			if not self.classFile then return end
+			bar.classes[self.classFile] = (not bar.classes[self.classFile]) or nil
+			Changed()
+		end)
+		Tip(button, function(self) return ClassName(self.classFile) end, L.FILTER_CLASS_TIP)
+		bar.classButtons[index] = button
+		return button
+	end
+
+	if parts.levels then
+		local label = Look.Text(frame, 10, "sand")
+		label:SetText(L.FILTER_LEVEL)
+		Place(label, 10)
+		local function LevelBox()
+			local box = Look.Input(frame, 30, 22, 3, true)
+			box.onText = function()
+				local low = bar.minBox and tonumber(bar.minBox:GetText()) or nil
+				local high = bar.maxBox and tonumber(bar.maxBox:GetText()) or nil
+				if low == bar.minLevel and high == bar.maxLevel then return end
+				bar.minLevel, bar.maxLevel = low, high
+				Changed()
+			end
+			Tip(box, L.FILTER_LEVEL, L.FILTER_LEVEL_TIP)
+			return box
+		end
+		bar.minBox = LevelBox()
+		Place(bar.minBox, 6)
+		local dash = Look.Text(frame, 10, "muted")
+		dash:SetText("-")
+		Place(dash, 5)
+		bar.maxBox = LevelBox()
+		Place(bar.maxBox, 5)
+	end
+
+	if parts.roles then
+		for index, role in ipairs(Identity.ROLES) do
+			local button = Look.Toggle(frame, role)
+			Place(button, index == 1 and 10 or 3)
+			button:SetScript("OnClick", function()
+				bar.roles[role] = (not bar.roles[role]) or nil
+				Changed()
+			end)
+			Tip(button, ROLE_TEXT[role], L.FILTER_ROLE_TIP)
+			bar.roleButtons[role] = button
+		end
+	end
+
+	-- The last part placed from the left: the count must not run under it.
+	bar.lastPart = last
+
+	if parts.ranks then
+		local button = Look.Button(frame, L.FILTER_RANKS, nil, 22)
+		button:SetPoint("RIGHT", frame, "RIGHT", 0, 0)
+		button:SetScript("OnClick", function()
+			bar.ranks = (not bar.ranks) or nil
+			Changed()
+		end)
+		Tip(button, L.FILTER_RANKS, L.FILTER_RANKS_TIP)
+		button:Hide()
+		bar.ranksButton = button
+	end
+
+	local reset = Look.Button(frame, L.FILTER_RESET, nil, 22)
+	reset:SetScript("OnClick", function() bar:Reset() end)
+	reset:Hide()
+	bar.reset = reset
+	local count = Look.Text(frame, 10, "muted")
+	count:SetPoint("RIGHT", reset, "LEFT", -8, 0)
+	count:Hide()
+	bar.count = count
+
+	-- The clear button at the right end, or left of the ranks button.
+	local function PlaceReset()
+		reset:ClearAllPoints()
+		if bar.ranksButton and bar.ranksShown then
+			reset:SetPoint("RIGHT", bar.ranksButton, "LEFT", -8, 0)
+		else
+			reset:SetPoint("RIGHT", frame, "RIGHT", 0, 0)
+		end
+	end
+	PlaceReset()
+
+	function bar:Active()
+		return self.text ~= "" or next(self.classes) ~= nil or next(self.roles) ~= nil
+			or self.minLevel ~= nil or self.maxLevel ~= nil or self.ranks == true
+	end
+
+	function bar:SetRanksShown(shown)
+		if not self.ranksButton then return end
+		if shown then
+			self.ranksButton:Show()
+		else
+			self.ranksButton:Hide()
+			self.ranks = nil
+		end
+		self.ranksShown = shown and true or false
+		PlaceReset()
+		self:Update()
+	end
+
+	function bar:SetRanksCount(marked)
+		local button = self.ranksButton
+		if not button then return end
+		marked = type(marked) == "number" and marked > 0 and marked or 0
+		if marked == self.ranksCount then return end
+		self.ranksCount = marked
+		button:SetLabel(marked > 0 and L.FILTER_RANKS_COUNT:format(marked) or L.FILTER_RANKS)
+	end
+
+	function bar:Update()
+		local anyClass = next(self.classes) ~= nil
+		for _, button in ipairs(self.classButtons) do
+			local chosen = self.classes[button.classFile] == true
+			button.icon:SetAlpha((not anyClass or chosen) and 1 or 0.3)
+			if button.icon.SetDesaturated then button.icon:SetDesaturated(anyClass and not chosen) end
+			if chosen then button.ring:Show() else button.ring:Hide() end
+		end
+		for role, button in pairs(self.roleButtons) do
+			button:SetSelected(self.roles[role] == true)
+		end
+		if self.ranksButton then self.ranksButton:SetSelected(self.ranks == true) end
+		if self:Active() then
+			self.reset:Show()
+		else
+			self.reset:Hide()
+			self.count:Hide()
+		end
+	end
+
+	function bar:SetClasses(rows)
+		if not self.classStrip then return end
+		local seen, list = {}, {}
+		for _, row in ipairs(rows) do
+			local classFile = ReadClass(row)
+			if type(classFile) == "string" and not seen[classFile] then
+				seen[classFile] = true
+				list[#list + 1] = classFile
+			end
+		end
+		table.sort(list, function(a, b)
+			local nameA, nameB = ClassName(a), ClassName(b)
+			if nameA ~= nameB then return nameA < nameB end
+			return a < b
+		end)
+		for classFile in pairs(self.classes) do
+			if not seen[classFile] then self.classes[classFile] = nil end
+		end
+		for index, classFile in ipairs(list) do
+			local button = self.classButtons[index] or NewClassButton(index)
+			button.classFile = classFile
+			if not Theme.ClassIcon(button.icon, classFile) then
+				local r, g, b = Theme.ClassColor(classFile)
+				button.icon:SetColorTexture(r, g, b, 1)
+				button.icon:Show()
+			end
+			button:Show()
+		end
+		for index = #list + 1, #self.classButtons do
+			self.classButtons[index].classFile = nil
+			self.classButtons[index]:Hide()
+		end
+		self.classStrip:SetWidth(math.max(1, #list) * (CREST + CREST_GAP) - CREST_GAP)
+		self:Update()
+	end
+
+	function bar:Apply(rows)
+		if not self:Active() then return rows end
+		local low, high = self.minLevel, self.maxLevel
+		if low and high and low > high then low, high = high, low end
+		local anyClass, anyRole = next(self.classes) ~= nil, next(self.roles) ~= nil
+		local needle = self.text
+		local shown = {}
+		for _, row in ipairs(rows) do
+			local keep = true
+			if anyClass and not self.classes[ReadClass(row) or false] then keep = false end
+			if keep and anyRole and not self.roles[ReadRole(row) or false] then keep = false end
+			if keep and self.ranks and not row.rankMark then keep = false end
+			if keep and (low or high) then
+				local level = ReadLevel(row)
+				if type(level) ~= "number" or (low and level < low) or (high and level > high) then keep = false end
+			end
+			if keep and needle ~= "" then
+				keep = false
+				for _, name in ipairs(read.names and read.names(row) or { row.name }) do
+					if Util.Fold(name):find(needle, 1, true) then
+						keep = true
+						break
+					end
+				end
+			end
+			if keep then shown[#shown + 1] = row end
+		end
+		return shown
+	end
+
+	function bar:SetCount(shown, total)
+		if not (self:Active() and type(shown) == "number" and type(total) == "number") then
+			self.count:Hide()
+			return
+		end
+		self.count:Show()
+		local edge = self.lastPart and self.lastPart.GetRight and self.lastPart:GetRight()
+		local limit = self.reset.GetLeft and self.reset:GetLeft()
+		local room = type(edge) == "number" and type(limit) == "number" and (limit - 8 - edge - 6) or nil
+		for _, form in ipairs({ L.FILTER_COUNT, L.FILTER_COUNT_SHORT }) do
+			self.count:SetText(form:format(shown, total))
+			local width = self.count.GetStringWidth and self.count:GetStringWidth()
+			if not room or type(width) ~= "number" or width <= room then return end
+		end
+		self.count:SetText("")
+	end
+
+	function bar:Reset()
+		self.classes, self.roles = {}, {}
+		self.minLevel, self.maxLevel, self.ranks = nil, nil, nil
+		self.text = ""
 		if self.searchBox then self.searchBox:SetText("") end
 		if self.minBox then self.minBox:SetText("") end
 		if self.maxBox then self.maxBox:SetText("") end

@@ -481,6 +481,9 @@ local function Words(member, record, score)
 	local enemy
 	if record.kkind == "p" then
 		enemy = Coloured(record.kname or "?", record.kclass) .. Level(record.klevel, record.kcon)
+	elseif record.oname then
+		-- A pet whose owner the client told: the owner, as a player is shown.
+		enemy = L.KILLFEED_PET_OF:format(Coloured(record.oname, record.oclass) .. Level(record.olevel, record.ocon))
 	else
 		enemy = (record.kname or "?") .. " (" .. L.TOOLTIP_PET .. ")"
 	end
@@ -505,8 +508,10 @@ local function Line(guid, seq, record)
 	if record.type == "M" then return Words(member, record) end
 	local agg = Stats.AuthorAggregate(guid)
 	-- A version before 0.1.13 writes some deaths twice: the board counts the
-	-- copy once, the feed gives it no line of its own.
+	-- copy once, the feed gives it no line of its own. One before 1.0.7
+	-- writes deaths to the character's own blow, no PvP deaths: no line.
 	if record.type == "D" and seq and agg.repeats[seq] then return nil end
+	if ns.Records.NotPvp(record, guid) then return nil end
 	return Words(member, record, function(tail) return Score(agg, tail) end)
 end
 
@@ -520,6 +525,18 @@ local function Feed(guid, seq, record, source)
 		return
 	end
 	Deliver(line)
+end
+
+-- A line of the bounties (posted, filled) where the feed's lines go.
+function Killfeed.Say(text)
+	if not Settings().killfeed or type(text) ~= "string" then return false end
+	ns.Count("killfeed.bountyLines")
+	if not setupDone then
+		Hold(text)
+		return true
+	end
+	Deliver(text)
+	return true
 end
 
 -- Once per session, after the client set its chat windows up: the lines
@@ -648,6 +665,7 @@ local PREVIEW = {
 	{ type = "K", vname = "Vex Marrowind", vclass = "DRUID", score = { 1, 0 } },
 	{ type = "D", kkind = "p", kname = "Durz Blackmaw", kclass = "HUNTER", level = 3, kcon = "D", score = { 1, 2 } },
 	{ type = "D", kkind = "p", kname = "Ulma Dreadhollow", kclass = "WARLOCK", kcon = "S", score = { 1, 5 } },
+	{ type = "D", kkind = "e", kname = "Grimfang", oname = "Durz Blackmaw", oclass = "HUNTER", level = 3, ocon = "D" },
 	{ type = "D", kkind = "e", kname = "Snarl" },
 	{ type = "M", instanceID = 1, hk = 12, kb = 3, deaths = 4, honor = 240 },
 }
@@ -673,6 +691,8 @@ function Killfeed.Preview()
 		local near = sample.level and math.max(1, math.min(PREVIEW_MAX, base + sample.level)) or nil
 		if record.type == "K" then
 			record.vlevel, record.mapID = near, mapID
+		elseif record.oname then
+			record.olevel, record.mapID = near, mapID
 		elseif record.type == "D" then
 			record.klevel, record.mapID = near, mapID
 		end
@@ -689,6 +709,21 @@ end
 
 ns.Hook("RecordStored", function(guid, seq, record) Feed(guid, seq, record) end)
 ns.Hook("RecordAdded", function(guid, seq, _, record, source) Feed(guid, seq, record, source) end)
+
+-- Since 1.0.7 the members of Savages have the feed on by default, in its
+-- tab (it still waits for the tab the player makes). Applied once, when the
+-- roster says the guild; a choice made in the Options tab stays the player's.
+local function GuildDefault()
+	local settings = ns.db and ns.db.settings
+	if not settings or settings.killfeedChosen or settings.killfeedDefaulted then return end
+	if not (ns.Prefs and ns.Prefs.IsSavages()) then return end
+	settings.killfeedDefaulted = true
+	if settings.killfeed ~= true then
+		settings.killfeed, settings.killfeedTab = true, true
+		ns.Count("killfeed.guildDefault")
+	end
+end
+ns.Hook("RosterUpdated", GuildDefault)
 
 local function ChatSetup()
 	setups = setups + 1
@@ -722,3 +757,7 @@ ns.Hook("Debug", function()
 		ns.Print(("  %s %s"):format(Util.Stamp(trail[index].at, true), tostring(trail[index].text)))
 	end
 end)
+
+-- The feed's way of writing a name and a level, for the board's Guild tab.
+Killfeed.Coloured = Coloured
+Killfeed.LevelText = Level

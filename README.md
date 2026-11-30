@@ -7,6 +7,11 @@ the latest kills and deaths, the enemies the guild kills the most and those
 who kill it. Every member running the addon shares its journal with the
 guild, so everyone sees the same board.
 
+Since 1.0.7 a member can also put a price on an enemy player's head, which
+the members who kill it share; the board plays the moments of a fight as
+short animations (your kills, the podium of the week, the bounties); and it
+comes in two looks, Savages and Classic.
+
 Built for the guild Savages; it works for any guild, on either faction: the
 enemy is the opposite faction of whoever runs it.
 
@@ -27,8 +32,21 @@ it was written (see `probe/`):
   each other are named together: as many enemy deaths as kills name them
   all, more deaths than kills name none.
 - **Deaths** come from the death recap, which names the killer (player or pet)
-  and the spell. Deaths to creatures are not recorded. The client fires
-  PLAYER_DEAD twice at times: within a few seconds it is one death.
+  and the spell. The recap does not say who owns a pet: when the pet was a
+  unit the client knew (a target, a nameplate), its owner is the player
+  the client says controls it, or the name its tooltip gives ("Familier de
+  ..."), and the feed then says "killed by X's pet". Each death also keeps
+  how many seconds the character had been alive again since its last revive
+  (back from the ghost or raised where it fell), up to an hour: the ground
+  for telling a killer who waits by the body. Only PvP deaths count. A death
+  whose blow came from a creature, the world (a fall, drowning) or the
+  character itself (a curse that hurts its bearer) counts only when an enemy
+  player or pet hit within the 10 seconds before: that enemy is then the
+  killer. The recap keeps only the last hits, so an enemy's hit pushed out
+  of it by others is not seen. Versions before 1.0.7 wrote deaths to the
+  character's own blow as deaths to a player: every 1.0.7 client leaves
+  them out, whoever's journal holds them. The client fires PLAYER_DEAD
+  twice at times: within a few seconds it is one death.
 - **Battlegrounds**: enemies are secret inside, so each HK is recorded live
   with its time and subzone only. When the match ends the scoreboard becomes
   readable and is kept as a match record: your row, and the row of every
@@ -69,17 +87,22 @@ and the chain, and are dropped if the author's own count contradicts them.
 | `/kbs` | Open or close the kill board |
 | `/kbs status` | Where the addon stands on this character |
 | `/kbs options` | Open the options |
-| `/kbs discord` | The Discord link, in the chat and selected in the Options tab, ready to copy |
+| `/kbs discord` | The Discord link, in the chat and selected in the Bug / Suggestion panel of the board's title bar, ready to copy |
 | `/kbs preview` | Example lines of the kill feed, to see how it reads on this client; nothing is recorded |
+| `/kbs test <name>` | Play one moment of the alerts as a test (also `/kbs essai`); nothing is recorded or sent. `/kbs test list` gives the names |
 | `/kbs import` | Take the probe's records into this character's journal (see below) |
 | `/kbs debug` | Errors and sync state, for bug reports |
 
-Options, in the board's Options tab (at the right end of the tab row; the
-game's Settings page for the addon opens it too): minimap button, reminders
-of new versions, window scale and the kill feed. The scale applies when the
-slider is let go. The
-kill feed is off by default. Ticked, every kill and death of the guild in
-the world is a line of the chat, the member of the guild always first: "X
+Options, in the board's Options tab (at the right end of the tab row, at
+the foot of the rail in the Savages look; the game's Settings page for the
+addon opens it too), on four pages: General (the look, the minimap button,
+reminders of new versions, the window scale and the kill feed),
+Animations, Bounties, and Tests, which plays each moment of the alerts
+again (see below). The scale applies when the slider is let go. The kill
+feed is on by default for the members of the guild Savages (once: a choice
+made in its box stays the player's), off elsewhere. Ticked, every kill and
+death of the guild in the world is a line of the chat, the member of the
+guild always first: "X
 (38) killed Y (41) (2-1)", "X (38) was killed by Y (41) (2-2)". The score
 is the member's kills on that enemy against the enemy's on the member, in
 the world. A name is followed by its level: the member's from the guild
@@ -92,7 +115,8 @@ before 1.0.3 has no rating and shows plain, and an enemy whose level the
 client did not read gets none. A battleground hides whom a member kills,
 so its kills and deaths give no line: the match gives one when it ends,
 from its scoreboard, "X (38) finished a match in Arathi Basin: 12 kills, 3
-killing blows, 4 deaths".
+killing blows, 4 deaths". The bounties have their lines too: a price put on
+a head, a bounty filled.
 The lines go to a chat tab named "Kills". While the character has no such
 tab they are not shown, and a line in the main chat says how to make it:
 25 seconds after login, each time the board opens, and at the first line
@@ -115,11 +139,13 @@ character played as the member: a way to see the colours, the skull and the
 wording on one's own client. Each line is marked as an example; nothing is
 recorded, nothing is sent to the guild, and no setting changes.
 
-The Options tab also holds the link to the addon's Discord, in a box: an
-addon cannot open a browser, so the box keeps its text whatever is typed in
-it and selects it whole when clicked, for the copy shortcut to take it.
-`/kbs discord` says the link in the chat and opens the tab with the link
-selected.
+The link to the addon's Discord sits in the board's title bar since 1.0.7:
+the Bug / Suggestion button, left of the close button and drawn like it,
+opens a small panel with the link in a box. An addon cannot open a browser,
+so the box keeps its text whatever is typed in it and selects it whole when
+clicked, for the copy shortcut to take it. A second click on the button, a
+click elsewhere or Escape closes the panel. `/kbs discord` says the link in
+the chat and opens the panel with the link selected.
 
 A player shows on the players ranking under its display name alone, its
 characters in the tooltip. The name is set in the Me tab: any name, or the
@@ -182,14 +208,18 @@ online. It is kept with the names of its ranks: when one is renamed or
 moved, the rule rests until it is sent again, rather than point at another
 rank. For the members allowed to see, an orange square before the rank
 marks a character (Characters tab) or a player (Players tab) with a rank to
-give, the tooltip says which rank it holds and which is expected, and on
-the Players tab the "Ranks to give" button keeps only those players, with
-or without a kill in the period. The right to see is read from the rank
-held each time it is asked: a demotion takes the marks, the button and its
-filter away, a promotion brings them back. With a main named, the main is
-held to the expected rank or above and the player's other characters to
-the rank of alts, no other; with none named nothing is guessed, and the
-player is marked only when none of its characters holds the expected rank.
+give, and the tooltip says which rank it holds and which is expected. One
+with nothing to show for the period is listed for them all the same, after
+the ranking, with zeros: a member who just installed the addon is seen
+before its first kill, and the search finds it. On the Players tab the
+"Ranks to give" button keeps only those players, and says how many they
+are while there are any. The right to see is read from the rank held each
+time it is asked: a demotion takes the marks, the rows added, the button
+and its filter away, a promotion brings them back.
+With a main named, the main is held to the expected rank or above and the
+player's other characters to the rank of alts, no other; with none named
+nothing is guessed, and the player is marked only when none of its
+characters holds the expected rank.
 Only characters whose profile is held, which is what running the addon
 leaves, are looked at. None of this is secret: every member reads every
 rank in the game's own guild panel.
@@ -227,6 +257,193 @@ once, judged by the character heard from last, so it drops off as soon as
 any of its characters runs the new version. Builds deployed by
 `scripts\dev.ps1` say `X.Y.Z-dev` and are never announced.
 
+## Bounties
+
+Since 1.0.7 any member can put a price on an enemy player's head: from the
+**Bounties** tab ("Put a price"), from the Hunt tab, or from the offer made
+after being camped (below). The form takes the target (the player's target,
+or a name typed: the enemies of the guild's journals show), the bounty, from
+0 to 1000 gold (0 is "for honor"), how long it lasts (1 day, 3 days, 7 days,
+1 month, or for life), how it pays (once, or each kill up to 3, 5 or 10
+kills) and a note of 80 bytes at most. One bounty per target at a time: a
+member who puts a price on a target already priced gives that gold to its
+pot instead. Any member adds to a pot, changes its share or takes it back
+while the bounty is open. The poster can put its price again: the new
+amount, note and duration (counted from then) replace the old, and how it
+pays too while no kill has filled it.
+
+- **Filling it.** A death of the target in the open world, after the price
+  was put and before it ends, that a member's journal holds (a killing blow,
+  its pet's, or an assist) fills the bounty: battlegrounds hide whom a
+  member kills. Kills of the target within five seconds of each other are
+  one death. The members whose journals hold that death share the bounty:
+  the one with the killing blow is the hunter, the others contributors. A
+  bounty paid once closes at its first kill; one paid each kill is filled
+  again by each death at least ten minutes after the last, up to its number
+  of kills. A bounty also ends when its time runs out, or when its poster or
+  a herald (a member of the guild's two first ranks, whatever the guild
+  calls them) withdraws it, which they can do while no kill of it is due.
+- **Proof.** A kill is witnessed when two members' journals hold the death,
+  or when a member whose journal holds no kill of it saw the target die
+  close by: its client then writes a witness line. It stands alone
+  otherwise. The poster or a herald validates or contests a kill, a
+  herald's word over the poster's and the latest herald's over another's.
+  A kill alone opens a window for them, once the fight is over, with what
+  should make one doubt it: nobody else saw the death, its hunter never had
+  a witness, the target was green or grey for the hunter. Gold is due from
+  a witnessed or validated kill; a kill alone fills the bounty but its gold
+  waits. A contested kill fills nothing: the bounty is open again.
+- **Paying.** The addon moves no gold: the players do, by mail or by trade.
+  Each giver owes each member who filled the bounty an equal part of its
+  share of the pot, what the division leaves going to the hunter; nobody
+  pays itself, nor another character of its own player. At a mailbox, a box
+  beside the mail window lists what the character owes, and "Fill in the
+  mail" puts the name, a subject tagged `[KBS]` and the gold into the game's
+  send form: the player clicks Send, and the payment is written once the
+  game says the mail went. A payment made by trade is noted with "Already
+  paid (trade)". The receiver's client reads its inbox's headers at the
+  mailbox (sender, subject, gold attached, never the text) and notes a
+  tagged mail with gold from a member who owes it, once. A debt is unpaid
+  after two days; a payer late by more than three days has its new bounties
+  and shares refused by every client until it pays.
+- **The tab.** It lists the open bounties, those filled in the last seven
+  days, or all of them. The one chosen shows who put it, how it pays, its
+  pot and its givers, its kills with their proof, what the account owes or
+  is owed for it, and the buttons that apply: add to the pot, withdraw,
+  validate or contest, follow. The tab's count is what waits for the
+  account: debts to pay, kills to validate. The Hunt tab's Bounty column
+  gives an enemy's pot; a click on its row shows the bounty, or opens the
+  form to put one. An enemy's tooltip in the world gives its bounty, its pot
+  and who put it. The kill feed has a line for a price put and one for a
+  bounty filled. News counts from the account's first look: a member who
+  just installed the addon is not told of the guild's past bounties.
+- **Spotting a target.** There is no radar: an addon sees what the game
+  shows the player. The client reads the enemy nameplates (about 40 yards,
+  when they always show), the target and the mouseover. An open bounty's
+  target in sight gives a band, "Bounty in sight", with a Target button, a
+  claw over its nameplate, and a short "seen" message to the guild, at most
+  once every two minutes per target for the whole guild. A target seen by a
+  member, killing a member or killed by one is a signal: the members who
+  follow that bounty are told wherever they are ("Bounty spotted", with a
+  Waypoint button that pins the place on the map and a Join button), the
+  others when the signal comes from their zone and is less than ten minutes
+  old. A member follows the bounties it posted or gives to, and any bounty
+  it chose to follow on the tab. Join whispers the member who saw the
+  target a request: an addon cannot invite, so that member gets a window
+  with an Invite button, its own click, and being grouped moves the player
+  to the member's layer. Nothing of this in a dungeon or a battleground,
+  where enemies are secret, unless the "spotted" alerts of the bounties
+  followed are asked there too.
+- **The nameplates question.** Spotting works best with enemy nameplates
+  always shown. In the guild Savages, at the first open bounty and out of
+  combat, the addon asks once whether to turn them on. "Turn on", or "Show
+  the plates" on the Bounties page of the Options in any guild, sets the
+  game's settings listed under "What the board takes on trust". Nothing
+  changes without that click.
+- **Being camped.** Killed three times in an hour by the same enemy (a pet
+  counting for its master), each time within 90 seconds of coming back to
+  life, a player is offered to put a price on that enemy, with the form
+  filled ("Killed me 3 times in 12 minutes in Hillsbrad Foothills."):
+  "Later", "Not this enemy" (for 24 hours) or "Never offer"; at most once a
+  day per enemy.
+
+A client before 1.0.7 keeps the bounty lines like any record of a kind it
+does not know, and shows no bounty.
+
+## Alerts and animations
+
+Since 1.0.7 the board plays the moments of a fight as short animations,
+with a game sound each:
+
+- **Your moments**: a kill, killing blow or assist, with the score between
+  you and that enemy; a kill spree (3 kills without dying is a Feast, 5
+  Carnage, 7 Massacre, 10 Slaughter, 15 Savage, then every 5 more); your
+  nemesis slain (the enemy who killed you the most, 3 times at least); your
+  favourite prey (the enemy you killed the most, 5 times at least); your
+  player entering or leaving the week's podium (the first three of the
+  Players tab), at most once every ten minutes, never at the weekly reset
+  nor for what comes in during the minute after login.
+- **The bounties**: a head taken (a bounty filled by you), your target
+  fallen (a bounty you put or gave to, filled by other members), a bounty in
+  sight, spotted by a member, in your zone, and the windows of the section
+  above: camped, a join request, the nameplates question, a kill to
+  validate.
+- **The guild**: a small card at the side for another member's kill, off by
+  default.
+
+They show in three places: the centre banner, one at a time by priority
+(head taken, nemesis, spree, podium, target fallen, prey, kill), at most
+three waiting, the least important dropped (the kill feed keeps
+everything), kills within two seconds making one banner, and in a group of
+six or more only killing blows having one; the top band (in sight, spotted,
+in your zone), one at a time, the more urgent first; and the windows, which
+wait for the end of a fight. Nothing plays in a dungeon or a battleground,
+where enemies are secret, but the band of a followed bounty spotted when
+the option asks for it. Banners also play during a fight, unless asked
+not to. The Target and Invite buttons are the game's protected buttons:
+they are set up out of combat, and a fight can neither hide nor move them,
+so their alert stays until it ends.
+
+With "Stamp and screenshot at each bounty kill" ticked, at each bounty
+kill of yours a stamp crosses the screen and the game takes a screenshot,
+in its Screenshots folder, after the fight when there is one; for a kill
+alone, a line in the chat says to post it on the Discord for a herald to
+validate.
+
+The Animations page of the Options turns each kind on or off, turns them
+all off, and has "Move and resize the alerts": the centre banner, the top
+band and the windows are dragged where the player wants them and sized
+from 50 to 200 % (the corner, or the mouse wheel), out of combat;
+"Default" puts them back. The Tests page, or `/kbs test <name>`, plays any
+moment with invented names and numbers, marked "Test", even when its
+animation is off; nothing is written to a journal or sent to the guild.
+Three tests use the real game, marked with a gold dot: "My target has a
+price" (your real target, treated as a bounty target for a minute), "Claim
+to validate" (a real screenshot first) and "Bounties to pay" (the real
+mailbox: one silver owed to a character you target; sending it is yours,
+and it is noted as a test). "Demo bounties" fills the Bounties tab with
+invented ones (open, filled, alone, unpaid, each kill) whose buttons act on
+them alone; the demo ends when asked, when the board closes, or at the next
+`/reload`.
+
+## The look: Savages or Classic
+
+The board comes in two looks, chosen on the General page of the Options.
+**Savages**: a plain dark board, a rail on the left with the guild's logo
+and one icon per tab, the period's count leading the header, one leading
+column per list (the one sorted on, larger and lighter), faces in a thin
+ring, and a card docked on the right for the player, the character, the
+enemy or the bounty chosen. **Classic**: the board of 1.0.6. The look is
+read when the board is built: one chosen afterwards takes a reload of the
+interface, which the page offers with a button.
+
+What is new since 1.0.7 is on by default for the members of the guild
+Savages only (the guild of the character played, by its exact name): other
+guilds keep what they had and turn it on in the Options. A setting the
+player never touched follows the guild of the character played; one the
+player touched stays the player's, for the whole account.
+
+| Setting | Guild Savages | Other guilds |
+|---|---|---|
+| Look | Savages | Classic |
+| Kill feed (General page) | on, once: a choice made stays | off |
+| Animate my moments (kills, sprees, nemesis, prey) | on | off |
+| Entering and leaving the podium | on | off |
+| Kill sprees | off | off |
+| Animate the other members' kills | off | off |
+| Banners during a fight too | on | on |
+| Sounds | on | on |
+| Look for bounty targets around me | on | off |
+| Warn me when one of them is in my zone | on | off |
+| Stamp and screenshot at each bounty kill | on | off |
+| Offer a bounty after being camped | on | off |
+| Follow the bounties I post or give to | on | on |
+| Follow alerts in dungeons and battlegrounds too | off | off |
+
+A spree plays only with both "Animate my moments" and "Kill sprees"
+ticked, and the podium only with both its box and "Animate my moments".
+The nameplates question has no box: it is asked in the guild Savages only.
+
 ## Announcements
 
 The **News** tab holds the guild's announcements: a raid night, an event,
@@ -255,6 +472,30 @@ for. The link shows in a box to copy it from; an addon cannot open it.
 - **How it gets around**: said once on the guild channel when published,
   then handed by whoever holds it to a member who logs in later, the way
   the journals are. An event is kept two weeks after its date.
+
+## The guild's event log (officers)
+
+The game writes who invited whom, who joined, left, was promoted, demoted
+or removed in the guild's event log, and the server keeps only its last
+hundred lines, a few days of a busy guild. An officer's client (a rank
+allowed to speak in officer chat) reads that log at login and after roster
+changes, at most every two minutes, and keeps every line. The officers'
+clients then hand each other the lines they lack, so a line one officer
+read reaches the others, the guild master's among them, even when they are
+never online together: another officer carries it. Only officers read, ask
+and answer, and a client takes lines only from a member the roster says is
+an officer at that moment; other members' clients ignore all of it.
+
+Nothing shows in the board: the merged log is in the SavedVariables,
+`KilledBySavagesDB.guildLog["<guild>"].events`, oldest first, each line
+with its `type`, `player`, `by`, `localizedRank`, `at`, `seen` and `gap`.
+The client dates a line by its age in whole hours, so `at` is good to the
+hour: the event took place in the hour before it, and `seen` is when
+an officer first read it. A line read by several officers is kept once,
+with the earliest of their dates; two real lines alike stay two. `gap` marks
+a line before which events may be missing: more happened between two reads
+than the server keeps, and no officer read in between. A guild keeps 5000
+lines at most, the oldest going first.
 
 ## Import from the probe
 
@@ -296,8 +537,28 @@ the rule on ranks if you hold your guild's first rank, the announcements
 you write and those of your guild you hold (title, date, text, link, whom
 they are for), with the rule on who may publish, the version and the
 BattleTag hash again in the presence
-message every 10 minutes. There is no server; the guild's members hold the
-data.
+message every 10 minutes, and, if your character is an officer, the lines
+of the guild's event log your client read or was handed (type, names, rank,
+hour), to the guild's other officers, with your account's random id. There
+is no server; the guild's members hold the data.
+
+The bounties add their lines to your journal, shared like the rest: the
+prices you put (the target's name, class, race, level, sex and GUID, the
+game's id of a character; the amount, the duration, how it pays, your
+note), your shares of a pot and those you take back, your withdrawals,
+your decisions on a kill (validated or contested), the witness lines your
+client writes when it sees a target ever priced die close by and your
+journal holds no kill of it (the target's GUID, your map and position),
+the payments you make (to whom, how much, by mail or by trade) and those
+your client saw come in (from whom, how much). Two short messages go with
+them: "seen", on the guild channel, when your client sees an open bounty's
+target in the open world (the target's GUID, your map and your position on
+it), at most once every two minutes per target for the whole guild and
+only while "Look for bounty targets around me" is ticked; and the join
+request, whispered to the member who saw a target when you click Join (the
+target's GUID).
+The mails are the game's own, sent by your click, and the screenshots stay
+on your disk.
 
 ## What the board takes on trust
 
@@ -319,6 +580,34 @@ its fields are within bounds, that its text carries no escape code, that
 its link is a web address, and that the member named as its writer holds
 a rank that may publish in the roster at the time it is shown. A modified
 client can write one in an officer's name, or a rule on who may publish.
+
+The guild's event log is taken from officers only: a client takes lines
+from a member the roster says is an officer at that moment, only lines it
+asked that member for, and checks that they are well formed. A modified
+officer's client could still hand over lines that never happened.
+
+The bounties are journal lines like the kills, and every client works out
+the same state from the same journals: who filled a bounty, who is the
+hunter, who owes what. A withdrawal or a decision on a kill counts only
+from the bounty's poster or from a member who holds one of the guild's two
+first ranks in the roster when the client works the state out; a "seen"
+message or a join request is taken only from a member of the guild. What
+a client cannot check is that a kill, a witness line, a sighting or a
+payment happened: a modified
+client could write any of them. That is why a kill held by one journal
+alone waits for the poster or a herald, while two journals, or one and a
+witness, make it due. "Paid" is the payer's word (its client saw the game
+send the mail, or its player clicked "Already paid (trade)"), "received"
+is the receiver's client reading a tagged mail with gold in its inbox. The
+addon itself moves no gold and reads no mail's text.
+
+The addon changes the game's own settings in one case only, on the
+player's click ("Turn on" in the nameplates question, or "Show the plates"
+in the Options), out of combat: `nameplateShowEnemies` and
+`nameplateShowAll` to 1, so that enemy nameplates always show, and
+`nameplateMaxDistance` to the farthest the game accepts of 100, 60 and 41
+yards. They are the game's settings: they stay as set if the addon is
+removed, and the game's options or `/console` set them back.
 
 ## Install
 

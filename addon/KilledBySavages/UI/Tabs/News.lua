@@ -7,6 +7,11 @@ local _, ns = ...
 -- marks it seen. A member who may publish gets a form in place of the
 -- reading panel; the guild's first rank names who may publish, under it.
 --
+-- In the Savages look the tab has its own head (its title, how many there
+-- are and how many wait, and for the guild's first rank who may publish),
+-- "New announcement" and the box to be told under the list, "Correct" and
+-- "Remove" under the announcement read, the form in its place.
+--
 -- Buttons and edit boxes only, as everywhere in the addon.
 --------------------------------------------------------------------------------
 
@@ -15,6 +20,7 @@ local Theme = ns.Theme
 local Identity = ns.Identity
 local News = ns.News
 local Filters = ns.Filters
+local Look = ns.Look
 local L = ns.L
 
 local LIST_WIDTH = 250
@@ -541,9 +547,17 @@ local function ShowItem(frame, item)
 	local view = frame.view
 	view.title:SetText(item.title)
 	local past = item.when <= Util.Now()
-	view.when:SetText(past and L.NEWS_WHEN_PAST:format(Theme.DayTime(item.when)) or Theme.DayTime(item.when))
-	view.when:SetTextColor(Theme.Color(past and "disabled" or "text"))
-	view.meta:SetText(L.NEWS_BY:format(AuthorName(item)) .. "  -  " .. ForText(item))
+	if frame.savages then
+		-- "Event on Wednesday 2/12 at 21:00", in gold while it is to come.
+		local when = L.LOOK_NEWS_EVENT:format(Theme.DayTime(item.when))
+		view.when:SetText(past and L.NEWS_WHEN_PAST:format(when) or when)
+		view.when:SetTextColor(Look.Rgb(past and "muted" or "gold"))
+		view.meta:SetText(L.NEWS_BY:format(AuthorName(item)) .. ". " .. ForText(item) .. ".")
+	else
+		view.when:SetText(past and L.NEWS_WHEN_PAST:format(Theme.DayTime(item.when)) or Theme.DayTime(item.when))
+		view.when:SetTextColor(Theme.Color(past and "disabled" or "text"))
+		view.meta:SetText(L.NEWS_BY:format(AuthorName(item)) .. "  -  " .. ForText(item))
+	end
 	view.body:SetText(item.text or "")
 	if item.link then
 		view.link.url = item.link
@@ -586,6 +600,7 @@ local function Refresh(frame)
 			row.id = item.id
 			row.title:SetText(item.title)
 			row.title:SetTextColor(Theme.Color(past and "disabled" or "text"))
+			if frame.savages then row.title:SetTextColor(Look.Rgb(past and "muted" or "bone")) end
 			row.when:SetText(past and L.NEWS_WHEN_PAST:format(Theme.DayTime(item.when)) or Theme.DayTime(item.when))
 			-- Looked at here and now: the one chosen is never marked.
 			if not past and item ~= chosen and not News.IsSeen(item) and News.ForMe(item) then row.mark:Show() else row.mark:Hide() end
@@ -642,12 +657,459 @@ local function Refresh(frame)
 	else
 		frame.limit:Hide()
 	end
+
+	-- The Savages head: how many there are, how many wait.
+	if frame.savages then
+		local unread = #News.Unseen()
+		local count = Look.Plural(#items, L.LOOK_NEWS_COUNT_ONE, L.LOOK_NEWS_COUNT_MANY)
+		if unread > 0 then count = count .. L.LOOK_NEWS_UNREAD:format(unread) end
+		frame.subText:SetText(count .. ". " .. L.LOOK_NEWS_FROM)
+	end
+end
+
+--------------------------------------------------------------------------------
+-- The tab in the Savages look
+--------------------------------------------------------------------------------
+
+local S_ROW = 40
+local S_ROWS = 9
+local S_PAGE = -82                -- the page's top, under the tab's head
+local S_LIST = 250
+local S_FIELD = 126               -- the fields' left in the form, from the panel's
+local S_WIDE = 268                -- the form's fields
+
+local function BuildRowSavages(frame, index)
+	local row = CreateFrame("Button", nil, frame.list)
+	row:SetHeight(S_ROW)
+	row:SetPoint("TOPLEFT", 1, -4 - (index - 1) * S_ROW)
+	row:SetPoint("TOPRIGHT", -1, -4 - (index - 1) * S_ROW)
+	local chosen = row:CreateTexture(nil, "BACKGROUND")
+	chosen:SetAllPoints()
+	Look.Gradient(chosen, "HORIZONTAL", "rowOn", "rowFade")
+	chosen:Hide()
+	row.chosen = chosen
+	local light = row:CreateTexture(nil, "HIGHLIGHT")
+	light:SetAllPoints()
+	light:SetColorTexture(Look.Rgb("hover"))
+	-- A red dot before an announcement not looked at yet.
+	local mark = Look.Disc(row, 7, { 0.788, 0.29, 0.31, 1 }, "OVERLAY", 0)
+	mark:SetPoint("LEFT", 4, 5)
+	mark:Hide()
+	row.mark = mark
+	row.title = Look.Text(row, 12, "bone")
+	row.title:SetPoint("TOPLEFT", 14, -7)
+	row.title:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+	row.when = Look.Text(row, 10, "muted")
+	row.when:SetPoint("TOPLEFT", row.title, "BOTTOMLEFT", 0, -3)
+	row.when:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+	row:SetScript("OnClick", function(self)
+		if not self.id then return end
+		frame.editing = nil
+		frame.selected = self.id
+		ns.UI.Refresh()
+	end)
+	return row
+end
+
+-- A round class crest to toggle, the bone ring around one chosen.
+local function CrestToggle(parent, classFile)
+	local button = CreateFrame("Button", nil, parent)
+	button:SetSize(19, 19)
+	local ring = Look.Disc(button, 23, "bone", "BACKGROUND", 0)
+	ring:SetPoint("CENTER")
+	ring:Hide()
+	local edge = Look.Disc(button, 21, { 0, 0, 0, 1 }, "BACKGROUND", 1)
+	edge:SetPoint("CENTER")
+	button.icon = button:CreateTexture(nil, "ARTWORK")
+	button.icon:SetAllPoints()
+	if not Theme.ClassIcon(button.icon, classFile) then
+		button.icon:SetColorTexture(Theme.ClassColor(classFile))
+		button.icon:Show()
+	end
+	button.classFile = classFile
+	function button:SetSelected(selected)
+		if selected then ring:Show() else ring:Hide() end
+		self.icon:SetAlpha(selected and 1 or 0.55)
+	end
+	button:SetSelected(false)
+	return button
+end
+
+local function FormLabel(form, text, y)
+	local label = Look.Text(form, 12, "gold")
+	label:SetPoint("TOPLEFT", 20, y)
+	label:SetText(text)
+	return label
+end
+
+local function BuildFormSavages(frame)
+	local form = CreateFrame("Frame", nil, frame.detail)
+	form:SetAllPoints()
+	form.ranks, form.classes, form.roles = {}, {}, {}
+	form.rankButtons, form.classButtons, form.roleButtons = {}, {}, {}
+	form.heading = Look.Text(form, 19, "bone", true)
+	form.heading:SetPoint("TOPLEFT", 20, -16)
+
+	FormLabel(form, L.NEWS_FORM_TITLE, -52)
+	form.title = Look.Input(form, S_WIDE, 24, News.TITLE_MAX)
+	form.title:SetPoint("TOPLEFT", S_FIELD, -48)
+
+	FormLabel(form, L.NEWS_FORM_DATE, -84)
+	local function Part(width, letters, hint)
+		local box = Look.Input(form, width, 24, letters, true, hint)
+		return box
+	end
+	form.day = Part(32, 2, L.LOOK_DD)
+	form.day:SetPoint("TOPLEFT", S_FIELD, -80)
+	local slash = Look.Text(form, 10, "muted")
+	slash:SetPoint("LEFT", form.day, "RIGHT", 6, 0)
+	slash:SetText("/")
+	form.month = Part(32, 2, L.LOOK_MM)
+	form.month:SetPoint("LEFT", slash, "RIGHT", 6, 0)
+	local at = Look.Text(form, 10, "sand")
+	at:SetPoint("LEFT", form.month, "RIGHT", 8, 0)
+	at:SetText(L.NEWS_FORM_AT)
+	form.hour = Part(32, 2, L.LOOK_HH)
+	form.hour:SetPoint("LEFT", at, "RIGHT", 8, 0)
+	local colon = Look.Text(form, 10, "muted")
+	colon:SetPoint("LEFT", form.hour, "RIGHT", 6, 0)
+	colon:SetText(":")
+	form.minute = Part(32, 2, L.LOOK_MM)
+	form.minute:SetPoint("LEFT", colon, "RIGHT", 6, 0)
+	local dateHint = Look.Text(form, 10, "muted")
+	dateHint:SetPoint("TOPLEFT", S_FIELD, -108)
+	dateHint:SetText(L.LOOK_NEWS_DATE_NOTE)
+	Theme.Tip(form.day, L.NEWS_FORM_DATE, L.NEWS_FORM_DATE_TIP)
+	Theme.Tip(form.month, L.NEWS_FORM_DATE, L.NEWS_FORM_DATE_TIP)
+
+	FormLabel(form, L.NEWS_FORM_TEXT, -130)
+	local well = CreateFrame("Frame", nil, form, "BackdropTemplate")
+	Look.Box(well, { 0, 0, 0, 0.45 }, "field")
+	well:SetPoint("TOPLEFT", S_FIELD, -126)
+	well:SetSize(S_WIDE, 60)
+	well:EnableMouse(true)
+	if well.SetClipsChildren then well:SetClipsChildren(true) end
+	form.well = well
+	local text = CreateFrame("EditBox", nil, well)
+	text:SetPoint("TOPLEFT", 8, -5)
+	text:SetPoint("BOTTOMRIGHT", -8, 5)
+	text:SetMultiLine(true)
+	text:SetAutoFocus(false)
+	text:SetMaxLetters(News.TEXT_MAX)
+	text:SetFontObject("GameFontHighlightSmall")
+	Look.Font(text, 12)
+	text:SetTextColor(1, 1, 1, 1)
+	text:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+	form.count = Look.Text(form, 10, "muted")
+	form.count:SetPoint("TOPRIGHT", well, "BOTTOMRIGHT", 0, -3)
+	form.count:SetJustifyH("RIGHT")
+	text:SetScript("OnTextChanged", function(self)
+		local used = #(self:GetText() or "")
+		form.count:SetText(("%d / %d"):format(used, News.TEXT_MAX))
+		form.count:SetTextColor(Look.Rgb(used > News.TEXT_MAX and "warn" or "muted"))
+	end)
+	well:SetScript("OnMouseDown", function() text:SetFocus() end)
+	form.text = text
+
+	FormLabel(form, L.NEWS_FORM_LINK, -212)
+	form.link = Look.Input(form, S_WIDE, 24, News.LINK_MAX, false, L.LOOK_LINK_HINT)
+	form.link:SetPoint("TOPLEFT", S_FIELD, -208)
+
+	-- Whom it is for: classes, roles, a level and up, ranks; nothing chosen
+	-- is the whole guild.
+	form.forLabel = FormLabel(form, L.NEWS_FORM_FOR, -244)
+	local targets = CreateFrame("Frame", nil, form)
+	targets:SetPoint("TOPLEFT", S_FIELD, -240)
+	targets:SetSize(S_WIDE, 22)
+	for index, classFile in ipairs(CLASSES) do
+		local button = CrestToggle(targets, classFile)
+		button:SetPoint("LEFT", (index - 1) * 21, 0)
+		Toggle(button, form.classes, classFile)
+		Theme.Tip(button, function() return ns.UI.ClassName(classFile) end, L.NEWS_FORM_TARGET_TIP)
+		form.classButtons[classFile] = button
+	end
+	local previous
+	for _, role in ipairs(Identity.ROLES) do
+		local button = Look.Toggle(targets, role)
+		if previous then
+			button:SetPoint("LEFT", previous, "RIGHT", 3, 0)
+		else
+			button:SetPoint("LEFT", #CLASSES * 21 + 6, 0)
+		end
+		previous = button
+		Toggle(button, form.roles, role)
+		Theme.Tip(button, Filters.ROLE_TEXT[role], L.NEWS_FORM_ROLE_TIP)
+		form.roleButtons[role] = button
+	end
+	local levelLabel = Look.Text(form, 10, "muted")
+	levelLabel:SetPoint("TOPLEFT", S_FIELD, -270)
+	levelLabel:SetText(L.NEWS_FORM_LEVEL)
+	form.level = Look.Input(form, 32, 22, 3, true)
+	form.level:SetPoint("LEFT", levelLabel, "RIGHT", 8, 0)
+	form.rankHolder = CreateFrame("Frame", nil, form)
+	form.rankHolder:SetPoint("TOPLEFT", S_FIELD, -294)
+	form.rankHolder:SetSize(S_WIDE, 20)
+	local hint = Look.Text(form, 10, "muted")
+	hint:SetPoint("TOPLEFT", form.rankHolder, "BOTTOMLEFT", 0, -6)
+	hint:SetPoint("RIGHT", form, "RIGHT", -20, 0)
+	hint:SetJustifyV("TOP")
+	hint:SetWordWrap(true)
+	hint:SetText(L.NEWS_FORM_FOR_HINT)
+	form.hint = hint
+
+	form.error = Look.Text(form, 11, "blood")
+	form.error:SetPoint("BOTTOMLEFT", 20, 22)
+	form.error:SetPoint("RIGHT", form, "RIGHT", -220, 0)
+	form.error:SetWordWrap(true)
+	form.publish = Look.Button(form, L.NEWS_PUBLISH, nil, 24, "main")
+	form.publish:SetPoint("BOTTOMRIGHT", -20, 16)
+	form.cancel = Look.Button(form, L.NEWS_CANCEL, nil, 24)
+	form.cancel:SetPoint("RIGHT", form.publish, "LEFT", -8, 0)
+
+	-- The guild's ranks as small toggles, on as many lines as they need.
+	function form.FillRanks()
+		local x, y, lines = 0, 0, 1
+		local limit = form.rankHolder:GetWidth() > 0 and form.rankHolder:GetWidth() or S_WIDE
+		local ranks = Identity.Ranks()
+		for position, rank in ipairs(ranks) do
+			local button = form.rankButtons[position]
+			if not button then
+				button = Look.Button(form.rankHolder, "", nil, 20)
+				form.rankButtons[position] = button
+			end
+			button.rankIndex = rank.index
+			button:SetLabel(rank.name)
+			local wide = button:GetWidth() or 60
+			if x > 0 and x + wide > limit then x, y, lines = 0, y - 23, lines + 1 end
+			button:ClearAllPoints()
+			button:SetPoint("TOPLEFT", x, y)
+			x = x + wide + 3
+			button:SetSelected(form.ranks[rank.index] == true)
+			button:SetScript("OnClick", function(self)
+				form.ranks[self.rankIndex] = (not form.ranks[self.rankIndex]) or nil
+				self:SetSelected(form.ranks[self.rankIndex] == true)
+			end)
+			button:Show()
+		end
+		for position = #ranks + 1, #form.rankButtons do form.rankButtons[position]:Hide() end
+		form.rankHolder:SetHeight(lines * 23 - 3)
+	end
+
+	-- Empty for a new announcement, or what the one corrected says.
+	function form.Fill(item)
+		form.ranks, form.classes, form.roles = {}, {}, {}
+		for key in pairs(item and item.ranks or {}) do form.ranks[key] = true end
+		for key in pairs(item and item.classes or {}) do form.classes[key] = true end
+		for key in pairs(item and item.roles or {}) do form.roles[key] = true end
+		form.heading:SetText(item and L.LOOK_NEWS_FORM_EDIT or L.NEWS_NEW)
+		form.title:SetText(item and item.title or "")
+		form.text:SetText(item and item.text or "")
+		form.link:SetText(item and item.link or "")
+		form.level:SetText(item and item.level and tostring(item.level) or "")
+		local day, month, hour, minute = "", "", "", ""
+		if item and Util.Fn(date) then
+			day, month, hour, minute = date("%d", item.when), date("%m", item.when), date("%H", item.when), date("%M", item.when)
+		end
+		form.day:SetText(day)
+		form.month:SetText(month)
+		form.hour:SetText(hour)
+		form.minute:SetText(minute)
+		for classFile, button in pairs(form.classButtons) do
+			button:SetSelected(form.classes[classFile] == true)
+			Toggle(button, form.classes, classFile)
+		end
+		for role, button in pairs(form.roleButtons) do
+			button:SetSelected(form.roles[role] == true)
+			Toggle(button, form.roles, role)
+		end
+		form.FillRanks()
+		form.error:SetText("")
+		form.publish:SetLabel(item and L.NEWS_PUBLISH_AGAIN or L.NEWS_PUBLISH)
+		form.count:SetText(("%d / %d"):format(#(form.text:GetText() or ""), News.TEXT_MAX))
+	end
+
+	form.publish:SetScript("OnClick", function()
+		local when = News.When(form.day:GetText(), form.month:GetText(), form.hour:GetText(), form.minute:GetText())
+		local item, why
+		if not when then
+			why = "when"
+		else
+			item, why = News.Publish({
+				title = form.title:GetText(), when = when, text = form.text:GetText(), link = form.link:GetText(),
+				ranks = form.ranks, classes = form.classes, roles = form.roles, level = tonumber(form.level:GetText()),
+			}, frame.editing ~= true and frame.editing or nil)
+		end
+		if not item then
+			form.error:SetText(why == "title" and L.NEWS_ERROR_TITLE or why == "when" and L.NEWS_ERROR_WHEN
+				or why == "link" and L.NEWS_ERROR_LINK or L.NEWS_ERROR_RIGHT)
+			return
+		end
+		frame.editing = nil
+		frame.selected = item.id
+		ns.Print(L.NEWS_PUBLISHED)
+		ns.UI.Refresh()
+	end)
+	form.cancel:SetScript("OnClick", function()
+		frame.editing = nil
+		ns.UI.Refresh()
+	end)
+	form:Hide()
+	return form
+end
+
+local function BuildSavages(frame)
+	frame.savages = true
+	-- The head: the title, how many, and for the first rank who may publish.
+	frame.titleText = Look.Text(frame, 30, "bone", true)
+	frame.titleText:SetPoint("TOPLEFT", 8, -2)
+	frame.titleText:SetText(L.TAB_NEWS)
+	frame.subText = Look.Text(frame, 10, "muted")
+	frame.subText:SetPoint("TOPLEFT", 8, -42)
+	frame.subText:SetPoint("RIGHT", frame, "RIGHT", -330, 0)
+
+	frame.list = CreateFrame("Frame", nil, frame, "BackdropTemplate")
+	Look.Box(frame.list, { 0, 0, 0, 0.18 }, "line")
+	frame.list:SetPoint("TOPLEFT", 8, S_PAGE)
+	frame.list:SetPoint("BOTTOMLEFT", 8, 64)
+	frame.list:SetWidth(S_LIST)
+	frame.rows = {}
+	for index = 1, S_ROWS do frame.rows[index] = BuildRowSavages(frame, index) end
+	frame.none = Look.Text(frame.list, 11, "muted")
+	frame.none:SetPoint("TOPLEFT", 12, -12)
+	frame.none:SetPoint("RIGHT", frame.list, "RIGHT", -12, 0)
+	frame.none:SetWordWrap(true)
+	frame.none:SetText(L.NEWS_EMPTY)
+
+	frame.newButton = Look.Button(frame, L.NEWS_NEW, S_LIST, 24)
+	frame.newButton:SetPoint("BOTTOMLEFT", 8, 30)
+	frame.newButton:SetScript("OnClick", function()
+		frame.editing = true
+		frame.form = frame.form or BuildFormSavages(frame)
+		frame.form.Fill(nil)
+		ns.UI.Refresh()
+	end)
+	local notify = Theme.TryCreate("CheckButton", nil, frame, { "UICheckButtonTemplate", "InterfaceOptionsCheckButtonTemplate" })
+	notify:SetSize(24, 24)
+	notify:SetPoint("BOTTOMLEFT", 6, 0)
+	notify.label = Look.Text(frame, 11, "bone")
+	notify.label:SetPoint("LEFT", notify, "RIGHT", 2, 0)
+	notify.label:SetText(L.NEWS_NOTIFY)
+	notify:SetScript("OnClick", function(self) News.SetNotify(self:GetChecked() and true or false) end)
+	Theme.Tip(notify, L.NEWS_NOTIFY, L.NEWS_NOTIFY_TIP)
+	frame.notify = notify
+
+	-- The announcement chosen.
+	frame.detail = CreateFrame("Frame", nil, frame, "BackdropTemplate")
+	Look.Box(frame.detail, { 0, 0, 0, 0.18 }, "line")
+	frame.detail:SetPoint("TOPLEFT", 8 + S_LIST + 12, S_PAGE)
+	frame.detail:SetPoint("BOTTOMRIGHT", 0, 0)
+	local view = CreateFrame("Frame", nil, frame.detail)
+	view:SetAllPoints()
+	view.title = Look.Text(view, 22, "bone", true)
+	view.title:SetPoint("TOPLEFT", 20, -16)
+	view.title:SetPoint("RIGHT", view, "RIGHT", -20, 0)
+	view.title:SetWordWrap(true)
+	view.when = Look.Text(view, 12, "gold")
+	view.when:SetPoint("TOPLEFT", view.title, "BOTTOMLEFT", 0, -6)
+	view.when:SetPoint("RIGHT", view, "RIGHT", -20, 0)
+	view.meta = Look.Text(view, 10, "muted")
+	view.meta:SetPoint("TOPLEFT", view.when, "BOTTOMLEFT", 0, -4)
+	view.meta:SetPoint("RIGHT", view, "RIGHT", -20, 0)
+	view.meta:SetWordWrap(true)
+	view.body = Look.Text(view, 12, "sand")
+	view.body:SetPoint("TOPLEFT", view.meta, "BOTTOMLEFT", 0, -16)
+	view.body:SetWidth(380)
+	view.body:SetJustifyV("TOP")
+	view.body:SetWordWrap(true)
+	if view.body.SetSpacing then view.body:SetSpacing(4) end
+	-- The link of the Discord message, in a box to copy it from.
+	view.linkLabel = Look.Text(view, 11, "sand")
+	view.linkLabel:SetPoint("TOPLEFT", view.body, "BOTTOMLEFT", 0, -20)
+	view.linkLabel:SetText(L.NEWS_LINK)
+	local link = Look.Input(view, 230, 22, News.LINK_MAX)
+	link:SetPoint("LEFT", view.linkLabel, "RIGHT", 10, 0)
+	link.onText = function(self, userInput)
+		if userInput and self:GetText() ~= (self.url or "") then
+			self:SetText(self.url or "")
+			self:HighlightText()
+		end
+	end
+	link:SetScript("OnEditFocusGained", function(self) self:HighlightText() end)
+	link:SetScript("OnEditFocusLost", function(self) self:HighlightText(0, 0) end)
+	link:SetScript("OnMouseUp", function(self)
+		if self:HasFocus() then self:HighlightText() end
+	end)
+	view.link = link
+	view.linkHint = Look.Text(view, 10, "muted")
+	view.linkHint:SetPoint("LEFT", link, "RIGHT", 10, 0)
+	view.linkHint:SetText(L.NEWS_LINK_HINT:format(COPY_KEY))
+	view.empty = Look.Text(frame.detail, 12, "sand")
+	view.empty:SetPoint("CENTER")
+	view.empty:SetWidth(360)
+	view.empty:SetJustifyH("CENTER")
+	view.empty:SetWordWrap(true)
+	frame.view = view
+
+	-- Correcting and removing, under the announcement, for who may publish.
+	frame.edit = Look.Button(view, L.NEWS_EDIT, nil, 22)
+	frame.edit:SetPoint("TOPLEFT", view.linkLabel, "BOTTOMLEFT", 0, -24)
+	frame.edit:SetScript("OnClick", function()
+		local item = frame.selected and News.Get(frame.selected)
+		if not item then return end
+		frame.editing = item.id
+		frame.form = frame.form or BuildFormSavages(frame)
+		frame.form.Fill(item)
+		ns.UI.Refresh()
+	end)
+	frame.remove = Look.Button(view, L.NEWS_REMOVE, nil, 22)
+	frame.remove:SetPoint("LEFT", frame.edit, "RIGHT", 6, 0)
+	frame.remove:SetScript("OnClick", function()
+		if frame.selected and News.Remove(frame.selected) then
+			frame.selected = nil
+			ns.Print(L.NEWS_REMOVED)
+		end
+		ns.UI.Refresh()
+	end)
+
+	-- Who may publish, for the first rank, at the head's right.
+	local limit = CreateFrame("Frame", nil, frame)
+	limit:SetPoint("TOPRIGHT", 0, -10)
+	limit:SetSize(320, 22)
+	limit.more = Look.Button(limit, ">", 22, 22)
+	limit.more:SetPoint("RIGHT", 0, 0)
+	limit.name = Look.Text(limit, 11, "bone")
+	limit.name:SetPoint("RIGHT", limit.more, "LEFT", -8, 0)
+	limit.name:SetWidth(120)
+	limit.name:SetJustifyH("CENTER")
+	limit.less = Look.Button(limit, "<", 22, 22)
+	limit.less:SetPoint("RIGHT", limit.name, "LEFT", -8, 0)
+	limit.label = Look.Text(limit, 10, "muted")
+	limit.label:SetPoint("RIGHT", limit.less, "LEFT", -8, 0)
+	limit.label:SetJustifyH("RIGHT")
+	limit.label:SetText(L.NEWS_LIMIT)
+	local function Step(by)
+		local ranks = Identity.Ranks()
+		local last = ranks[#ranks] and ranks[#ranks].index or 0
+		local now = (News.Limit())
+		local target = math.max(0, math.min(last, now + by))
+		if target ~= now or select(2, News.Limit()) then News.SetLimit(target) end
+		ns.UI.Refresh()
+	end
+	limit.less:SetScript("OnClick", function() Step(-1) end)
+	limit.more:SetScript("OnClick", function() Step(1) end)
+	Theme.Tip(limit.less, L.NEWS_LIMIT, L.NEWS_LIMIT_TIP)
+	Theme.Tip(limit.more, L.NEWS_LIMIT, L.NEWS_LIMIT_TIP)
+	frame.limit = limit
 end
 
 ns.UI.RegisterTab({
 	key = "news",
 	title = L.TAB_NEWS,
-	Build = Build,
+	ownHead = true,
+	Build = function(frame)
+		if Look.Active() then return BuildSavages(frame) end
+		return Build(frame)
+	end,
 	Refresh = Refresh,
 	-- The announcements still to look at, on the tab's button.
 	Badge = function() return #News.Unseen() end,

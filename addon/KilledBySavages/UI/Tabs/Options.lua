@@ -1,20 +1,25 @@
 local _, ns = ...
 
 --------------------------------------------------------------------------------
--- Options tab: the addon's settings, in the board itself. Two leather
--- panels, the window on the left and the chat on the right, with the
--- client's own checkboxes and slider, and the help underneath.
+-- Options tab: the addon's settings, in the board itself, in four tabs of
+-- their own since 1.0.7 so nothing piles up: General (the look, the window
+-- on the left and the chat on the right, the help underneath), Animations,
+-- Bounties, and Tests, which plays each moment again. The client's own
+-- checkboxes and slider; one line of help under a box at most.
+--
+-- In the Savages look the tab's head is its title and the bar of the pages
+-- (OptionPages.lua), and General is two columns: the look and the window on
+-- the left, the kill feed on the right.
 --------------------------------------------------------------------------------
 
 local Util = ns.Util
 local Theme = ns.Theme
 local Identity = ns.Identity
+local Look = ns.Look
 local L = ns.L
 
-local PANEL_HEIGHT = 212
+local PANEL_HEIGHT = 196
 local TOP = 40                    -- first control, under the panel's title
--- The copy shortcut, as the player's keyboard names it.
-local COPY_KEY = (Util.Fn(IsMacClient) and Util.Get(IsMacClient)) and "Cmd+C" or "Ctrl+C"
 
 local function Settings()
 	return ns.db.settings
@@ -65,30 +70,130 @@ local function Percent(value)
 	return ("%d%%"):format(value * 100 + 0.5)
 end
 
--- A link to copy: an addon cannot open a browser. The box keeps its text
--- whatever is typed in it and selects it whole when it takes the keyboard
--- or is clicked, so the copy shortcut takes the link.
-local function LinkBox(parent, url, width)
-	local box = Theme.TryCreate("EditBox", nil, parent, { "InputBoxTemplate" })
-	box:SetSize(width, 24)
-	box:SetAutoFocus(false)
-	if box.SetTextInsets then box:SetTextInsets(6, 6, 0, 0) end
-	box:SetText(url)
-	box:SetCursorPosition(0)
-	box:SetScript("OnTextChanged", function(self, userInput)
-		if userInput and self:GetText() ~= url then
-			self:SetText(url)
-			self:HighlightText()
+-- The window's scale: while the mouse button is down only the number
+-- follows, and the window takes the new scale when the button comes up
+-- (scaling the window moves the slider under the cursor).
+local function ScaleSlider(frame, parent, scaleValue, width)
+	local slider = Theme.TryCreate("Slider", nil, parent, { "OptionsSliderTemplate" })
+	slider:SetSize(width or 220, 16)
+	slider:SetMinMaxValues(0.6, 1.4)
+	slider:SetValueStep(0.05)
+	if slider.SetObeyStepOnDrag then slider:SetObeyStepOnDrag(true) end
+	local function Apply(value)
+		scaleValue:SetText(Percent(ns.UI.SetScale(value)))
+	end
+	local function Release(self)
+		if not self.held then return end
+		self.held = false
+		self:SetScript("OnUpdate", nil)
+		Apply(self:GetValue())
+	end
+	slider:SetScript("OnValueChanged", function(self, value)
+		if self.held then
+			scaleValue:SetText(Percent(value))
+		else
+			Apply(value)
 		end
 	end)
-	box:SetScript("OnEditFocusGained", function(self) self:HighlightText() end)
-	box:SetScript("OnEditFocusLost", function(self) self:HighlightText(0, 0) end)
-	box:SetScript("OnMouseUp", function(self)
-		if self:HasFocus() then self:HighlightText() end
+	slider:SetScript("OnMouseDown", function(self)
+		self.held = true
+		self:SetScript("OnUpdate", function(watched)
+			if Util.Fn(IsMouseButtonDown) and not IsMouseButtonDown("LeftButton") then Release(watched) end
+		end)
 	end)
-	box:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
-	box:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
-	return box
+	slider:SetScript("OnMouseUp", Release)
+	slider:SetScript("OnHide", Release)
+	if slider.Low then slider.Low:SetText("60%") end
+	if slider.High then slider.High:SetText("140%") end
+	frame.slider, frame.scaleValue = slider, scaleValue
+	return slider
+end
+
+-- The General page in the Savages look.
+local function BuildSavages(frame)
+	frame.savages = true
+	local page = ns.UI.BuildOptionPagesSavages(frame)
+	local COLUMN, RIGHT = 330, 354
+	local function Section(text, x, y)
+		local section = Look.Section(page, text, 15)
+		section:SetPoint("TOPLEFT", x, y)
+		section:SetWidth(COLUMN)
+		return section
+	end
+
+	-- The window: minimap button, reminders of a newer release, scale.
+	Section(L.OPTIONS_WINDOW, 0, -110)
+	local minimap = Look.Check(page, L.OPTIONS_MINIMAP, nil,
+		function() return not Settings().minimap.hide end,
+		function(value) ns.MinimapButton.SetShown(value) end)
+	minimap:SetPoint("TOPLEFT", 0, -140)
+	local updates = Look.Check(page, L.OPTIONS_UPDATES, nil,
+		function() return Settings().updates ~= false end,
+		function(value) ns.Sync.SetReminders(value) end)
+	updates:SetPoint("TOPLEFT", 0, -170)
+	local scaleLabel = Look.Text(page, 12, "bone")
+	scaleLabel:SetPoint("TOPLEFT", 4, -206)
+	scaleLabel:SetText(L.OPTIONS_SCALE)
+	local scaleValue = Look.Text(page, 12, "bone")
+	local slider = ScaleSlider(frame, page, scaleValue, 200)
+	slider:SetPoint("TOPLEFT", scaleLabel, "BOTTOMLEFT", 0, -14)
+	scaleValue:SetPoint("LEFT", slider, "RIGHT", 12, 0)
+
+	-- The kill feed: off by default outside Savages; when on, in a tab of
+	-- its own unless the box under it sends the lines to the main chat.
+	Section(L.LOOK_SEC_FEED, RIGHT, 0)
+	local killfeed = Look.Check(page, L.OPTIONS_KILLFEED, L.LOOK_HINT_FEED,
+		function() return Settings().killfeed end,
+		function(value)
+			Settings().killfeedChosen = true
+			if value then ns.Killfeed.Enable() else ns.Killfeed.Disable() end
+			frame.UpdateFeedTab()
+		end)
+	killfeed:SetPoint("TOPLEFT", RIGHT, -30)
+	local feedTab = Look.Check(page, L.OPTIONS_KILLFEED_TAB:format(L.KILLFEED_TAB), L.LOOK_HINT_FEED_TAB,
+		function() return Settings().killfeedTab ~= false end,
+		function(value)
+			ns.Killfeed.SetTab(value)
+			frame.UpdateFeedTab()
+		end)
+	feedTab:SetPoint("TOPLEFT", RIGHT, -70)
+	local entry = type(NEW_CHAT_WINDOW) == "string" and NEW_CHAT_WINDOW or L.KILLFEED_NEW_WINDOW
+	local create = Look.Button(page, L.OPTIONS_KILLFEED_CREATE:format(L.KILLFEED_TAB), nil, 24)
+	create:SetPoint("TOPLEFT", RIGHT + 28, -114)
+	create:SetScript("OnClick", function()
+		ns.Killfeed.CreateTab()
+		frame.UpdateFeedTab()
+	end)
+	Theme.Tip(create, L.OPTIONS_KILLFEED_CREATE:format(L.KILLFEED_TAB), L.OPTIONS_KILLFEED_CREATE_TIP:format(entry, L.KILLFEED_TAB))
+	create:Hide()
+	frame.createTab = create
+	function frame.UpdateFeedTab()
+		local on = Settings().killfeed == true
+		feedTab:SetEnabled(on)
+		feedTab.label:SetTextColor(Look.Rgb(on and "bone" or "muted"))
+		if ns.Killfeed.NeedsTab() then create:Show() else create:Hide() end
+	end
+	frame.boxes = { minimap, killfeed, feedTab, updates }
+
+	local help = Look.Text(page, 10, "muted")
+	help:SetPoint("BOTTOMLEFT", 0, 30)
+	help:SetPoint("RIGHT", page, "RIGHT", -140, 0)
+	help:SetWordWrap(true)
+	help:SetText(L.OPTIONS_HELP)
+
+	-- The guild's rule on ranks: a button for the guild's first rank only.
+	local ranks = Look.Button(page, L.OPTIONS_RANKS_BUTTON, nil, 22)
+	ranks:SetPoint("BOTTOMLEFT", 0, 2)
+	ranks:SetScript("OnClick", function() ns.UI.ShowRanksDialog() end)
+	ranks:Hide()
+	frame.ranksButton = ranks
+
+	-- The version that runs and, when a guildmate runs a newer release,
+	-- that one next to it, in orange.
+	local version = Look.Text(page, 10, "muted")
+	version:SetPoint("BOTTOMRIGHT", 0, 6)
+	version:SetJustifyH("RIGHT")
+	frame.version = version
 end
 
 ns.UI.RegisterTab({
@@ -96,13 +201,16 @@ ns.UI.RegisterTab({
 	title = L.TAB_OPTIONS,
 	side = "right",
 	accent = "patina",
+	ownHead = true,
 	Build = function(frame)
-		local window = Panel(frame, L.OPTIONS_WINDOW)
+		if Look.Active() then return BuildSavages(frame) end
+		local page = ns.UI.BuildOptionPages(frame)
+		local window = Panel(page, L.OPTIONS_WINDOW)
 		window:SetPoint("TOPLEFT", 0, 0)
-		window:SetPoint("RIGHT", frame, "CENTER", -6, 0)
+		window:SetPoint("RIGHT", page, "CENTER", -6, 0)
 		window:SetHeight(PANEL_HEIGHT)
-		local chat = Panel(frame, L.OPTIONS_CHAT)
-		chat:SetPoint("TOPLEFT", frame, "TOP", 6, 0)
+		local chat = Panel(page, L.OPTIONS_CHAT)
+		chat:SetPoint("TOPLEFT", page, "TOP", 6, 0)
 		chat:SetPoint("TOPRIGHT", 0, 0)
 		chat:SetHeight(PANEL_HEIGHT)
 
@@ -166,6 +274,8 @@ ns.UI.RegisterTab({
 		local killfeed = Checkbox(chat, L.OPTIONS_KILLFEED,
 			function() return Settings().killfeed end,
 			function(value)
+				-- The player's own choice: the guild's default no longer applies.
+				Settings().killfeedChosen = true
 				if value then ns.Killfeed.Enable() else ns.Killfeed.Disable() end
 				frame.UpdateFeedTab()
 			end)
@@ -203,31 +313,17 @@ ns.UI.RegisterTab({
 		end
 		frame.boxes = { minimap, killfeed, feedTab, updates }
 
-		local help = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		local help = page:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		help:SetPoint("TOPLEFT", window, "BOTTOMLEFT", 4, -14)
-		help:SetPoint("RIGHT", frame, "RIGHT", -4, 0)
+		help:SetPoint("RIGHT", page, "RIGHT", -4, 0)
 		help:SetJustifyH("LEFT")
 		help:SetTextColor(Theme.Color("muted"))
 		help:SetText(L.OPTIONS_HELP)
 
-		-- The Discord link, in a box to copy it from: /kbs discord selects it.
-		local discordLabel = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-		discordLabel:SetPoint("TOPLEFT", help, "BOTTOMLEFT", 0, -22)
-		discordLabel:SetTextColor(Theme.Color("title"))
-		discordLabel:SetText(L.DISCORD_LABEL)
-		local link = LinkBox(frame, ns.DISCORD_URL, 236)
-		link:SetPoint("LEFT", discordLabel, "RIGHT", 12, 0)
-		local linkHint = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		linkHint:SetPoint("LEFT", link, "RIGHT", 12, 0)
-		linkHint:SetPoint("RIGHT", frame, "RIGHT", -4, 0)
-		linkHint:SetJustifyH("LEFT")
-		linkHint:SetTextColor(Theme.Color("muted"))
-		linkHint:SetText(L.DISCORD_HINT:format(COPY_KEY))
-		frame.discord = link
 
 		-- The guild's rule on ranks: a button for the guild's first rank only,
 		-- which opens a small dialog over the board (below).
-		local ranks = Theme.DarkButton(frame, L.OPTIONS_RANKS_BUTTON, 200, 22)
+		local ranks = Theme.DarkButton(page, L.OPTIONS_RANKS_BUTTON, 200, 22)
 		ranks:SetPoint("BOTTOMLEFT", 4, 0)
 		ranks:SetScript("OnClick", function() ns.UI.ShowRanksDialog() end)
 		ranks:Hide()
@@ -235,7 +331,7 @@ ns.UI.RegisterTab({
 
 		-- The version that runs and, when a guildmate runs a newer release,
 		-- that one next to it, in orange.
-		local version = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		local version = page:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		version:SetPoint("BOTTOMRIGHT", -4, 2)
 		frame.version = version
 	end,
@@ -243,6 +339,7 @@ ns.UI.RegisterTab({
 		for _, box in ipairs(frame.boxes) do
 			box:SetChecked(box.get() and true or false)
 		end
+		ns.UI.RefreshOptionPages(frame)
 		frame.UpdateFeedTab()
 		-- The rule on ranks is the first rank's to set, read from the rank
 		-- held now: without it the button goes, and its dialog with it.
@@ -264,7 +361,11 @@ ns.UI.RegisterTab({
 			frame.version:SetTextColor(Theme.Color("warn"))
 		else
 			frame.version:SetText(L.OPTIONS_VERSION:format(tostring(ns.VERSION)))
-			frame.version:SetTextColor(Theme.Color("disabled"))
+			if frame.savages then
+				frame.version:SetTextColor(Look.Rgb("muted"))
+			else
+				frame.version:SetTextColor(Theme.Color("disabled"))
+			end
 		end
 	end,
 })
@@ -283,10 +384,15 @@ local openPicker
 
 local function Picker(parent, label)
 	local picker = { options = {}, at = 1, rows = {} }
+	local savages = parent.savages
 	local title = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 	title:SetTextColor(Theme.Color("title"))
+	if savages then
+		Look.Font(title, 12)
+		title:SetTextColor(Look.Rgb("gold"))
+	end
 	title:SetText(label)
-	local button = Theme.DarkButton(parent, "", 206, 22)
+	local button = savages and Look.Button(parent, "", 206, 22) or Theme.DarkButton(parent, "", 206, 22)
 	-- A small arrow at the button's right end, drawn line by line.
 	for step, width in ipairs({ 7, 5, 3, 1 }) do
 		local line = button:CreateTexture(nil, "OVERLAY")
@@ -295,7 +401,11 @@ local function Picker(parent, label)
 		line:SetPoint("CENTER", button, "RIGHT", -12, 2 - step)
 	end
 	local list = CreateFrame("Frame", nil, parent, "BackdropTemplate")
-	Theme.Panel(list, 12, 3, { 0.08, 0.06, 0.04, 0.98 }, Theme.COLORS.lit)
+	if savages then
+		Look.Box(list, { 0.07, 0.055, 0.045, 0.98 }, "button")
+	else
+		Theme.Panel(list, 12, 3, { 0.08, 0.06, 0.04, 0.98 }, Theme.COLORS.lit)
+	end
 	list:SetPoint("TOPLEFT", button, "BOTTOMLEFT", 0, -2)
 	list:SetPoint("TOPRIGHT", button, "BOTTOMRIGHT", 0, -2)
 	list:SetFrameLevel(parent:GetFrameLevel() + 20)
@@ -314,7 +424,7 @@ local function Picker(parent, label)
 		for position, option in ipairs(picker.options) do
 			local row = picker.rows[position]
 			if not row then
-				row = ns.Filters.SmallButton(list, "", 100)
+				row = savages and Look.Button(list, "", 100, 20) or ns.Filters.SmallButton(list, "", 100)
 				row:SetPoint("TOPLEFT", 4, -4 - (position - 1) * 20)
 				row:SetPoint("TOPRIGHT", -4, -4 - (position - 1) * 20)
 				row:SetScript("OnClick", function()
@@ -375,11 +485,22 @@ local function BuildRanksDialog()
 	dialog:SetPoint("CENTER", board, "CENTER", 0, 20)
 	dialog:SetFrameLevel(board:GetFrameLevel() + 60)
 	dialog:EnableMouse(true)
-	Theme.Panel(dialog, 14, 4, { 0.10, 0.075, 0.05, 0.98 }, Theme.COLORS.lit)
-	Theme.Parchment(dialog, 0.12)
+	local savages = board.savages
+	dialog.savages = savages
+	if savages then
+		Look.Dialog(dialog)
+	else
+		Theme.Panel(dialog, 14, 4, { 0.10, 0.075, 0.05, 0.98 }, Theme.COLORS.lit)
+		Theme.Parchment(dialog, 0.12)
+	end
+	local Button = savages and function(parent, text, width, height) return Look.Button(parent, text, width, height) end or Theme.DarkButton
 	local title = dialog:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
 	title:SetPoint("TOP", 0, -14)
 	title:SetTextColor(Theme.Color("lit"))
+	if savages then
+		Look.Font(title, 19, true)
+		title:SetTextColor(Look.Rgb("bone"))
+	end
 	title:SetText(L.RANKS_TITLE)
 	local intro = dialog:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	intro:SetPoint("TOPLEFT", 18, -40)
@@ -399,11 +520,11 @@ local function BuildRanksDialog()
 	state:SetJustifyH("LEFT")
 	state:SetTextColor(Theme.Color("text"))
 	dialog.state = state
-	local send = Theme.DarkButton(dialog, L.RANKS_SEND, 160, 22)
+	local send = Button(dialog, L.RANKS_SEND, 160, 22)
 	send:SetPoint("BOTTOMLEFT", 18, 14)
-	local remove = Theme.DarkButton(dialog, L.RANKS_REMOVE, 140, 22)
+	local remove = Button(dialog, L.RANKS_REMOVE, 140, 22)
 	remove:SetPoint("LEFT", send, "RIGHT", 8, 0)
-	local close = Theme.DarkButton(dialog, L.RANKS_CLOSE, 90, 22)
+	local close = Button(dialog, L.RANKS_CLOSE, 90, 22)
 	close:SetPoint("BOTTOMRIGHT", -18, 14)
 	dialog.send, dialog.remove, dialog.close = send, remove, close
 
@@ -475,9 +596,5 @@ end
 -- The Discord link's box takes the keyboard, its text selected: one
 -- keystroke copies it. For /kbs discord, once the tab is open.
 function ns.UI.FocusDiscord()
-	local board = ns.UI.Frame()
-	local tab = board and board.tabFrames and board.tabFrames.options
-	if not (tab and tab.discord) then return false end
-	tab.discord:SetFocus()
-	return true
+	return ns.UI.ShowBugPanel and ns.UI.ShowBugPanel() or false
 end

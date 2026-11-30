@@ -15,6 +15,9 @@ local Guid, HORDE = Mock.Guid, Mock.HORDE
 
 local function NewClient(spec)
 	spec.addon = Mock.ADDON
+	-- These checks are the Classic look's: since 1.0.7 a member of Savages
+	-- gets the Savages look by default (tests/look_harness.lua checks it).
+	if spec.saved == nil then spec.saved = { settings = { look = "classic" } } end
 	return Mock.NewClient(spec)
 end
 
@@ -278,6 +281,60 @@ A.state.recapReadyAt = Mock.Now()
 A.fire("PLAYER_DEAD")
 advance(6)
 check("a pet's blow is recorded as a pet with its name", Last(A).type == "D" and Last(A).kkind == "e" and Last(A).kname == "Schwarzesau")
+check("a pet nobody saw has no owner, and the trail says none was found", Last(A).oname == nil and Last(A).otail == nil
+	and A.counter("detect.petOwner.none") == 1 and A.db().debug.petOwner[#A.db().debug.petOwner].how == "none")
+check("a death with no owner keeps the text it always had", not Records.EncodeDeath(Last(A)):find(";;;;;;$")
+	and select(2, Records.EncodeDeath(Last(A)):gsub(";", "")) == 16)
+
+do
+-- A pet shown with its owner, as nameplates: the owner is learned then, and
+-- found at the recap, though both are gone by that time.
+local PET_A, PET_B = "Pet-0-1234-1-0000DDD4", "Pet-0-1234-1-0000EEE5"
+A.state.petOwners = { [PET_A] = HORDE[6].guid, [PET_B] = HORDE[3].guid }
+A.state.nameplates = { nameplate1 = PET_A, nameplate2 = HORDE[6].guid }
+A.fire("NAME_PLATE_UNIT_ADDED", "nameplate1")
+A.state.nameplates = nil
+A.state.recap = { { sourceName = "Void", sourceGUID = PET_A, sourceFlags = 0x1148, spellName = "Tourment" } }
+A.state.recapReadyAt = Mock.Now()
+A.fire("PLAYER_DEAD")
+advance(6)
+record = Last(A)
+check("a pet seen with its owner names the owner at the recap: name, class, race, level", record.kname == "Void"
+	and record.oname == HORDE[6].name and record.otail == A.ns.Util.Tail(HORDE[6].guid) and record.oclass == "HUNTER"
+	and record.orace == "Tauren" and record.olevel == 60 and A.counter("detect.petOwner.unit") == 1,
+	("%s %s %s"):format(tostring(record.oname), tostring(record.otail), tostring(record.olevel)))
+check("the owner travels in the record and is read back the same", Records.Validate(record) == true
+	and Records.Decode(Records.EncodeDeath(record)).oname == HORDE[6].name
+	and Records.Decode(Records.EncodeDeath(record)).olevel == 60 and Records.Decode(Records.EncodeDeath(record)).kcon == record.kcon)
+local ownerless = Records.Decode(Records.EncodeDeath(record))
+ownerless.kkind = "p"
+check("an owner on a death that is no pet's is refused", select(2, Records.Validate(ownerless)) == "owner")
+
+-- The client keeps the owning unit secret: the pet's tooltip still names
+-- the owner, read as the recap comes while the pet is shown.
+A.state.ownerSecret = true
+A.state.nameplates = { nameplate1 = PET_B, nameplate2 = HORDE[3].guid }
+A.state.recap = { { sourceName = "Grondin", sourceGUID = PET_B, sourceFlags = 0x1148, spellName = "Griffure" } }
+A.state.recapReadyAt = Mock.Now()
+A.fire("PLAYER_DEAD")
+advance(6)
+record = Last(A)
+check("with the owning unit secret, the pet's tooltip names the owner, with nothing else", record.kname == "Grondin"
+	and record.oname == HORDE[3].name and record.otail == nil and record.olevel == nil
+	and A.counter("identity.petOwner.unitSecret") >= 1 and A.counter("detect.petOwner.tooltip") == 1, tostring(record.oname))
+-- Both secret: nothing is said, and the trail notes it.
+A.state.tooltipSecret = true
+A.state.petOwners[PET_B], A.state.petOwners["Pet-0-1234-1-0000FFF6"] = nil, HORDE[3].guid
+A.state.nameplates = { nameplate1 = "Pet-0-1234-1-0000FFF6", nameplate2 = HORDE[3].guid }
+A.state.recap = { { sourceName = "Ombre", sourceGUID = "Pet-0-1234-1-0000FFF6", sourceFlags = 0x1148 } }
+A.state.recapReadyAt = Mock.Now()
+A.fire("PLAYER_DEAD")
+advance(6)
+check("with both secret, the pet has no owner and the trail says so", Last(A).kname == "Ombre" and Last(A).oname == nil
+	and A.counter("identity.petOwner.tooltipSecret") >= 1 and A.counter("detect.petOwner.none") == 2
+	and #A.db().debug.petOwner == 4)
+A.state.ownerSecret, A.state.tooltipSecret, A.state.petOwners, A.state.nameplates = nil, nil, nil, nil
+end
 
 before = #Journal(A)
 A.state.recap = { { sourceName = "Chok'sul", sourceGUID = "Creature-0-1234-0-1-2738-0000ABCD", sourceFlags = 0xA48, spellName = nil } }
@@ -710,6 +767,88 @@ check("a line about a whisper of another addon stays in the chat, noted once", G
 	and Gc.counter("sync.notFoundShown") == 1 and type(shownTrail) == "table" and #shownTrail == 1
 	and shownTrail[1].sinceOurs == nil, Gc.counter("sync.notFoundShown"))
 
+-- A development build also watches the whispers of everything else leave, so
+-- a line left in the chat is noted with what it answers: another addon's
+-- message by its prefix, a chat whisper by the folder it came from.
+do
+	local function Note() return shownTrail[#shownTrail] end
+	local function Lines(name)
+		local n = 0
+		for _, shown in ipairs(Gc.systemLines) do
+			if shown == Mock.NOT_PLAYING:format(name) then n = n + 1 end
+		end
+		return n
+	end
+	local chatInfo, errors = Gc.env.C_ChatInfo, #Gc.db().errors
+	check("with no whisper seen for that name, the note says so", shownTrail[1].unseen == true and shownTrail[1].by == nil
+		and Gc.counter("sync.notFoundShown.unseen") == 1)
+
+	local result = chatInfo.SendAddonMessage("Other1", "ping", "WHISPER", "Odo Farrow")
+	advance(1)
+	check("a watched send still answers its caller", result == 0, result)
+	check("another addon's whisper to an absent player: the line stays, noted with its prefix and the delay",
+		Lines("Odo Farrow") == 1 and #shownTrail == 2 and Note().by == "Other1" and type(Note().late) == "number"
+		and Note().late >= 0 and Note().late <= 1 and Note().sinceOurs == nil and Note().unseen == nil
+		and Gc.counter("sync.notFoundShown.by.Other1") == 1, Note().by)
+
+	-- The whisper is remembered for that answer only: a line much later is not its.
+	advance(20)
+	Gc.system(Mock.NOT_PLAYING:format("Odo Farrow"))
+	check("a line long after that whisper is not put on it", #shownTrail == 3 and Note().by == nil and Note().unseen == true)
+
+	-- Only whispers are looked at, and nothing the client keeps secret.
+	chatInfo.SendAddonMessage("Other1", "to the guild", "GUILD")
+	chatInfo.SendAddonMessage("Other1", "hidden", SECRET, "Odo Farrow")
+	advance(1)
+	Gc.system(Mock.NOT_PLAYING:format("Odo Farrow"))
+	check("a guild message or a secret argument is no whisper to anyone", #shownTrail == 4 and Note().unseen == true
+		and #Gc.db().errors == errors, #Gc.db().errors)
+
+	-- A chat whisper: of another addon, by the folder its call came from.
+	Gc.stack = "[Interface/AddOns/KilledBySavages/Core/Sync.lua]:900: in function <Interface/AddOns/KilledBySavages/Core/Sync.lua:898>\n"
+		.. "[C]: in function 'SendChatMessage'\n[Interface/AddOns/OtherAddon/Core/Contact.lua]:42: in function 'Send'"
+	chatInfo.SendChatMessage("hello", "WHISPER", nil, "Pell Harrow")
+	advance(1)
+	check("a chat whisper of another addon is noted as chat, with the folder it came from", Lines("Pell Harrow") == 1
+		and Note().by == "chat:OtherAddon" and Gc.counter("sync.notFoundShown.by.chat:OtherAddon") == 1, Note().by)
+	Gc.stack = "[Interface\\AddOns\\Blizzard_ChatFrameBase\\Mainline\\ChatFrameEditBox.lua]:700: in function 'SendText'"
+	chatInfo.SendChatMessage("hello", "WHISPER", nil, "Pell Harrow")
+	advance(1)
+	check("one the player typed, by the game's own folder", Note().by == "chat:Blizzard_ChatFrameBase", Note().by)
+	Gc.stack = nil
+	chatInfo.SendChatMessage("hello", "WHISPER", nil, "Pell Harrow")
+	chatInfo.SendChatMessage("hello", "SAY")
+	advance(1)
+	check("and with no stack to read, as chat alone", Note().by == "chat" and #Gc.db().errors == errors, Note().by)
+	check("the folder is the first that is not ours, on either slash", Gc.ns.Sync.FolderOf(nil) == nil
+		and Gc.ns.Sync.FolderOf("[Interface/AddOns/KilledBySavages/Core/Sync.lua]:1: in function 'x'") == nil
+		and Gc.ns.Sync.FolderOf("[Interface\\AddOns\\Other-Addon_2\\a.lua]:1:") == "Other-Addon_2")
+
+	-- /kbs debug says it: the sends watched, and each line with its source.
+	local said = #Gc.chat
+	Gc.slash("debug")
+	local witnessLine, sourceLine = false, false
+	for index = said + 1, #Gc.chat do
+		local line = Gc.chat[index]
+		if line:find("whisper witness SendAddonMessage, SendChatMessage", 1, true) then witnessLine = true end
+		if line:find("s after a whisper by Other1", 1, true) then sourceLine = true end
+	end
+	check("/kbs debug lists the sends watched and what each line left in the chat answered", witnessLine and sourceLine)
+
+	-- A release leaves the send functions alone: its note has no source.
+	local R = NewClient({ name = "Rell Vantage", guid = Guid(18), class = "MAGE", lifetime = 0 })
+	R.version = "0.1.0"
+	R.login()
+	advance(5)
+	R.env.C_ChatInfo.SendAddonMessage("Other1", "ping", "WHISPER", "Odo Farrow")
+	advance(1)
+	local trail = R.ns.db.debug.notFoundShown
+	check("a release build watches nothing: the line is noted, without a source", R.sawSystem("Odo Farrow")
+		and type(trail) == "table" and #trail == 1 and trail[1].by == nil and trail[1].unseen == nil
+		and R.counter("sync.notFoundShown.unseen") == 0 and R.counter("sync.notFoundShown.by.Other1") == 0)
+	R.logout()
+end
+
 --------------------------------------------------------------------------------
 section("Stats: characters, players, guild, hunting board, feed")
 --------------------------------------------------------------------------------
@@ -817,7 +956,7 @@ check("a character's own board is a subset", #mine <= #Stats.Victims("all", "all
 -- Gruk killed Aldric twice in the deaths section, then twice more around
 -- the doubled PLAYER_DEAD.
 local killers = Stats.Killers("all", "all", nil, 5)
-check("our killers are listed from the deaths, battlegrounds included", #killers == 3 and killers[1].count == 4
+check("our killers are listed from the deaths, battlegrounds included", #killers == 5 and killers[1].count == 4
 	and killers[1].name == "Gruk Bonecrusher", #killers .. "/" .. tostring(killers[1] and killers[1].count))
 local feed = Stats.Feed(10, "all")
 check("the feed is newest first with the author's name", feed[1] and feed[1].t >= feed[2].t and feed[1].info and feed[1].info.name ~= nil)
@@ -1368,7 +1507,12 @@ for _, key in ipairs({ "characters", "guild", "hunt", "me", "options" }) do
 	UI.SelectTab(key)
 	check("the " .. key .. " tab builds and fills", window.tabFrames[key] ~= nil and window.tabFrames[key].shown == true)
 end
-check("the options tab reads the settings", window.tabFrames.options.boxes[1].checked == true and window.tabFrames.options.boxes[2].checked == false)
+-- Since 1.0.7 a member of Savages has the kill feed on by default, once.
+check("the options tab reads the settings: in Savages the kill feed is on by default", window.tabFrames.options.boxes[1].checked == true
+	and window.tabFrames.options.boxes[2].checked == true and A.db().settings.killfeedDefaulted == true)
+-- From here on A's player chose the feed off, as it was before 1.0.7.
+A.db().settings.killfeed, A.db().settings.killfeedChosen = false, true
+UI.Refresh()
 local optionsTab = window.tabFrames.options
 check("the feed's tab box sits under the feed: ticked by default, resting while the feed is off",
 	optionsTab.boxes[3].checked == true and optionsTab.boxes[3].enabled == false)
@@ -1572,7 +1716,7 @@ end
 -- The main chat announcement of 0.1.13 is gone, its setting dropped.
 A.db().settings.announce = true
 Relog(A)
-check("the kill feed is off by default, the old announcement setting dropped", A.db().settings.killfeed == false
+check("the kill feed stays off when its player chose so, the old announcement setting dropped", A.db().settings.killfeed == false
 	and A.db().settings.announce == nil and FeedWindow(A) == nil)
 local chatMark = #A.chat
 KillZaljin(A)
@@ -2854,13 +2998,20 @@ local function OwnUpdateAndDiscord()
 		and MinimapLine(D, "0.1.19") == nil and boardD.outdated.shown and boardD.outdated.count.text ~= "", optionsD.version.text)
 	D.slash("")
 
-	-- The Discord link: a box of the Options tab that keeps its text.
+	-- The Discord link: since 1.0.7 a box of the Bug / Suggestion panel,
+	-- opened by the title bar's button left of the close button.
 	local url = A.ns.DISCORD_URL
 	A.slash("options")
 	local boardA = A.env.KilledBySavagesFrame
-	local box = boardA.tabFrames.options.discord
-	check("the Options tab holds the Discord link in a box", type(url) == "string" and url:find("^https://discord%.gg/%w+$") ~= nil
-		and box ~= nil and box.text == url, url)
+	local panel = boardA.bugPanel
+	local box = panel and panel.link
+	check("the Bug / Suggestion panel holds the Discord link in a box, no longer the Options tab", type(url) == "string"
+		and url:find("^https://discord%.gg/%w+$") ~= nil and box ~= nil and box.text == url and boardA.tabFrames.options.discord == nil
+		and boardA.bugButton ~= nil, url)
+	boardA.bugButton:GetScript("OnClick")(boardA.bugButton)
+	local opened = panel:IsShown()
+	boardA.bugButton:GetScript("OnClick")(boardA.bugButton)
+	check("the button opens the panel, and a second click closes it", opened and not panel:IsShown())
 	box.text = url .. "x"
 	box:GetScript("OnTextChanged")(box, true)
 	check("the box keeps the link whatever is typed in it, and selects it", box.text == url and box.highlight == true, box.text)
@@ -2877,11 +3028,11 @@ local function OwnUpdateAndDiscord()
 	A.slash("")
 	local chatA = #A.chat
 	A.slash("discord")
-	check("/kbs discord says the link in the chat and opens the Options tab with it selected",
-		ChatSince(A, chatA, A.ns.L.DISCORD_CHAT:format(url)) and boardA.shown == true and A.ns.UI.State().tab == "options"
+	check("/kbs discord says the link in the chat and opens the board's Bug panel with it selected",
+		ChatSince(A, chatA, A.ns.L.DISCORD_CHAT:format(url)) and boardA.shown == true and panel:IsShown()
 		and box:HasFocus() and box.highlight == true)
 	box:GetScript("OnEscapePressed")(box)
-	check("Escape gives the keyboard back", not box:HasFocus() and box.highlight == false)
+	check("Escape gives the keyboard back and closes the panel", not box:HasFocus() and box.highlight == false and not panel:IsShown())
 	chatA = #A.chat
 	A.slash("help")
 	check("the help lists the command", ChatSince(A, chatA, A.ns.L.HELP_DISCORD))
@@ -3589,6 +3740,8 @@ local function FeedLevels()
 	-- written in its place, and the line shows the skull.
 	advance(12)
 	killer.level, killer.effective, killer.con = 47, -1, 4
+	-- A death of its own: its recap is a new one, with its own time.
+	A.state.recap[1].timestamp = 12363.1
 	A.state.recapReadyAt = Mock.Now()
 	A.fire("PLAYER_DEAD")
 	advance(6)
@@ -3597,7 +3750,9 @@ local function FeedLevels()
 	local stored = own.log[own.head] or ""
 	line = Said("Gruk Bonecrusher")
 	check("a killer whose level the game hides is recorded as such, with no level, and its line shows the skull",
-		kept.type == "D" and kept.klevel == nil and kept.kcon == "S" and stored:sub(-3) == ";;S"
+		kept.type == "D" and kept.klevel == nil and kept.kcon == "S"
+		and stored:match("^" .. ("[^;]*;"):rep(15) .. "([^;]*)") == "" and stored:match("^" .. ("[^;]*;"):rep(16) .. "([^;]*)") == "S"
+		and kept.ksex == 2 and kept.kguild == "Blood Pact"
 		and line:find("Gruk Bonecrusher|r (|A:UI-HUD-UnitFrame-Target-HighLevelTarget_Icon:14:14|a) ", 1, true) ~= nil, stored .. " / " .. line)
 	A.state.target, A.state.recap = nil, nil
 	killer.level, killer.effective, killer.con = 60, nil, nil
@@ -3657,9 +3812,9 @@ local function FeedPreview()
 	local doubts, used = A.counter("killfeed.tabDoubt"), A.db().characters[A.guid].feedTabUsed
 	A.slash("preview")
 	local said = Since(A.chat, from)
-	check("the preview says what it is, gives twelve example lines, each marked as one, and says the feed itself is off",
-		#said == 14 and said[1]:find(L.KILLFEED_PREVIEW, 1, true) ~= nil and Tagged(said) == 12
-		and said[14]:find(L.KILLFEED_PREVIEW_OFF, 1, true) ~= nil, #said .. " lines, " .. Tagged(said) .. " marked")
+	check("the preview says what it is, gives thirteen example lines, each marked as one, and says the feed itself is off",
+		#said == 15 and said[1]:find(L.KILLFEED_PREVIEW, 1, true) ~= nil and Tagged(said) == 13
+		and said[15]:find(L.KILLFEED_PREVIEW_OFF, 1, true) ~= nil, #said .. " lines, " .. Tagged(said) .. " marked")
 	check("the examples show each colour of the game's ratings around the member's level, the skull, a plain level and none",
 		Has(said, "Gruk Bonecrusher|r (|cff80808048|r) (1-0) ") ~= nil and Has(said, "Zaljin Darkspear|r (|cff40bf4055|r) ") ~= nil
 		and Has(said, "Morga Ashfang|r (|cffffd10060|r) ") ~= nil and Has(said, "Durz Blackmaw|r (|cffff804060|r) ") ~= nil
@@ -3668,7 +3823,7 @@ local function FeedPreview()
 		and Has(said, "Hoggar Flintjaw|r (60) (3-0) ") ~= nil and Has(said, "Durz Blackmaw|r (|cffff804060|r) (1-2) ") ~= nil and Has(said, "Vex Marrowind|r %(%d+%-%d+%)", true) ~= nil,
 		table.concat(said, " / "))
 	local memberFirst, kills, deaths = true, 0, 0
-	for index = 2, 13 do
+	for index = 2, 14 do
 		local line = said[index] or ""
 		if not line:find("%]|r |cff%x%x%x%x%x%xAldric Stormhand|r %(60%) ") then memberFirst = false end
 		if line:find(" " .. diedBy .. " ", 1, true) then
@@ -3677,13 +3832,16 @@ local function FeedPreview()
 			kills = kills + 1
 		end
 	end
-	check("the character played comes first in each, with its level: eight kills, three deaths, then a match", memberFirst
-		and kills == 8 and deaths == 3 and (said[13] or ""):find(L.KILLFEED_N_KILLS:format(12), 1, true) ~= nil,
+	check("the character played comes first in each, with its level: eight kills, four deaths, then a match", memberFirst
+		and kills == 8 and deaths == 4 and (said[14] or ""):find(L.KILLFEED_N_KILLS:format(12), 1, true) ~= nil,
 		kills .. " kills, " .. deaths .. " deaths")
 	local zone = A.ns.Theme.ZoneName(A.ns.Util.Position().mapID)
 	local pet = Has(said, "Snarl (" .. L.TOOLTIP_PET .. ")")
 	check("the examples take place where the character stands, and the death by a pet has no score", zone ~= nil
 		and (said[2] or ""):find(zone, 1, true) ~= nil and pet ~= nil and pet:find("%(%d+%-%d+%)") == nil, tostring(zone))
+	local owned = Has(said, L.KILLFEED_PET_OF:format("|cffe6e6e6Durz Blackmaw|r (|cffff804060|r)"))
+	check("a death by a pet whose owner is known names the owner, with its level, and has no score", owned ~= nil
+		and owned:find("Grimfang", 1, true) == nil and owned:find("%(%d+%-%d+%)") == nil, table.concat(said, " / "))
 	advance(3)
 	local headNow, keptNow = Held(A, A)
 	check("nothing is recorded, nothing is sent to the guild, no setting moves and the tab is not doubted",
@@ -3700,7 +3858,7 @@ local function FeedPreview()
 	A.ns.Killfeed.Preview()
 	said = Since(A.chat, from)
 	check("with the feed's tab there the examples go to it, the main chat says where, and the tab is not counted as used",
-		pane ~= nil and #pane.lines == inPane + 14 and Tagged(Since(pane.lines, inPane)) == 12 and #said == 1
+		pane ~= nil and #pane.lines == inPane + 15 and Tagged(Since(pane.lines, inPane)) == 13 and #said == 1
 		and said[1]:find(L.KILLFEED_PREVIEW_IN_TAB:format(L.KILLFEED_TAB), 1, true) ~= nil
 		and A.db().characters[A.guid].feedTabUsed == used, #said)
 
@@ -3711,7 +3869,7 @@ local function FeedPreview()
 	A.ns.Killfeed.Preview()
 	said = Since(A.chat, from)
 	check("with the second box unticked the examples go to the main chat, and with the feed on nothing says it is off",
-		#pane.lines == inPane and #said == 13 and Tagged(said) == 12 and Has(said, L.KILLFEED_PREVIEW_OFF) == nil, #said)
+		#pane.lines == inPane and #said == 14 and Tagged(said) == 13 and Has(said, L.KILLFEED_PREVIEW_OFF) == nil, #said)
 	A.db().settings.killfeedTab, A.db().settings.killfeed = true, false
 	A.asPlayer(A.env.FCF_Close, pane.frame)
 
@@ -3958,6 +4116,253 @@ local function RanksToGive()
 	Click(playerList.filters.ranksButton)
 	check("the button again brings the ranking back", #Rows(playerList.view) == rowsBefore and playerList.filters.ranks ~= true, #Rows(playerList.view))
 
+	-- Two members who run the addon with nothing to their name yet: no kill,
+	-- no death, only the profile their first hello left with the guild. The
+	-- one under the rank expected is on the board of who may see the ranks to
+	-- give, in every period, in the world and in battlegrounds, after the
+	-- ranking. The one at that rank has no row, and a viewer under the rank
+	-- the marks show from sees neither. B holds that very rank.
+	do
+		local short, fine = Guid(43), Guid(44)
+		local cast = {
+			[short] = { name = "Tamsin Reedwater", class = "PRIEST", race = "Human", alias = "Willowmere" },
+			[fine] = { name = "Oswin Harrowgate", class = "MAGE", race = "Gnome" },
+		}
+		local grown = Mock.GuildRoster()
+		grown[#grown + 1] = { guid = short, rank = 5 }
+		grown[#grown + 1] = { guid = fine, rank = 3 }
+		for guid, facts in pairs(cast) do
+			Mock.AddPlayer(guid, { name = facts.name, class = facts.class, race = facts.race, faction = "Alliance", guild = "Savages" })
+		end
+		Mock.SetGuildRoster(grown)
+		RefreshRosters()
+		for _, client in ipairs({ A, B }) do
+			for guid, facts in pairs(cast) do
+				local author = client.ns.Records.Author(guid)
+				author.profile = { name = facts.name, class = facts.class, race = facts.race, playerKey = Mock.Fnv("KBS:" .. facts.name),
+					alias = facts.alias, level = 12, baselineHK = 0, lifeHK = 0, main = false, version = client.ns.VERSION }
+				author.profileVerified = true
+			end
+			client.ns.Stats.Invalidate()
+		end
+		B.ns.UI.Show()
+		local theirBoard = B.ns.UI.Frame()
+		local TABS, PERIODS, BUCKETS = { "characters", "players" }, { "week", "last", "all" }, { "w", "b", "all" }
+		-- What a tab of B's board ranks for a period, with nobody added, or
+		-- with everyone.
+		local function Ranking(tabKey, period, bucket, everyone)
+			if tabKey == "characters" then return B.ns.Stats.Characters(period, bucket or "all", everyone) end
+			return B.ns.Stats.Players(period, bucket or "all", everyone)
+		end
+		-- The row of a character, or of its player, on a tab of B's board for
+		-- a period, with its place on the list and the list.
+		local function Row(tabKey, period, guid, bucket)
+			B.ns.UI.SetBucket(bucket or "all")
+			B.ns.UI.SetPeriod(period)
+			B.ns.UI.SelectTab(tabKey)
+			local list = Rows(theirBoard.tabFrames[tabKey].view)
+			for place, item in ipairs(list) do
+				local data = item.row.data
+				local isIt = data.guid == guid
+				for _, character in ipairs(data.characters or {}) do
+					if character.guid == guid then isIt = true end
+				end
+				if isIt then return item.row, place, list end
+			end
+			return nil, nil, list
+		end
+		local function Tip(row)
+			row:GetScript("OnEnter")(row)
+			return table.concat(B.env.GameTooltip.tooltipLines or {}, "\n")
+		end
+
+		local lacks = B.ns.Ranks.Issue(short)
+		local said = lacks and B.ns.Ranks.Line(lacks)
+		check("a member with the addon and no kill or death yet, under the rank expected, falls short for who may see",
+			B.ns.Identity.MyRankIndex() == Rule(B).view.index and B.ns.Ranks.CanSee() == true and B.db().authors[short].count == 0
+			and lacks ~= nil and lacks.kind == "nomain" and lacks.have == "Prey" and lacks.want == "Scout"
+			and said == L.RANKS_ISSUE_NOMAIN:format("Tamsin Reedwater", "Prey", "Scout"), tostring(said))
+		local everywhere, after, intact, named, alone, empty = true, true, true, true, true, true
+		local seen = {}
+		for _, tabKey in ipairs(TABS) do
+			for _, period in ipairs(PERIODS) do
+				for _, bucket in ipairs(BUCKETS) do
+					local ranking = Ranking(tabKey, period, bucket)
+					local row, place, list = Row(tabKey, period, short, bucket)
+					seen[#seen + 1] = ("%s/%s/%s %s of %d, %d ranked"):format(tabKey, period, bucket, tostring(place), #list, #ranking)
+					if not (row and row.data.kills == 0 and row.data.deaths == 0 and row.data.rankMark == true
+						and row.cells[1].mark.on == true and row.cells[1].mark.shown == true) then
+						everywhere = false
+					end
+					if not (row and place > #ranking and row.data.rank == place and row.cells[1].text.text == tostring(place)) then after = false end
+					for index, ranked in ipairs(ranking) do
+						local data = list[index] and list[index].row.data
+						if not (data and data.rank == index and data.guid == ranked.guid and data.key == ranked.key
+							and data.kills == ranked.kills and data.deaths == ranked.deaths) then
+							intact = false
+						end
+					end
+					-- The list made with everyone, which the rows added come
+					-- from, keeps its own places.
+					for index, ranked in ipairs(Ranking(tabKey, period, bucket, true)) do
+						if ranked.rank ~= index then intact = false end
+					end
+					-- Every row added, whoever it is: others fall short too, with
+					-- kills in another period or in the other bucket.
+					for index = #ranking + 1, #list do
+						local data = list[index].row.data
+						if not (data.kills == 0 and data.deaths == 0 and data.rankMark == true and data.rank == index) then empty = false end
+					end
+					if not (row and said and Within(Tip(row), said)) then named = false end
+					if Row(tabKey, period, fine, bucket) ~= nil then alone = false end
+				end
+			end
+		end
+		check("it has a row on the characters' and the players' lists in every period, world and battlegrounds, marked, with no kill and no death",
+			everywhere, table.concat(seen, "; "))
+		check("the ranking is what it is without it: its row comes after, numbered on from the last place", after and intact,
+			table.concat(seen, "; "))
+		check("every row added is marked and shows the period and the bucket chosen, where it has nothing", empty, table.concat(seen, "; "))
+		check("its tooltip says the rank it holds and the one expected, on both lists", named and Within(Tip(Row("players", "week", short)), L.RANKS_TOOLTIP))
+		check("a member at the rank expected, with the addon and nothing to its name either, has no row",
+			alone and B.db().authors[fine].profile ~= nil and B.db().authors[fine].count == 0 and B.ns.Ranks.Issue(fine) == nil)
+		local missing = {}
+		for _, entry in ipairs(B.ns.Ranks.Issues()) do
+			for _, tabKey in ipairs(TABS) do
+				for _, period in ipairs(PERIODS) do
+					for _, bucket in ipairs(BUCKETS) do
+						if not Row(tabKey, period, entry.guid, bucket) then
+							missing[#missing + 1] = ("%s on %s/%s/%s"):format(entry.name, tabKey, period, bucket)
+						end
+					end
+				end
+			end
+		end
+		check("every character that falls short has a row, and its player too, whatever the period, in the world or in battlegrounds",
+			#B.ns.Ranks.Issues() >= 3 and #missing == 0, #B.ns.Ranks.Issues() .. " falling short, missing: " .. table.concat(missing, ", "))
+
+		-- Found by its name or by the name its player chose, and kept by the
+		-- ranks to give at the same place.
+		local _, place = Row("characters", "week", short)
+		local characterList = theirBoard.tabFrames.characters
+		characterList.filters.searchBox:SetText("TAMSIN")
+		local hits = Rows(characterList.view)
+		local byName = #hits == 1 and hits[1].row.data.guid == short and hits[1].row.data.rank == place
+		characterList.filters.searchBox:SetText("willowm")
+		hits = Rows(characterList.view)
+		check("the search finds it by its name, and by the name its player chose", byName and #hits == 1 and hits[1].row.data.guid == short
+			and hits[1].row.data.player == "Willowmere", #hits)
+		Click(characterList.filters.reset)
+		-- A row is told from another by its character or its player, never
+		-- by a name: two of one name each keep theirs.
+		local stated = B.db().authors[short].profile
+		local topCharacter, topPlayer = B.ns.Stats.Characters("all", "all")[1], B.ns.Stats.Players("all", "all")[1]
+		stated.name, stated.alias = topCharacter.name, topPlayer.name
+		B.ns.Stats.Invalidate()
+		local twin = Row("characters", "all", short)
+		local twinName = twin and twin.data.name
+		local namesake = Row("players", "all", short)
+		check("a character or a player that goes by the same name as another keeps a row of its own", twinName == topCharacter.name
+			and namesake ~= nil and namesake.data.name == topPlayer.name and namesake.data.key ~= topPlayer.key,
+			tostring(twinName) .. " / " .. tostring(namesake and namesake.data.name))
+		stated.name, stated.alias = "Tamsin Reedwater", "Willowmere"
+		B.ns.Stats.Invalidate()
+		local row
+		row, place = Row("players", "last", short)
+		local key = row and row.data.key
+		local theirList = theirBoard.tabFrames.players
+		local whole = #Rows(theirList.view)
+		-- The players that fall short, each once whatever the number of its
+		-- characters that do.
+		local function Waiting()
+			local once = {}
+			for _, entry in ipairs(B.ns.Ranks.Issues()) do
+				once[B.ns.Stats.AuthorInfo(entry.guid).playerKey or ("char:" .. entry.guid)] = true
+			end
+			return count(once)
+		end
+		local waiting = Waiting()
+		local onButton = theirList.filters.ranksButton.label.text
+		Click(theirList.filters.ranksButton)
+		local still = RowOf(theirList.view, function(data) return data.key == key end)
+		check("the ranks to give keep it, at the place it has on the whole list", key ~= nil and still ~= nil and still.data.rank == place
+			and #Rows(theirList.view) < whole and theirList.filters.count.text == L.FILTER_COUNT:format(#Rows(theirList.view), whole),
+			("%s of %d"):format(tostring(still and still.data.rank), whole))
+		check("their button says how many players wait for a rank, before it is clicked: as many as it keeps", waiting >= 2
+			and onButton == L.FILTER_RANKS_COUNT:format(waiting) and #Rows(theirList.view) == waiting
+			and theirList.filters.ranksButton.label.text == onButton, ("%s, %d waiting, %d kept"):format(tostring(onButton), waiting, #Rows(theirList.view)))
+		Click(theirList.filters.ranksButton)
+
+		-- Under the rank the marks show from, then back at it.
+		SetRank(B.guid, 3)
+		local hidden, unchanged = true, true
+		for _, tabKey in ipairs(TABS) do
+			for _, period in ipairs(PERIODS) do
+				for _, bucket in ipairs(BUCKETS) do
+					local shortRow, _, list = Row(tabKey, period, short, bucket)
+					if shortRow or Row(tabKey, period, fine, bucket) then hidden = false end
+					if #list ~= #Ranking(tabKey, period, bucket) then unchanged = false end
+				end
+			end
+		end
+		check("under the rank the marks show from, the same member sees neither: its lists are the rankings and nothing more",
+			B.ns.Ranks.CanSee() == false and B.db().authors[short].profile ~= nil and hidden and unchanged)
+		check("and its button, hidden, counts nobody", theirList.filters.ranksButton.shown == false
+			and theirList.filters.ranksButton.label.text == L.FILTER_RANKS, tostring(theirList.filters.ranksButton.label.text))
+		SetRank(B.guid, 2)
+		check("back at that rank, the rows are back, and the number on the button", B.ns.Ranks.CanSee() == true
+			and Row("characters", "week", short) ~= nil and Row("players", "week", short) ~= nil
+			and theirList.filters.ranksButton.label.text == L.FILTER_RANKS_COUNT:format(waiting), tostring(theirList.filters.ranksButton.label.text))
+
+		-- Given the rank expected, it has nothing left to be listed for.
+		SetRank(short, 3)
+		check("given the rank expected, it leaves the lists until it has something to show, and the button counts one player less",
+			B.ns.Ranks.Issue(short) == nil and Row("characters", "all", short) == nil and Row("players", "all", short) == nil
+			and Waiting() == waiting - 1 and theirList.filters.ranksButton.label.text == L.FILTER_RANKS_COUNT:format(waiting - 1),
+			tostring(theirList.filters.ranksButton.label.text))
+
+		-- Two characters of one player, both under the rank expected: one
+		-- player to the button, which counts the rows it keeps.
+		B.db().authors[fine].profile.playerKey = B.db().authors[short].profile.playerKey
+		SetRank(short, 5)
+		SetRank(fine, 5)
+		B.ns.Stats.Invalidate()
+		Row("players", "all", short)
+		check("two characters of one player that fall short are one player on the button", B.ns.Ranks.Issue(short) ~= nil
+			and B.ns.Ranks.Issue(fine) ~= nil and Waiting() == waiting and #B.ns.Ranks.Issues() > waiting and Marks(theirList) == waiting
+			and theirList.filters.ranksButton.label.text == L.FILTER_RANKS_COUNT:format(waiting),
+			("%s, %d characters"):format(tostring(theirList.filters.ranksButton.label.text), #B.ns.Ranks.Issues()))
+
+		-- The bar on its own: its name alone when nobody waits, and a button
+		-- as wide as its text needs, never under the width of its name.
+		local bar = B.ns.Filters.New(B.env.CreateFrame("Frame"), { ranks = true })
+		local lone = bar.ranksButton
+		local narrow = lone.width
+		lone.label.GetStringWidth = function() return 140 end
+		bar:SetRanksCount(12)
+		local twelve, wide = lone.label.text, lone.width
+		lone.label.GetStringWidth = function() return 50 end
+		bar:SetRanksCount(0)
+		check("with nobody waiting the button says its name alone, and it is as wide as its text needs",
+			twelve == "Grades à donner (12)" and twelve == L.FILTER_RANKS_COUNT:format(12) and wide > 140
+			and lone.label.text == L.FILTER_RANKS and lone.width == narrow
+			and narrow < 140, ("%s, %s then %s"):format(tostring(twelve), tostring(wide), tostring(lone.width)))
+
+		-- As the checks below expect the guild: without the two of them.
+		local roster = Mock.GuildRoster()
+		for position = #roster, 1, -1 do
+			if cast[roster[position].guid] then table.remove(roster, position) end
+		end
+		Mock.SetGuildRoster(roster)
+		for _, client in ipairs({ A, B }) do
+			for guid in pairs(cast) do client.db().authors[guid] = nil end
+		end
+		RefreshRosters()
+		A.ns.Stats.Invalidate()
+		B.ns.Stats.Invalidate()
+		B.ns.UI.Hide()
+	end
+
 	-- A member of the rank chosen, demoted, then promoted back: the right to
 	-- see is read from the rank held now, each time.
 	B.ns.UI.Show()
@@ -4043,6 +4448,20 @@ local function RanksToGive()
 	newcomer.login()
 	advance(100)
 	check("a member who just joined gets the rule at its first hello", Rule(newcomer) ~= nil and Rule(newcomer).at == newest)
+	-- That hello is all the first rank needs to see it on the board: under
+	-- the rank expected, with no kill and no death to its name.
+	do
+		A.ns.UI.SetPeriod("week")
+		A.ns.UI.SelectTab("characters")
+		local row = RowOf(board.tabFrames.characters.view, function(data) return data.guid == newcomer.guid end)
+		local lacks = A.ns.Ranks.Issue(newcomer.guid)
+		local theirJournal = A.db().authors[newcomer.guid]
+		check("from its first hello it is on the board of who may see the ranks to give: marked, with the rank expected",
+			theirJournal ~= nil and theirJournal.count == 0 and theirJournal.profileVerified == true and lacks ~= nil and lacks.have == "Prey"
+			and lacks.want == "Scout" and row ~= nil and row.data.kills == 0 and row.data.deaths == 0
+			and row.cells[1].mark.on == true and TipHas(row, A.ns.Ranks.Line(lacks)), tostring(lacks and lacks.kind))
+		A.ns.UI.SelectTab("players")
+	end
 
 	-- The first rank logs in after a member who missed a change: it says the
 	-- rule again by itself.
@@ -4792,6 +5211,11 @@ local function Upkeep()
 	U.state.lifetime = U.state.lifetime + 2
 	U.fire("PLAYER_PVP_KILLS_CHANGED", "player")
 	advance(5)
+	-- A death to the member's own blow, as a version before 1.0.7 wrote it:
+	-- no PvP death, so the match closed counts it nowhere.
+	U.ns.Records.AppendOwn({ type = "D", t = Mock.Server(), bucket = "b", kkind = "p", ktail = U.ns.Util.Tail(U.guid),
+		kname = U.state.name, spell = "Malédiction des épines", sub = "Ferme" })
+	advance(1)
 	Dies(U)
 	local lastAt, headInside = Last(U).t, Held(U, U)
 	U.logout()
@@ -5880,6 +6304,1236 @@ end
 Announcements()
 
 --------------------------------------------------------------------------------
+section("Revives and the time alive before a death")
+--------------------------------------------------------------------------------
+
+-- How long a character had been alive again when it died: what a bounty
+-- on a killer who waits by the body would count.
+local function Revives()
+	local function Counter(name) return A.counter("detect." .. name) end
+	local function Die(killer)
+		A.state.dead, A.state.ghost = true, false
+		A.state.recap = killer and { { sourceName = killer.name, sourceGUID = killer.guid, sourceFlags = 0x548, spellName = "Frappe" } }
+			or { { sourceName = "Chok'sul", sourceGUID = "Creature-0-1234-0-1-2738-0000ABCD", sourceFlags = 0xA48 } }
+		A.state.recapReadyAt = Mock.Now()
+		local held = #Journal(A)
+		A.fire("PLAYER_DEAD")
+		advance(6)
+		return #Journal(A) > held and Last(A) or nil
+	end
+	local function Release()
+		A.state.dead, A.state.ghost = false, true
+		A.fire("PLAYER_ALIVE")
+	end
+	local function Unghost()
+		A.state.ghost = false
+		A.fire("PLAYER_UNGHOST")
+	end
+	local function Raised()
+		A.state.dead = false
+		A.fire("PLAYER_ALIVE")
+	end
+	local vexa = HORDE[6]
+
+	-- A death with no revive known after the one before: nothing said.
+	A.ns.Db.Character(A.guid).revivedAt = nil
+	local died = Die(vexa)
+	check("a death with no revive known since the one before says nothing of the time alive", died ~= nil and died.alive == nil)
+
+	-- Released, then back from the ghost: the spirit's release is no revive.
+	local released, ghost = Counter("released"), Counter("revive.ghost")
+	Release()
+	advance(30)
+	check("releasing the spirit is no revive", Counter("released") == released + 1 and A.ns.Db.Character(A.guid).revivedAt == nil)
+	Unghost()
+	advance(40)
+	died = Die(vexa)
+	check("back from the ghost, a death 40 s later says 40 s alive", Counter("revive.ghost") == ghost + 1
+		and died ~= nil and died.alive == 40, died and tostring(died.alive))
+	check("the time alive travels in the died and is read back", Records.Decode(Records.EncodeDeath(died)).alive == 40
+		and Records.Decode(Records.EncodeDeath(died)).ksex == 2 and Records.Validate(died) == true)
+
+	-- Raised before releasing, the count survives a reload: 5 s before it,
+	-- 7 s after.
+	local raised = Counter("revive.raised")
+	Raised()
+	advance(5)
+	A.logout()
+	A.login()
+	advance(7)
+	died = Die(HORDE[1])
+	check("raised where it fell, a death after a reload counts from the revive", Counter("revive.raised") == raised + 1
+		and died ~= nil and died.alive == 12, died and tostring(died.alive))
+
+	-- One revive per death: a second event without a death changes nothing.
+	Raised()
+	local at = A.ns.Db.Character(A.guid).revivedAt
+	advance(3)
+	local ignored = Counter("reviveIgnored")
+	A.fire("PLAYER_UNGHOST")
+	check("a second revive without a death is ignored", Counter("reviveIgnored") == ignored + 1
+		and A.ns.Db.Character(A.guid).revivedAt == at)
+
+	-- A creature's death starts a new wait: the revive before it is not the
+	-- one a later death counts from.
+	check("a death to a creature is not recorded", Die(nil) == nil)
+	Release()
+	advance(20)
+	died = Die(vexa)
+	check("a death after a creature's, with no revive since, says nothing", died ~= nil and died.alive == nil)
+
+	-- Alive for more than an hour: nothing of camping, nothing written.
+	raised = Counter("revive.raised")
+	Raised()
+	check("raised again after the death that followed", Counter("revive.raised") == raised + 1)
+	advance(3601)
+	died = Die(HORDE[1])
+	local author = A.db().authors[A.guid]
+	local stored = author.log[author.head] or ""
+	check("alive for more than an hour, nothing is written", died ~= nil and died.alive == nil
+		and stored:match("^" .. ("[^;]*;"):rep(17) .. "([^;]*)") == "", stored)
+	local decoded = Records.Decode("D1;1;100;w;;Void;;;e;;;;;5;;;;99999")
+	check("a time alive out of bounds from another client reads as none", decoded ~= nil and decoded.alive == nil and decoded.kname == "Void")
+	Raised()
+	A.state.dead, A.state.ghost, A.state.recap = nil, nil, nil
+end
+Revives()
+
+--------------------------------------------------------------------------------
+section("PvP deaths only")
+--------------------------------------------------------------------------------
+
+-- A death is a PvP one when an enemy player or a pet dealt the blow, or,
+-- when a creature, the world or the character itself dealt it, when an
+-- enemy hit within the ten seconds before. Deaths to the character's own
+-- blow written by older versions are left out everywhere.
+do
+local function PvpDeathsOnly()
+	local Util = A.ns.Util
+	local function Counter(name) return A.counter("detect." .. name) end
+	local RAPTOR = { guid = "Creature-0-1234-0-1-685-0000ABCD", name = "Raptor de Strangleronce", flags = 0xA48 }
+	local PET = { guid = "Pet-0-1234-1-0000ABA1", name = "Croc", flags = 0x1148 }
+	local horde = HORDE[2]
+	local function Hit(at, source, spell, extra)
+		local event = { timestamp = at, amount = 300, event = "SPELL_DAMAGE", spellName = spell, destGUID = A.guid }
+		if source == "fall" then
+			event.event = "ENVIRONMENTAL_DAMAGE"
+		elseif source == "self" then
+			event.sourceGUID, event.sourceName, event.sourceFlags = A.guid, A.state.name, 0x511
+		else
+			event.sourceGUID, event.sourceName, event.sourceFlags = source.guid, source.name, source.flags or 0x548
+		end
+		for key, value in pairs(extra or {}) do event[key] = value end
+		return event
+	end
+	local function Die(recap)
+		A.state.recap = recap
+		A.state.recapReadyAt = Mock.Now()
+		local held = #Journal(A)
+		A.fire("PLAYER_DEAD")
+		advance(12)
+		return #Journal(A) > held and Last(A) or nil
+	end
+
+	local died = Die({ Hit(1000, RAPTOR, "Morsure"), Hit(998, RAPTOR, "Morsure"), Hit(994, horde, "Horion de givre") })
+	check("a death to a creature 6 s after an enemy's hit is that enemy's: named, with its spell, the blow's kind and the seconds",
+		died ~= nil and died.kkind == "p" and died.ktail == Util.Tail(horde.guid) and died.kname == horde.name
+		and died.spell == "Horion de givre" and died.via == "n" and died.after == 6 and Counter("deathAfterHit.n") == 1,
+		died and ("%s %s %s"):format(tostring(died.kname), tostring(died.via), tostring(died.after)) or "nothing")
+	local trail = A.db().debug.deaths or {}
+	local last = trail[#trail] or {}
+	check("the deaths' trail says what the recap gave", last.verdict == "after" and last.blow == "npc" and last.after == 6
+		and last.stamped == true and last.events == 3)
+	local encoded = Records.EncodeDeath(died or {})
+	check("the blow's kind and the seconds travel in the record, after the time alive", Records.Decode(encoded).via == "n"
+		and Records.Decode(encoded).after == 6 and Records.Decode(encoded).ksex == 2
+		and select(2, encoded:gsub(";", "")) == 27, encoded)
+	check("a blow's kind or a time this version does not know reads as none",
+		Records.Decode("D1;1;100;w;6938-0000AAAA;Vex;;;p;;;;;5;;;;;x;3").via == nil
+		and Records.Decode("D1;1;100;w;6938-0000AAAA;Vex;;;p;;;;;5;;;;;n;11").after == nil
+		and Records.Decode("D1;1;100;w;6938-0000AAAA;Vex;;;p;;;;;5;;;;;n;11").via == "n")
+
+	died = Die({ Hit(2000, "fall"), Hit(1997.4, PET, "Griffure") })
+	check("a fall 3 s after a pet's hit is the pet's", died ~= nil and died.kkind == "e" and died.kname == "Croc"
+		and died.via == "e" and died.after == 3, died and tostring(died.after) or "nothing")
+	died = Die({ Hit(2500, "self", nil, { event = "ENVIRONMENTAL_DAMAGE" }), Hit(2498, horde, "Trait de glace") })
+	check("drowning, which names the character as its source, is the world's", died ~= nil and died.via == "e" and died.after == 2)
+
+	local notPvp = Counter("deathNotPvp.self")
+	died = Die({ Hit(3000, "self", "Malédiction des épines"), Hit(2999, RAPTOR, "Morsure") })
+	check("a death to the character's own blow with no enemy around is not recorded", died == nil
+		and Counter("deathNotPvp.self") == notPvp + 1)
+	died = Die({ Hit(4000, "self", "Malédiction des épines"), Hit(3990.4, horde, "Trait de glace") })
+	check("its own blow 9.6 s after an enemy's hit is the enemy's, 10 s after", died ~= nil and died.via == "s"
+		and died.after == 10 and died.ktail == Util.Tail(horde.guid) and died.spell == "Trait de glace")
+	notPvp = Counter("deathNotPvp.npc")
+	died = Die({ Hit(5000, RAPTOR, "Morsure"), Hit(4989.5, horde, "Trait de glace") })
+	check("an enemy's hit 10.5 s before a creature's blow is too old: no PvP death", died == nil
+		and Counter("deathNotPvp.npc") == notPvp + 1)
+	died = Die({ Hit(6000, horde, "Trait de glace"), Hit(5999, RAPTOR, "Morsure") })
+	check("an enemy's blow is a plain PvP death, whatever hit before", died ~= nil and died.via == nil and died.after == nil
+		and died.ktail == Util.Tail(horde.guid))
+	died = Die({ Hit(nil, RAPTOR, "Morsure"), Hit(nil, horde, "Trait de glace") })
+	check("with no time in the recap, a creature's blow is tied to no enemy: no PvP death", died == nil)
+
+	-- The recap of the death before still there at the next death: the new
+	-- one is waited for, and a recap never replaced writes nothing.
+	local stale = Counter("recapStale")
+	local recap = { Hit(7000, horde, "Trait de glace") }
+	local first = Die(recap)
+	A.state.recap = recap
+	A.state.recapReadyAt = Mock.Now()
+	local held = #Journal(A)
+	A.fire("PLAYER_DEAD")
+	advance(2)
+	local waited = #Journal(A) == held
+	A.state.recap = { Hit(7100, RAPTOR, "Morsure"), Hit(7095, HORDE[3], "Lame"), Hit(7093, horde, "Trait de glace") }
+	advance(10)
+	died = #Journal(A) > held and Last(A) or nil
+	check("the recap of the death before is not read again: the new one is waited for, and the latest enemy's hit names the killer",
+		first ~= nil and waited
+		and died ~= nil and died.ktail == Util.Tail(HORDE[3].guid) and died.via == "n" and died.after == 5
+		and Counter("recapStale") == stale)
+	held = #Journal(A)
+	A.state.recapReadyAt = Mock.Now()
+	A.fire("PLAYER_DEAD")
+	advance(12)
+	check("a recap never replaced writes nothing", #Journal(A) == held and Counter("recapStale") == stale + 1)
+	A.state.recap = nil
+
+	-- Deaths to the member's own blow, written by versions before 1.0.7:
+	-- no death, no killer, no feed line, in any member's journal.
+	local settings = A.db().settings
+	local feedWas, tabWas = settings.killfeed, settings.killfeedTab
+	settings.killfeed, settings.killfeedTab = true, false
+	local was = A.ns.Stats.AuthorAggregate(A.guid)
+	local deaths, selfDeaths, lines = #was.deaths, was.selfDeaths, A.counter("killfeed.lines")
+	local own = Util.Tail(A.guid)
+	A.ns.Records.AppendOwn({ type = "D", t = Mock.Server(), bucket = "w", kkind = "p", ktail = own, kname = A.state.name,
+		kclass = "HUNTER", krace = "Human", spell = "Sacoche de potions", mapID = 1424, x = 0.5, y = 0.5 })
+	advance(1)
+	local after = A.ns.Stats.AuthorAggregate(A.guid)
+	local listed = false
+	for _, killer in ipairs(A.ns.Stats.Killers("all", "all")) do
+		if killer.tail == own then listed = true end
+	end
+	check("a death to the member's own blow from an older version counts nowhere: no death, no killer, no line",
+		#after.deaths == deaths and after.selfDeaths == selfDeaths + 1 and not listed
+		and A.counter("killfeed.lines") == lines, ("%d deaths, %d lines"):format(#after.deaths - deaths, A.counter("killfeed.lines") - lines))
+	A.ns.Records.AppendOwn({ type = "D", t = Mock.Server(), bucket = "w", kkind = "p", ktail = Util.Tail(horde.guid),
+		kname = horde.name, kclass = "SHAMAN", krace = "Troll", spell = "Horion de terre", mapID = 1424, x = 0.5, y = 0.5 })
+	advance(1)
+	check("while a death to an enemy still counts and gets its line", #A.ns.Stats.AuthorAggregate(A.guid).deaths == deaths + 1
+		and A.counter("killfeed.lines") == lines + 1)
+	settings.killfeed, settings.killfeedTab = feedWas, tabWas
+	local theirs = { type = "D", kkind = "p", ktail = Util.Tail(B.guid) }
+	check("the rule is the journal's own: a member's tail is no PvP killer in that member's journal only",
+		Records.NotPvp(theirs, B.guid) == true and Records.NotPvp(theirs, A.guid) == false
+		and Records.NotPvp({ type = "K", vtail = Util.Tail(B.guid) }, B.guid) == false)
+end
+PvpDeathsOnly()
+end
+
+--------------------------------------------------------------------------------
+section("The sex and the guild of whom we kill and who kills us")
+--------------------------------------------------------------------------------
+
+-- Since 1.0.7 a kill writes its victim's sex and guild, a death its
+-- killer's, and a profile its character's sex. The guild comes from the
+-- unit, a look a moment before, or the book of the week; versions before
+-- read the same records as they always did.
+do
+local function SexAndGuild()
+	local Identity, Util, Board, R = A.ns.Identity, A.ns.Util, A.ns.Stats, A.ns.Records
+	local function Kill(victim)
+		A.fire("PARTY_KILL", A.guid, victim.guid)
+		A.fire("UNIT_DIED", victim.guid)
+		GainHK(A)
+		advance(5)
+		return Last(A)
+	end
+	local function Die(killer)
+		A.state.dead, A.state.ghost = true, false
+		A.state.recap = { { sourceName = killer.name, sourceGUID = killer.guid, sourceFlags = 0x548, spellName = "Colère" } }
+		A.state.recapReadyAt = Mock.Now()
+		local held = #Journal(A)
+		A.fire("PLAYER_DEAD")
+		advance(6)
+		A.state.dead = false
+		return #Journal(A) > held and Last(A) or nil
+	end
+	local function Head()
+		local own = A.db().authors[A.guid]
+		return own.log[own.head] or ""
+	end
+	local victim, killer = HORDE[5], HORDE[3]
+	local vFacts, kFacts = Mock.players[victim.guid], Mock.players[killer.guid]
+	vFacts.sex, vFacts.guild = 3, "Les Crocs Noirs"
+	A.state.target = nil
+
+	-- Seen on its nameplate, gone by the kill: the look of a moment before.
+	A.state.nameplates = { nameplate1 = victim.guid }
+	A.fire("NAME_PLATE_UNIT_ADDED", "nameplate1")
+	A.state.nameplates = nil
+	local seen = A.counter("detect.victimGuild.seen")
+	local hit = Kill(victim)
+	local tail = Util.Tail(victim.guid)
+	check("a victim seen on its nameplate a moment before has its sex and guild in the kill", hit.type == "K"
+		and hit.vtail == tail and hit.vsex == 3 and hit.vguild == "Les Crocs Noirs"
+		and A.counter("detect.victimGuild.seen") == seen + 1, ("%s %s"):format(tostring(hit.vsex), tostring(hit.vguild)))
+	local raw = Head()
+	local base = raw:match("^(" .. ("[^;]*;"):rep(16) .. "[^;]*);")
+	check("the two come after the seventeen fields a version before reads, which read the same", base ~= nil
+		and select(2, raw:gsub(";", "")) == 18 and raw:sub(-#";3;Les Crocs Noirs") == ";3;Les Crocs Noirs"
+		and R.Decode(base).vsex == nil and R.Decode(base).vtail == hit.vtail and R.Decode(base).lifeHK == hit.lifeHK
+		and R.Decode(base).vname == hit.vname and R.Decode(base).guild == hit.guild and R.Decode(base).vcon == hit.vcon, raw)
+	check("and the book keeps the guild for the week", A.db().enemyGuilds[tail] ~= nil and A.db().enemyGuilds[tail].g == "Les Crocs Noirs"
+		and Identity.BookedGuild(tail) == "Les Crocs Noirs")
+
+	-- Minutes later, no unit, the look forgotten: the book says it.
+	advance(400)
+	local booked = A.counter("detect.victimGuild.book")
+	hit = Kill(victim)
+	check("minutes later, with no unit and no look, the book names the guild", hit.vguild == "Les Crocs Noirs"
+		and A.counter("detect.victimGuild.book") == booked + 1)
+	-- More than a week after it was last seen in it: nothing.
+	local bookEntry = A.db().enemyGuilds[tail]
+	if bookEntry then bookEntry.t = Util.Now() - Identity.GUILD_BOOK_FOR - 60 end
+	local none = A.counter("detect.victimGuild.none")
+	advance(400)
+	hit = Kill(victim)
+	check("more than a week after it was last seen in it, the guild is not written", hit.vguild == nil and hit.vsex == 3
+		and Identity.BookedGuild(tail) == nil and A.counter("detect.victimGuild.none") == none + 1
+		and Head():sub(-3) == ";3;", Head())
+
+	-- A sex the client does not know, a guild it keeps secret: none.
+	vFacts.sex, vFacts.guild = 1, SECRET
+	A.state.target = victim.guid
+	hit = Kill(victim)
+	A.state.target = nil
+	check("a sex the client does not know and a secret guild are written as nothing", hit.vsex == nil and hit.vguild == nil
+		and select(2, Head():gsub(";", "")) == 16, Head())
+	vFacts.sex, vFacts.guild = nil, nil
+
+	-- Killed by a player in a guild: its sex and guild after every field of 1.0.7.
+	kFacts.sex, kFacts.guild = 3, "Corne Brisée"
+	A.state.target = killer.guid
+	local fell = Die(killer)
+	A.state.target = nil
+	raw = Head()
+	check("a death writes its killer's sex and guild", fell ~= nil and fell.ksex == 3 and fell.kguild == "Corne Brisée"
+		and raw:sub(-#";3;Corne Brisée") == ";3;Corne Brisée" and select(2, raw:gsub(";", "")) == 27, raw)
+	check("read back the same, the fields before them as they were", R.Validate(fell) == true
+		and R.Decode(R.EncodeDeath(fell)).kguild == "Corne Brisée" and R.Decode(R.EncodeDeath(fell)).ksex == 3
+		and R.Decode(raw:match("^(" .. ("[^;]*;"):rep(25) .. "[^;]*);")).ksex == nil
+		and R.Decode(raw:match("^(" .. ("[^;]*;"):rep(25) .. "[^;]*);")).kname == killer.name
+		and R.Decode(raw:match("^(" .. ("[^;]*;"):rep(25) .. "[^;]*);")).otail == nil)
+	check("a death or a kill that knows neither keeps the text it always had", select(2, R.EncodeDeath({ type = "D", seq = 1, t = 100,
+		bucket = "w", ktail = Util.Tail(killer.guid), kname = killer.name, kkind = "p", lifeHK = 5 }):gsub(";", "")) == 16
+		and select(2, R.EncodeKill({ type = "K", seq = 1, t = 100, bucket = "w", how = "kb", vtail = tail, lifeHK = 5 }):gsub(";", "")) == 16)
+	check("a sex that is no sex is refused", select(2, R.Validate({ type = "K", seq = 1, t = 100, bucket = "w", how = "kb",
+		vtail = tail, lifeHK = 5, vsex = 5 })) == "sex"
+		and R.Decode(("K1;1;100;w;kb;%s;X Y;MAGE;Orc;30;;;;;5;;;7;Somewhere"):format(tail)).vsex == nil
+		and R.Decode(("K1;1;100;w;kb;%s;X Y;MAGE;Orc;30;;;;;5;;;7;Somewhere"):format(tail)).vguild == "Somewhere")
+	kFacts.sex, kFacts.guild = nil, nil
+
+	-- What the board knows of them, from the latest record that says it.
+	local victimRow, killerRow
+	for _, row in ipairs(Board.Victims("all", "all")) do if row.tail == tail then victimRow = row end end
+	for _, row in ipairs(Board.Killers("all", "all")) do if row.tail == Util.Tail(killer.guid) then killerRow = row end end
+	check("the hunting boards know the sex and the last guild of whom they list", victimRow ~= nil and victimRow.sex == 3
+		and victimRow.guild == "Les Crocs Noirs" and killerRow ~= nil and killerRow.sex == 3 and killerRow.guild == "Corne Brisée",
+		victimRow and ("%s %s"):format(tostring(victimRow.sex), tostring(victimRow.guild)))
+
+	-- Our own sex in the profile; a profile of a version before says none.
+	A.state.sex = 3
+	Identity.Refresh()
+	local ownSheet = R.OwnProfile()
+	local line = R.EncodeProfile(ownSheet)
+	check("the profile says the character's sex, after the main", ownSheet.sex == 3 and line:sub(-2) == ";3"
+		and R.DecodeProfile(line).sex == 3 and Board.AuthorInfo(A.guid).sex == 3, line)
+	check("a profile of a version before, or with something else there, says none",
+		R.DecodeProfile("P1;Aldric Stormhand;HUNTER;Human;Ashbringer;a1bf6c73;Aldric;60;500;512;1.0.6;H;-").sex == nil
+		and R.DecodeProfile("P1;Aldric Stormhand;HUNTER;Human;Ashbringer;a1bf6c73;Aldric;60;500;512;1.0.7;H;-;7").sex == nil
+		and R.DecodeProfile("P1;Aldric Stormhand;HUNTER;Human;Ashbringer;a1bf6c73;Aldric;60;500;512;1.0.7;H;-;3").main == false)
+	A.state.sex = nil
+	Identity.Refresh()
+	R.OwnProfile()
+
+	-- The book holds so many players at most, the latest seen kept.
+	local book = A.db().enemyGuilds
+	for index = 1, Identity.GUILD_BOOK_CAP + 10 do
+		Identity.BookGuild(("9999-%08X"):format(index), "Guild " .. index)
+	end
+	local held, last = 0, ("9999-%08X"):format(Identity.GUILD_BOOK_CAP + 10)
+	for _ in pairs(book) do held = held + 1 end
+	check("the book never holds more than its cap, and keeps the last one seen", held <= Identity.GUILD_BOOK_CAP
+		and held > Identity.GUILD_BOOK_CAP / 2 and book[last] ~= nil and book[last].g == "Guild " .. (Identity.GUILD_BOOK_CAP + 10), held)
+	for key in pairs(book) do
+		if key:match("^9999%-") then book[key] = nil end
+	end
+end
+SexAndGuild()
+end
+
+--------------------------------------------------------------------------------
+section("The guild's event log, kept by the officers")
+--------------------------------------------------------------------------------
+
+-- Officers' clients read the guild's event log, keep every line and hand
+-- each other what they lack: the first rank's client ends up with lines it
+-- never read, from an officer it never met, through another. Played in a
+-- guild of its own: the first rank, two officers and a member.
+do
+local function GuildLogs()
+	local guild = "Hollow Crown"
+	local Ys = NewClient({ name = "Ysolde Marrow", guid = Guid(301), class = "PRIEST", guild = guild, lifetime = 10, rank = 0 })
+	local To = NewClient({ name = "Tobin Ashgrove", guid = Guid(302), class = "WARRIOR", guild = guild, lifetime = 10, rank = 1 })
+	local Wr = NewClient({ name = "Wren Halloway", guid = Guid(303), class = "ROGUE", guild = guild, lifetime = 10, rank = 2 })
+	local Il = NewClient({ name = "Ilse Carrow", guid = Guid(304), class = "MAGE", guild = guild, lifetime = 10, rank = 3 })
+	local roster = Mock.GuildRoster()
+	for _, entry in ipairs({ { Ys, 0 }, { To, 1 }, { Wr, 2 }, { Il, 3 } }) do
+		roster[#roster + 1] = { guid = entry[1].guid, rank = entry[2] }
+	end
+	Mock.SetGuildRoster(roster)
+
+	-- Every line the server wrote, in order, to compare with what a client kept.
+	local truth = {}
+	local function Event(kind, player1, player2, rank)
+		Mock.GuildEvent(guild, kind, player1, player2, rank)
+		local log = Mock.guildLogs[guild]
+		truth[#truth + 1] = log[#log]
+	end
+	local FIRST = { "Abel", "Bryn", "Cass", "Dara", "Elin", "Faye", "Gil", "Hana", "Ivo", "Jory" }
+	local LAST = { "Ashwood", "Brook", "Colter", "Dunmore", "Ellery", "Fenwick", "Garrow", "Hale", "Ives", "Jarrow", "Kell", "Lorne",
+		"Marsh", "Nash", "Orme", "Pryce" }
+	local made = 0
+	local function Recruits(howMany)
+		for _ = 1, howMany do
+			made = made + 1
+			local name = FIRST[made % #FIRST + 1] .. " " .. LAST[math.floor(made / #FIRST) % #LAST + 1]
+			if made % 2 == 0 then Event("join", name) else Event("invite", "Tobin Ashgrove", name) end
+			advance(30)
+		end
+	end
+	local function LogOf(client)
+		local logs = client.db().guildLog
+		return logs and logs[guild] or nil
+	end
+	local function LinesOf(client)
+		local log = LogOf(client)
+		return log and log.events or {}
+	end
+	local function Acc(client) return client.db().accountId end
+	-- The highest line of an officer's journal a client holds.
+	local function Head(client, of)
+		local log = LogOf(client)
+		return log and log.heads[Acc(of)] or 0
+	end
+	local function Read(client)
+		client.env.QueryGuildEventLog()
+		advance(0.5)
+	end
+	local function Hears(client, message, sender, channel)
+		client.fire("CHAT_MSG_ADDON", "KBS", message, channel or "WHISPER", sender)
+	end
+	local function Gaps(client)
+		local list = {}
+		for index, event in ipairs(LinesOf(client)) do
+			if event.gap then list[#list + 1] = index end
+		end
+		return list
+	end
+	local function Whispered(kind, target, since)
+		for index = since + 1, #Mock.network.sent do
+			local sent = Mock.network.sent[index]
+			if sent.channel == "WHISPER" and sent.target == target and sent.text:sub(1, 1) == kind then return true end
+		end
+		return false
+	end
+	-- Whether a client's log is the server's history from one line to
+	-- another, in order, each line once, dated within the hour that follows it.
+	local function Matches(client, from, to, offset)
+		local events = LinesOf(client)
+		offset = offset or 0
+		if #events - offset ~= to - from + 1 then return false, ("%d lines for %d"):format(#events - offset, to - from + 1) end
+		for index = 1, to - from + 1 do
+			local event, line = events[offset + index], truth[from + index - 1]
+			local acts = line.kind == "invite" or line.kind == "promote" or line.kind == "demote" or line.kind == "remove"
+			local by, player = acts and line.player1 or nil, acts and line.player2 or line.player1
+			local rank = line.kind ~= "invite" and line.kind ~= "join" and line.rank or nil
+			if event.type ~= line.kind or event.player ~= player or event.by ~= by or event.localizedRank ~= rank
+				or event.at < line.at or event.at >= line.at + 3600 then
+				return false, ("line %d: %s %s by %s, %d s after"):format(offset + index, tostring(event.type), tostring(event.player),
+					tostring(event.by), event.at - line.at)
+			end
+		end
+		return true
+	end
+
+	-- What the server wrote before any officer looked.
+	Event("invite", "Tobin Ashgrove", "Garrick Thorn")
+	advance(600)
+	Event("join", "Garrick Thorn")
+	advance(3000)
+	Event("promote", "Tobin Ashgrove", "Garrick Thorn", "Blade")
+	advance(7200)
+	Event("quit", "Lena Voss", nil, "Scout")
+	advance(1800)
+	Event("demote", "Ysolde Marrow", "Bram Kettle", "Prey")
+	advance(900)
+
+	To.login()
+	Il.login()
+	advance(30)
+	local lines = LinesOf(To)
+	local same, why = Matches(To, 1, 5)
+	check("an officer's client reads the guild's log after login and keeps every line, the oldest first", same and To.logAsks == 1, why)
+	local one, two, three, four, five = lines[1] or {}, lines[2] or {}, lines[3] or {}, lines[4] or {}, lines[5] or {}
+	check("a line says who acted, whom it was about and the rank, and an invite or a join no rank",
+		one.by == "Tobin Ashgrove" and one.player == "Garrick Thorn" and one.localizedRank == nil and two.player == "Garrick Thorn"
+		and two.by == nil and two.localizedRank == nil and three.localizedRank == "Blade" and four.player == "Lena Voss"
+		and four.by == nil and four.localizedRank == "Scout" and five.by == "Ysolde Marrow" and five.player == "Bram Kettle")
+	check("a line is seen when it was first read, and none of the first read is marked as a gap", one.seen == five.seen
+		and one.seen >= truth[5].at and #Gaps(To) == 0 and one.ids and one.ids[Acc(To)] == 1 and five.ids[Acc(To)] == 5)
+	check("a member who is not an officer never reads the log", Il.logAsks == nil and Il.db().guildLog == nil)
+
+	-- Nothing new: a second read adds nothing. Roster changes ask the server
+	-- again, at most every two minutes.
+	advance(200)
+	Read(To)
+	local asks = To.logAsks
+	for _ = 1, 3 do
+		To.ns.Fire("RosterUpdated")
+		advance(20)
+	end
+	local early = To.logAsks
+	advance(120)
+	check("a read with nothing new adds nothing, and roster changes ask the server at most every two minutes",
+		#LinesOf(To) == 5 and early == asks and To.logAsks == asks + 1, ("%d %d %d"):format(asks, early, To.logAsks))
+
+	-- The first rank logs in an hour later: the officers hand each other
+	-- their journals, and a line both read is kept once, with the earliest date.
+	local tobinAt = LinesOf(To)[5].at
+	advance(3000)
+	Ys.login()
+	local done = Mock.advanceUntil(function() return Head(Ys, To) == 5 and Head(To, Ys) == 5 end, 300)
+	local both = true
+	for _, client in ipairs({ Ys, To }) do
+		for _, event in ipairs(LinesOf(client)) do
+			if not (event.ids[Acc(Ys)] and event.ids[Acc(To)]) then both = false end
+		end
+	end
+	same, why = Matches(Ys, 1, 5)
+	check("two officers hand each other their journals, and a line both read is kept once", done and same and Matches(To, 1, 5) and both, why)
+	check("of two dates of a line read an hour apart, the earliest is kept, the same on both", LinesOf(Ys)[5].at == LinesOf(To)[5].at
+		and LinesOf(Ys)[5].at < tobinAt and LinesOf(Ys)[1].seen == LinesOf(To)[1].seen and LinesOf(To)[1].seen < Mock.Server() - 3000)
+	check("a member who is not an officer hears the officers' lists and keeps nothing", Il.counter("sync.in.J") > 0
+		and Il.db().guildLog == nil)
+
+	-- Lines only Tobin's client reads: the server forgets them before anyone
+	-- else looks. Two clicks on a promotion leave two lines alike in the
+	-- same hour.
+	Ys.logout()
+	Event("invite", "Tobin Ashgrove", "Odo Farrow")
+	advance(60)
+	Event("promote", "Tobin Ashgrove", "Bram Kettle", "Scout")
+	Event("promote", "Tobin Ashgrove", "Bram Kettle", "Scout")
+	advance(60)
+	Recruits(7)
+	Read(To)
+	Recruits(55)
+	Read(To)
+	Recruits(55)
+	Read(To)
+	same, why = Matches(To, 1, 125)
+	check("one officer reading often enough keeps the whole history, with no gap", same and #Gaps(To) == 0
+		and #Mock.guildLogs[guild] == 100, why)
+
+	-- Wren logs in while Tobin is on: Wren takes all Tobin read before, and
+	-- the first rank's journal through Tobin.
+	Wr.login()
+	done = Mock.advanceUntil(function() return Head(Wr, To) == 125 and Head(To, Wr) == 100 and Head(Wr, Ys) == 5 end, 900)
+	same, why = Matches(Wr, 1, 125)
+	check("an officer who logs in later takes what another read before it, and a third one's journal through it", done and same,
+		why or ("%d %d %d"):format(Head(Wr, To), Head(To, Wr), Head(Wr, Ys)))
+	To.logout()
+	Recruits(8)
+	Event("promote", "Wren Halloway", "Garrick Thorn", "Herald")
+	Event("promote", "Wren Halloway", "Garrick Thorn", "Herald")
+	advance(30)
+	Read(Wr)
+
+	-- The first rank logs in with only Wren on.
+	Ys.login()
+	done = Mock.advanceUntil(function() return Head(Ys, To) == 125 and Head(Ys, Wr) == 110 and Head(Wr, Ys) == 105 end, 1200)
+	same, why = Matches(Ys, 1, 135)
+	check("the first rank's client gets lines it never read, from an officer it never met, through another", done and same,
+		why or ("%d %d %d"):format(Head(Ys, To), Head(Ys, Wr), Head(Wr, Ys)))
+	local relayed = true
+	for index = 6, 15 do
+		local event = LinesOf(Ys)[index]
+		if not event or not event.ids[Acc(To)] or event.ids[Acc(Ys)] or event.ids[Acc(Wr)] then relayed = false end
+	end
+	check("lines one officer alone read reach the first rank with that officer's numbers", relayed)
+	local scouts, heralds = {}, {}
+	for _, event in ipairs(LinesOf(Ys)) do
+		if event.type == "promote" and event.player == "Bram Kettle" and event.localizedRank == "Scout" then scouts[#scouts + 1] = event end
+		if event.type == "promote" and event.player == "Garrick Thorn" and event.localizedRank == "Herald" then heralds[#heralds + 1] = event end
+	end
+	check("two real lines alike in the same hour stay two, read by one officer or by two", #scouts == 2 and #heralds == 2
+		and scouts[1].ids[Acc(To)] ~= scouts[2].ids[Acc(To)] and heralds[1].ids[Acc(Wr)] ~= heralds[2].ids[Acc(Wr)]
+		and heralds[1].ids[Acc(Ys)] and heralds[2].ids[Acc(Ys)] and heralds[1].ids[Acc(Ys)] ~= heralds[2].ids[Acc(Ys)],
+		("%d %d"):format(#scouts, #heralds))
+	check("where the officers' reads join up, no line is marked as a gap", #Gaps(Ys) == 0 and #Gaps(Wr) == 0, table.concat(Gaps(Ys), " "))
+	check("the first rank's own journal starts again after its absence", LogOf(Ys).starts[Acc(Ys)] ~= nil
+		and LogOf(Ys).starts[Acc(Ys)][6] == true)
+
+	-- Nobody reads while more happens than the server keeps: the first line
+	-- after the hole is marked.
+	Wr.logout()
+	Recruits(110)
+	Read(Ys)
+	local gaps = Gaps(Ys)
+	same, why = Matches(Ys, 146, 245, 135)
+	check("where no officer read, the first line after the hole is marked, and only it", #LinesOf(Ys) == 235 and same
+		and #gaps == 1 and gaps[1] == 136, why or table.concat(gaps, " "))
+
+	-- Officers only, both ways.
+	local sentBefore = #Mock.network.sent
+	local refusedBefore = Ys.counter("glog.notOfficer")
+	Hears(Ys, "J^0123abcd^1^1^0123abcd=1.300", "Ilse Carrow", "GUILD")
+	Hears(Ys, "E^" .. Acc(Ys) .. "^1", "Ilse Carrow")
+	advance(10)
+	check("a member who is not an officer is neither asked nor answered", not Whispered("E", "Ilse Carrow", sentBefore)
+		and not Whispered("F", "Ilse Carrow", sentBefore) and Ys.counter("glog.notOfficer") == refusedBefore + 2)
+	local held = #LinesOf(Ys)
+	local forged = ("F^0123abcd^1^e^i;Mallory Pike;Tobin Ashgrove;;;%d;%d;"):format(Mock.Server() - 100, Mock.Server())
+	Hears(Ys, forged, "Ilse Carrow")
+	Hears(Ys, forged, "Wren Halloway")
+	check("lines from a member who is not an officer, or that nobody asked for, are refused", #LinesOf(Ys) == held
+		and Ys.counter("glog.unasked") >= 1)
+	roster = Mock.GuildRoster()
+	for _, entry in ipairs(roster) do
+		if entry.guid == Wr.guid then entry.rank = 3 end
+	end
+	Mock.SetGuildRoster(roster)
+	Ys.ns.Identity.UpdateRoster(true)
+	refusedBefore = Ys.counter("glog.notOfficer")
+	Hears(Ys, forged, "Wren Halloway")
+	local wrenAsks = Wr.logAsks
+	Wr.login()
+	advance(60)
+	check("an officer demoted is no longer heard, and its client stops reading", #LinesOf(Ys) == held
+		and Ys.counter("glog.notOfficer") == refusedBefore + 1 and Wr.logAsks == wrenAsks and Wr.ns.GuildLog.Read() == 0)
+	Wr.logout()
+
+	-- A client that does not know these messages passes them by.
+	local module = Il.ns.GuildLog
+	Il.ns.GuildLog = nil
+	Hears(Il, "J^0123abcd^1^1^0123abcd=1.5", "Tobin Ashgrove", "GUILD")
+	Hears(Il, "E^0123abcd^1", "Tobin Ashgrove")
+	Hears(Il, forged, "Tobin Ashgrove")
+	Il.ns.GuildLog = module
+	check("a client that does not know the log's messages passes them by", #Il.db().errors == 0)
+
+	-- A log the client withholds is not read; the oldest lines go past the cap.
+	Ys.state.secretGuildLog = true
+	Event("quit", "Garrick Thorn", nil, "Herald")
+	Read(Ys)
+	check("a log the client withholds is not read", #LinesOf(Ys) == 235 and Ys.counter("glog.secret") >= 1)
+	Ys.state.secretGuildLog = nil
+	Ys.ns.GuildLog.MAX_EVENTS = 200
+	Read(Ys)
+	local kept = LinesOf(Ys)
+	check("past the cap the oldest lines go, and the newest stays", #kept == 200 and LogOf(Ys).trimmed == 36
+		and kept[200].type == "quit" and kept[200].player == "Garrick Thorn" and LogOf(Ys).heads[Acc(To)] == 125)
+	Ys.ns.GuildLog.MAX_EVENTS = 5000
+
+	-- What is kept is in the SavedVariables, line by line, each with its fields.
+	Ys.logout()
+	local saved = Ys.saved.guildLog and Ys.saved.guildLog[guild]
+	local line = saved and saved.events[200]
+	local okSave, message = pcall(Serialize, Ys.saved)
+	check("the merged log is in the SavedVariables, each line with its fields, and saves cleanly", line ~= nil and line.type == "quit"
+		and line.player == "Garrick Thorn" and line.localizedRank == "Herald" and type(line.at) == "number" and type(line.seen) == "number"
+		and saved.count == 200 and okSave, message)
+
+	-- A member who joins, leaves and joins again within the hour: the second
+	-- join, the first line of a read after a hole, is not taken for the first
+	-- one, which another officer alone read.
+	To.login()
+	advance(30)
+	Event("join", "Mira Quell")
+	Read(To)
+	Recruits(50)
+	Read(To)
+	Recruits(50)
+	Read(To)
+	Ys.login()
+	done = Mock.advanceUntil(function() return Head(Ys, To) == Head(To, To) and Head(To, Ys) > 0 and Head(To, Ys) == Head(Ys, Ys) end, 900)
+	To.logout()
+	Event("join", "Mira Quell")
+	Recruits(99)
+	Read(Ys)
+	local joins, events = {}, LinesOf(Ys)
+	for index, event in ipairs(events) do
+		if event.type == "join" and event.player == "Mira Quell" then joins[#joins + 1] = index end
+	end
+	check("a member who joins again within the hour is not taken for the first join, read by another officer only", done
+		and #joins == 2 and events[joins[1]].ids[Acc(Ys)] == nil and events[joins[2]].ids[Acc(Ys)] ~= nil
+		and joins[2] == #events - 99 and events[joins[2]].at - events[joins[1]].at < 2 * 3600, table.concat(joins, " "))
+	Ys.logout()
+
+	local full = 0
+	for _, client in ipairs({ Ys, To, Wr, Il }) do full = full + client.counter("sync.queueFull") end
+	check("handing the log over never fills the send queue", full == 0)
+	for _, client in ipairs({ Ys, To, Wr, Il }) do
+		local errors = client.db().errors
+		check(client.name .. ": no error recorded while keeping the log", #errors == 0,
+			errors[1] and (tostring(errors[1].where) .. ": " .. tostring(errors[1].message)))
+	end
+	Il.logout()
+end
+GuildLogs()
+end
+
+--------------------------------------------------------------------------------
+section("Bounties: the journal lines, the state, the sync")
+--------------------------------------------------------------------------------
+
+-- A price on an enemy's head, the pot, the prior that fills it, the claim and
+-- its proof, what each giver owes each beneficiary, and what is paid. Played
+-- in a guild of its own: a herald and five members.
+do
+local function Bounties()
+	local guild = "Iron Lantern"
+	local Od = NewClient({ name = "Odo Farrow", guid = Guid(401), class = "PRIEST", guild = guild, lifetime = 10, rank = 3 })
+	local Br = NewClient({ name = "Brom Ferrecuir", guid = Guid(402), class = "WARRIOR", guild = guild, lifetime = 10, rank = 3 })
+	local Ga = NewClient({ name = "Garance Morvel", guid = Guid(403), class = "MAGE", guild = guild, lifetime = 10, rank = 4 })
+	local Rh = NewClient({ name = "Rhea Vantor", guid = Guid(404), class = "PALADIN", guild = guild, lifetime = 10, rank = 1 })
+	local Ta = NewClient({ name = "Tamsin Hollow", guid = Guid(405), class = "ROGUE", guild = guild, lifetime = 10, rank = 3 })
+	local Ed = NewClient({ name = "Edric Sorrel", guid = Guid(406), class = "HUNTER", guild = guild, lifetime = 10, rank = 3 })
+	local everyone = { Od, Br, Ga, Rh, Ta, Ed }
+	local roster = Mock.GuildRoster()
+	for _, entry in ipairs({ { Od, 3 }, { Br, 3 }, { Ga, 4 }, { Rh, 1 }, { Ta, 3 }, { Ed, 3 } }) do
+		roster[#roster + 1] = { guid = entry[1].guid, rank = entry[2] }
+	end
+	Mock.SetGuildRoster(roster)
+	local heard = {}
+	for _, client in ipairs(everyone) do
+		client.login()
+		heard[client] = {}
+		for _, name in ipairs({ "BountyPosted", "BountyKill", "BountyTargetDown" }) do
+			client.ns.Hook(name, function(...) table.insert(heard[client], { name = name, args = { ... } }) end)
+		end
+	end
+	advance(120)
+	local Tail = Od.ns.Util.Tail
+	local R = Od.ns.Records
+	local GOLD = 10000
+	local function Target(index)
+		local horde = HORDE[index]
+		return { tail = Tail(horde.guid), name = horde.name, class = horde.class, race = horde.race, level = 60 }
+	end
+	local tGruk, tZaljin, tMoro, tSylas, tThrag, tVexa = Target(1), Target(2), Target(3), Target(4), Target(5), Target(6)
+	local function Kill(client, target, how)
+		client.state.lifetime = client.state.lifetime + 1
+		client.ns.Records.AppendOwn({ type = "K", t = Mock.Server(), bucket = "w", how = how or "kb", vtail = target.tail,
+			vname = target.name, vclass = target.class, vrace = target.race, vlevel = 60, mapID = 1424, x = 0.45, y = 0.62,
+			guild = guild, lifeHK = client.state.lifetime })
+	end
+	local function Count(client, name)
+		local n = 0
+		for _, event in ipairs(heard[client]) do
+			if event.name == name then n = n + 1 end
+		end
+		return n
+	end
+	-- Whether every client of the guild sees the same thing of a target.
+	local function AllSee(fn)
+		for _, client in ipairs(everyone) do
+			if not fn(client.ns.Bounty, client) then return false end
+		end
+		return true
+	end
+	local function Settled(fn, limit) return (Mock.advanceUntil(function() return AllSee(fn) end, limit or 120)) end
+	local function Debt(client, from, to, claim)
+		local owes = client.ns.Bounty.Debts(Tail(from.guid))
+		for _, debt in ipairs(owes) do
+			if debt.to == Tail(to.guid) and (not claim or debt.claim.key == claim.key) then return debt end
+		end
+		return nil
+	end
+
+	-- The journal lines: each kind round trips, and what no honest client
+	-- writes is refused.
+	local id = Od.ns.Bounty.IdOf(Tail(Od.guid), 3)
+	local samples = {
+		{ type = "O", seq = 3, t = 1794009143, lifeHK = 12, ttail = tGruk.tail, tname = tGruk.name, tclass = "WARRIOR", trace = "Orc",
+			tlevel = 60, copper = 30 * GOLD, days = 30, mode = "k", max = 5, note = "Camps the mill", tsex = 2 },
+		{ type = "U", seq = 4, t = 1794009150, lifeHK = 12, id = id },
+		{ type = "G", seq = 5, t = 1794009151, lifeHK = 12, id = id, copper = 0 },
+		{ type = "V", seq = 6, t = 1794009152, lifeHK = 12, id = id, ctail = Tail(Br.guid), cseq = 9, v = "x" },
+		{ type = "W", seq = 7, t = 1794009153, lifeHK = 12, ttail = tGruk.tail, mapID = 1424, x = 0.45, y = 0.62 },
+		{ type = "Y", seq = 8, t = 1794009154, lifeHK = 12, id = id, ctail = Tail(Br.guid), cseq = 9, totail = Tail(Br.guid),
+			copper = 150000, how = "m" },
+		{ type = "R", seq = 9, t = 1794009155, lifeHK = 12, id = id, ctail = Tail(Br.guid), cseq = 9, fromtail = Tail(Od.guid), copper = 150000 },
+	}
+	local roundTrips = true
+	for _, sample in ipairs(samples) do
+		local line = R.Encode(sample)
+		local decodedBack = line and R.Decode(line)
+		local ok = decodedBack and R.Validate(decodedBack, 1794009200)
+		if not ok then roundTrips = false end
+		for key, value in pairs(sample) do
+			if decodedBack and decodedBack[key] ~= value then roundTrips = false end
+		end
+	end
+	check("each bounty line round trips and validates", roundTrips)
+	local semicolon = R.Decode(R.Encode({ type = "O", seq = 1, t = 1794009143, lifeHK = 1, ttail = tGruk.tail, copper = 0, days = 0, mode = "1",
+		note = "Camps; the|mill" }))
+	check("a note keeps no separator nor escape character, and fits its bound", semicolon and semicolon.note == "Camps  the mill"
+		and #R.Decode(R.Encode({ type = "O", seq = 1, t = 1, lifeHK = 1, ttail = tGruk.tail, copper = 0, days = 0, mode = "1",
+			note = ("x"):rep(200) })).note == R.NOTE_MAX)
+	local function Refused(fields)
+		local forged = {}
+		for key, value in pairs(samples[fields.from]) do forged[key] = value end
+		for key, value in pairs(fields) do
+			if key ~= "from" then forged[key] = value end
+		end
+		local line = R.Encode(forged)
+		local decodedBack = line and R.Decode(line)
+		return not (decodedBack and R.Validate(decodedBack, 1794009200))
+	end
+	check("a bounty line out of its bounds is refused", Refused({ from = 1, copper = R.MAX_COPPER + 1 }) and Refused({ from = 1, days = 2 })
+		and Refused({ from = 1, mode = "z" }) and Refused({ from = 1, max = 4 }) and Refused({ from = 1, ttail = "Creature-0-1" })
+		and Refused({ from = 2, id = "nope" }) and Refused({ from = 4, v = "y" }) and Refused({ from = 6, how = "z" })
+		and Refused({ from = 6, copper = 0 }) and Refused({ from = 7, fromtail = "x" }) and Refused({ from = 3, copper = -1 }))
+	local prior = { type = "K", seq = 2, t = 1794009100, bucket = "w", how = "kb", vtail = tGruk.tail, lifeHK = 12 }
+	local after = { type = "K", seq = 4, t = 1794009200, bucket = "w", how = "kb", vtail = tGruk.tail, lifeHK = 13 }
+	local moved = {}
+	for key, value in pairs(samples[1]) do moved[key] = value end
+	moved.lifeHK = 13
+	check("a bounty line adds no HK: the chain runs through it, and breaks on a count that moves", R.CheckChain({ prior, samples[1], after })
+		and not R.CheckChain({ prior, moved, after }))
+
+	-- Odo puts thirty gold on Gruk's head for a month; the guild sees it.
+	local gid = Od.ns.Bounty.Post(tGruk, 30 * GOLD, 30, "1", nil, "Camps the mill")
+	local seen = Settled(function(Bn) local b = Bn.ForTarget(tGruk.tail) return b and b.id == gid and b.copper == 30 * GOLD end)
+	local bounty = Rh.ns.Bounty.Get(gid)
+	check("a member puts a price on a head, and every member's client sees the same bounty", gid ~= nil and seen and bounty.poster == Tail(Od.guid)
+		and bounty.status == "open" and bounty.note == "Camps the mill" and bounty.ends == bounty.posted + 30 * 86400 and bounty.mode == "1",
+		tostring(gid))
+	check("a new bounty is news once for the others, never for its poster", Count(Rh, "BountyPosted") == 1 and Count(Br, "BountyPosted") == 1
+		and Count(Od, "BountyPosted") == 0)
+
+	-- The pot: Rhea gives ten, Tamsin five and a copper, Edric puts a price
+	-- of his own on the same head, which only adds to it.
+	Rh.ns.Bounty.Share(gid, 10 * GOLD)
+	Ta.ns.Bounty.Share(gid, 2 * GOLD)
+	advance(5)
+	Ta.ns.Bounty.Share(gid, 5 * GOLD + 1)
+	local edric = Ed.ns.Bounty.Post(tGruk, 2 * GOLD, 7, "1")
+	local potOk = Settled(function(Bn)
+		local b = Bn.Get(gid)
+		local total, givers = Bn.Pot(b)
+		return total == (30 + 10 + 5 + 2) * GOLD + 1 and givers == 4
+	end)
+	check("members give to the pot, change their share, and a price on a head already priced is a share", potOk and edric == gid
+		and #Od.ns.Bounty.List("open") == 1)
+
+	-- Brom lands the killing blow, Garance assists: one death, two journals.
+	Kill(Br, tGruk, "kb")
+	Kill(Ga, tGruk, "ast")
+	local filled = Settled(function(Bn) local b = Bn.Get(gid) return b and b.status == "filled" and #b.claims == 1 end)
+	bounty = Od.ns.Bounty.Get(gid)
+	local claim = bounty.claims[1]
+	local people = {}
+	for _, person in ipairs(claim and claim.beneficiaries or {}) do people[person.tail] = person end
+	check("a kill and an assist of the same death fill the bounty: one claim, witnessed, the killing blow is the hunter", filled
+		and claim.level == "witnessed" and claim.hunter == Tail(Br.guid) and people[Tail(Br.guid)] and people[Tail(Ga.guid)]
+		and people[Tail(Br.guid)].hunter and not people[Tail(Ga.guid)].hunter and Od.ns.Bounty.ForTarget(tGruk.tail) == nil)
+	local toBrom, toGarance = Debt(Od, Od, Br), Debt(Od, Od, Ga)
+	local tamsinBrom, tamsinGarance = Debt(Od, Ta, Br), Debt(Od, Ta, Ga)
+	check("each giver owes each beneficiary an equal part, and what the division leaves goes to the hunter",
+		toBrom and toBrom.copper == 15 * GOLD and toGarance and toGarance.copper == 15 * GOLD and Debt(Od, Rh, Br).copper == 5 * GOLD
+		and tamsinBrom.copper == 25001 and tamsinGarance.copper == 25000 and Debt(Od, Ed, Ga).copper == GOLD
+		and Od.ns.Bounty.DebtStatus(toBrom) == "owed")
+	check("the beneficiaries hear they filled it, the poster and the givers that their target fell", Count(Br, "BountyKill") == 1
+		and Count(Ga, "BountyKill") == 1 and Count(Od, "BountyTargetDown") == 1 and Count(Rh, "BountyTargetDown") == 1
+		and Count(Ta, "BountyTargetDown") == 1 and Count(Ed, "BountyTargetDown") == 1 and Count(Br, "BountyTargetDown") == 0)
+
+	-- Odo pays Brom by mail; Brom's client sees the gold come in.
+	Od.ns.Bounty.Paid(toBrom, 15 * GOLD, "m")
+	Br.ns.Bounty.Received(Debt(Br, Od, Br), 15 * GOLD)
+	local paid = Settled(function(Bn, client)
+		local debt = Debt(client, Od, Br)
+		return debt and Bn.DebtStatus(debt) == "paid" and debt.received == 15 * GOLD
+	end)
+	check("a payment and its receipt are lines of their writers' journals, and the debt reads paid everywhere", paid
+		and Od.ns.Bounty.DebtStatus(Debt(Od, Od, Ga)) == "owed")
+
+	-- Edric kills Zaljin alone: the claim waits for a herald.
+	local zid = Od.ns.Bounty.Post(tZaljin, 5 * GOLD, 7, "1")
+	Settled(function(Bn) return Bn.ForTarget(tZaljin.tail) ~= nil end)
+	Kill(Ed, tZaljin, "kb")
+	local alone = Settled(function(Bn) local b = Bn.Get(zid) return b and #b.claims == 1 and b.claims[1].level == "alone" end)
+	local zclaim = Od.ns.Bounty.Get(zid).claims[1]
+	check("a death one journal holds is a claim alone: nothing is owed yet", alone and Od.ns.Bounty.DebtStatus(Debt(Od, Od, Ed, zclaim)) == "pending"
+		and Od.ns.Bounty.Attention().toValidate == 1 and Rh.ns.Bounty.Attention().toValidate >= 1 and Br.ns.Bounty.Attention().toValidate == 0)
+	local refusedRight = Br.ns.Bounty.Decide(Br.ns.Bounty.Get(zid).claims[1], "v")
+	Rh.ns.Bounty.Decide(Rh.ns.Bounty.Get(zid).claims[1], "v")
+	advance(5)
+	Od.ns.Bounty.Decide(Od.ns.Bounty.Get(zid).claims[1], "x")
+	local validated = Settled(function(Bn) local b = Bn.Get(zid) return b and b.claims[1] and b.claims[1].level == "validated" end)
+	check("a herald validates a claim alone, and over the poster's contest; a member decides nothing", validated and refusedRight == nil
+		and Od.ns.Bounty.DebtStatus(Debt(Od, Od, Ed, Od.ns.Bounty.Get(zid).claims[1])) == "owed")
+
+	-- A contested claim fills nothing: the bounty opens again for the next prior.
+	local mid = Ta.ns.Bounty.Post(tMoro, GOLD, 7, "1")
+	Settled(function(Bn) return Bn.ForTarget(tMoro.tail) ~= nil end)
+	Kill(Ed, tMoro, "kb")
+	Settled(function(Bn) local b = Bn.Get(mid) return b and #b.claims == 1 end)
+	Ta.ns.Bounty.Decide(Ta.ns.Bounty.Get(mid).claims[1], "x")
+	local reopened = Settled(function(Bn) local b = Bn.Get(mid) return b and b.status == "open" and #b.claims == 0 end)
+	advance(60)
+	Kill(Br, tMoro, "kb")
+	Kill(Ga, tMoro, "ast")
+	local refilled = Settled(function(Bn) local b = Bn.Get(mid) return b and b.status == "filled" and b.claims[1] and b.claims[1].hunter == Tail(Br.guid) end)
+	check("its poster contests a claim: the bounty opens again, and the next kill fills it", reopened and refilled)
+
+	-- Each prior: at most three, ten minutes apart.
+	local tid = Od.ns.Bounty.Post(tThrag, 2 * GOLD, 7, "k", 3)
+	Settled(function(Bn) return Bn.ForTarget(tThrag.tail) ~= nil end)
+	local function ThragDies()
+		Kill(Br, tThrag, "kb")
+		Kill(Ga, tThrag, "ast")
+	end
+	ThragDies()
+	advance(300)
+	ThragDies()
+	advance(400)
+	ThragDies()
+	advance(700)
+	ThragDies()
+	advance(700)
+	ThragDies()
+	local each = Settled(function(Bn) local b = Bn.Get(tid) return b and b.status == "filled" and #b.claims == 3 end)
+	local tb = Od.ns.Bounty.Get(tid)
+	check("a bounty paid each kill: each death ten minutes after the last, up to its number, then it closes", each and tb.claims[2].number == 2
+		and tb.claims[2].t - tb.claims[1].t >= 600 and tb.claims[3].t - tb.claims[2].t >= 600 and #Od.ns.Bounty.Debts(Tail(Od.guid)) >= 6)
+
+	-- Withdrawal: by its poster or a herald, never by another member.
+	local vid = Ta.ns.Bounty.Post(tVexa, 3 * GOLD, 3, "1")
+	Settled(function(Bn) return Bn.ForTarget(tVexa.tail) ~= nil end)
+	local denied = Ga.ns.Bounty.Withdraw(vid)
+	Ga.ns.Records.AppendOwn({ type = "U", t = Mock.Server(), id = vid, lifeHK = Ga.state.lifetime })
+	advance(10)
+	local stillOpen = AllSee(function(Bn) return Bn.ForTarget(tVexa.tail) ~= nil end)
+	Rh.ns.Bounty.Withdraw(vid)
+	local withdrawn = Settled(function(Bn) local b = Bn.Get(vid) return b and b.status == "withdrawn" and b.withdrawnBy == Tail(Rh.guid) end)
+	check("a member cannot withdraw another's bounty, even writing the line by hand; a herald can", denied == nil and stillOpen and withdrawn)
+
+	-- Out of time: a day lasts a minute from here on, on every client.
+	for _, client in ipairs(everyone) do client.ns.Bounty.DAY = 60 end
+	local sid = Od.ns.Bounty.Post(tSylas, GOLD, 1, "1")
+	Settled(function(Bn) return Bn.ForTarget(tSylas.tail) ~= nil end)
+	advance(70)
+	local expired = Settled(function(Bn) local b = Bn.Get(sid) return b and b.status == "expired" and Bn.ForTarget(tSylas.tail) == nil end)
+	check("a bounty out of time is closed", expired)
+
+	-- A payer late for too long: its new bounties and shares are refused.
+	for _, client in ipairs(everyone) do client.ns.Bounty.REFUSED_AFTER = 60 end
+	advance(120)
+	local late = Ta.ns.Bounty.Post(tSylas, GOLD, 7, "1")
+	advance(10)
+	local refusedEverywhere = AllSee(function(Bn) return Bn.ForTarget(tSylas.tail) == nil end)
+	for _, client in ipairs(everyone) do client.ns.Bounty.REFUSED_AFTER = 3 * 86400 end
+	check("a payer late for too long has its new bounties refused by every client", late ~= nil and refusedEverywhere)
+
+	-- A witness: a death one journal holds, seen by another member who did not hit.
+	local wid = Od.ns.Bounty.Post(tVexa, GOLD, 7, "1")
+	Settled(function(Bn) return Bn.ForTarget(tVexa.tail) ~= nil end)
+	Kill(Ed, tVexa, "kb")
+	advance(2)
+	Rh.ns.Bounty.Witness(tVexa.tail, 1424, 0.45, 0.62)
+	local witnessed = Settled(function(Bn) local b = Bn.Get(wid) return b and b.claims[1] and b.claims[1].level == "witnessed" end)
+	check("a witness's line makes a death one journal holds a witnessed claim", witnessed
+		and Od.ns.Bounty.Get(wid).claims[1].witness == Tail(Rh.guid))
+
+	-- What the watch sees: a target on a plate, the guild's "seen", the zone,
+	-- the deaths to it, being camped, joining the member who saw it.
+	Mock.AddPlayer(Guid(120), { name = "Grokmar Sangfroid", class = "WARRIOR", race = "Orc", faction = "Horde", guild = "Blood Pact" })
+	local grokmar = { tail = Tail(Guid(120)), name = "Grokmar Sangfroid", class = "WARRIOR", race = "Orc", level = 60 }
+	local watched = {}
+	for _, client in ipairs(everyone) do
+		watched[client] = {}
+		for _, name in ipairs({ "BountyNear", "BountySeen", "BountyInZone", "BountyPlate", "CampProposal", "BountyJoinAsk", "BountyPlatesPrompt" }) do
+			client.ns.Hook(name, function(payload) table.insert(watched[client], { name = name, payload = payload }) end)
+		end
+	end
+	local function Saw(client, name)
+		local n, last = 0, nil
+		for _, event in ipairs(watched[client]) do
+			if event.name == name then n, last = n + 1, event.payload end
+		end
+		return n, last
+	end
+	Ta.ns.Prefs.Set("platesPrompt", true)
+	local kid = Od.ns.Bounty.Post(grokmar, 5 * GOLD, 7, "1")
+	Settled(function(Bn) return Bn.ForTarget(grokmar.tail) ~= nil end)
+	check("enemy plates are asked about once, at an open bounty, where the setting says so", Saw(Ta, "BountyPlatesPrompt") == 1
+		and Saw(Od, "BountyPlatesPrompt") == 0)
+	Br.state.nameplates = { nameplate1 = Guid(120) }
+	Br.fire("NAME_PLATE_UNIT_ADDED", "nameplate1")
+	local quiet = Saw(Br, "BountyNear") == 0 and Saw(Br, "BountyPlate") == 0
+	Br.ns.Prefs.Set("bountyNear", true)
+	Ga.ns.Prefs.Set("bountyZone", true)
+	Ta.state.mapID = 1425
+	local sentBefore = #Mock.network.sent
+	Br.fire("NAME_PLATE_UNIT_ADDED", "nameplate1")
+	Br.fire("NAME_PLATE_UNIT_ADDED", "nameplate1")
+	local nearCount, near = Saw(Br, "BountyNear")
+	advance(5)
+	local said = 0
+	for index = sentBefore + 1, #Mock.network.sent do
+		local sent = Mock.network.sent[index]
+		if sent.from == "Brom Ferrecuir" and sent.channel == "GUILD" and sent.text:find("^S%^" .. grokmar.tail:gsub("%-", "%%-")) then said = said + 1 end
+	end
+	check("another guild keeps the watch off until its player turns it on", quiet)
+	check("a target on a plate is in sight once per two minutes, and the guild is told where", nearCount == 1 and near.bounty.id == kid
+		and near.how == "plate" and near.level == 60 and Saw(Br, "BountyPlate") >= 1)
+	advance(5)
+	local seenOd, followed = Saw(Od, "BountySeen")
+	local zoneGa, inZone = Saw(Ga, "BountyInZone")
+	check("the guild's \"seen\" goes out once, and alerts who follows the bounty wherever, a member in that zone", said == 1
+		and seenOd == 1 and followed.signal.byName == "Brom Ferrecuir" and followed.sameZone == true and zoneGa == 1
+		and inZone.bounty.id == kid and Saw(Ta, "BountySeen") == 0 and Saw(Ta, "BountyInZone") == 0, said)
+	check("a bounty is near, in the zone or seen elsewhere, by what was heard", Br.ns.BountyWatch.Presence(Br.ns.Bounty.Get(kid)) == "near"
+		and Od.ns.BountyWatch.Presence(Od.ns.Bounty.Get(kid)) == "zone" and Ta.ns.BountyWatch.Presence(Ta.ns.Bounty.Get(kid)) == "elsewhere")
+	Ed.ns.Prefs.Set("bountyNear", true)
+	sentBefore = #Mock.network.sent
+	Ed.state.nameplates = { nameplate1 = Guid(120) }
+	Ed.fire("NAME_PLATE_UNIT_ADDED", "nameplate1")
+	local edSaid = false
+	for index = sentBefore + 1, #Mock.network.sent do
+		if Mock.network.sent[index].from == "Edric Sorrel" and Mock.network.sent[index].text:find("^S%^") then edSaid = true end
+	end
+	check("a member who sees the target right after another keeps quiet: one \"seen\" per two minutes for the guild",
+		Saw(Ed, "BountyNear") == 1 and not edSaid)
+
+	-- It kills Garance three times in a few minutes, each time just after she came back.
+	Br.state.nameplates, Ed.state.nameplates = {}, {}
+	Ga.ns.Prefs.Set("campOffer", true)
+	local function DieTo(client)
+		client.ns.Records.AppendOwn({ type = "D", t = Mock.Server(), bucket = "w", ktail = grokmar.tail, kname = grokmar.name, kclass = "WARRIOR",
+			krace = "Orc", kkind = "p", mapID = 1424, x = 0.45, y = 0.62, lifeHK = client.state.lifetime, alive = 40 })
+	end
+	for _ = 1, 3 do
+		DieTo(Ga)
+		advance(80)
+	end
+	local camped, proposal = Saw(Ga, "CampProposal")
+	local presence, signal = Od.ns.BountyWatch.Presence(Od.ns.Bounty.Get(kid))
+	check("a member's death to the target is a signal too, under the five minutes between alerts", presence == "zone"
+		and signal.how == "killedUs" and signal.victim == "Garance Morvel" and Saw(Od, "BountySeen") == 1)
+	DieTo(Ga)
+	advance(5)
+	check("three deaths in an hour to one enemy, each just after coming back, offer a bounty on it, once a day", camped == 1
+		and Saw(Ga, "CampProposal") == 1 and proposal.tail == grokmar.tail and proposal.name == grokmar.name and proposal.deaths == 3
+		and proposal.minutes >= 2)
+
+	-- Odo goes there: a waypoint, and a request to join Brom's group.
+	local waypoint = Od.ns.BountyWatch.Waypoint(1424, 0.45, 0.62)
+	Od.ns.BountyWatch.AskJoin("Brom Ferrecuir", grokmar.tail)
+	advance(5)
+	local asked, ask = Saw(Br, "BountyJoinAsk")
+	check("a waypoint goes on the map, and a request to join reaches the member who saw the target", waypoint
+		and Od.state.waypoint.uiMapID == 1424 and Od.state.superTracked == true and asked == 1 and ask.from == "Odo Farrow"
+		and ask.bounty.id == kid and Od.said("Brom Ferrecuir"))
+	local chatBefore = #Od.chat
+	advance(60)
+	local unanswered = false
+	for index = chatBefore + 1, #Od.chat do
+		if Od.chat[index]:find("Brom Ferrecuir", 1, true) then unanswered = true end
+	end
+	check("a request nobody answers is said in the chat after a minute", unanswered)
+
+	-- Rhea sees it die close by, without having hit it.
+	local rhHead = Rh.db().authors[Rh.guid].head
+	Rh.fire("UNIT_DIED", Guid(120))
+	advance(6)
+	local last = Rh.ns.Records.Get(Rh.guid, Rh.db().authors[Rh.guid].head)
+	check("a member who sees a target die close by, unhit, writes itself a witness", Rh.db().authors[Rh.guid].head == rhHead + 1
+		and last and last.type == "W" and last.ttail == grokmar.tail)
+	check("enemy plates turn on, always shown, as far as the game lets them reach", Od.ns.BountyWatch.PlatesOn() == false
+		and Od.ns.BountyWatch.EnablePlates() == 60 and Od.ns.BountyWatch.PlatesOn() == true)
+
+	-- The board: the Bounties tab, its forms, the Hunt tab's column, the mailbox.
+	Od.ns.UI.Show()
+	Od.ns.UI.SelectTab("bounties")
+	local board = Od.ns.UI.Frame()
+	local tab = board and board.tabFrames.bounties
+	local openRows = tab and tab.list.data or {}
+	check("the Bounties tab lists the open bounties, the latest changed first", tab ~= nil and #openRows == #Od.ns.Bounty.List("open")
+		and #openRows >= 1 and openRows[1].id ~= nil, #openRows)
+	tab.views.buttons[3]:GetScript("OnClick")(tab.views.buttons[3])
+	check("its views show the filled ones and all of them", #tab.list.data == #Od.ns.Bounty.List("all") and #tab.list.data > #openRows)
+	Od.ns.UI.SelectBounty(gid)
+	local detail = tab.detail
+	check("a bounty chosen shows who put it, how it pays, its pot and its kills", detail.title:GetText():find("Gruk Bonecrusher", 1, true) ~= nil
+		and detail.claims[1].line:GetText():find("Brom Ferrecuir", 1, true) ~= nil and detail.givers[1]:GetText():find("Odo Farrow", 1, true) ~= nil
+		and detail.add:IsShown() == false)
+	local formTarget = Target(6)
+	formTarget.name = "Vexa Cinderhorn"
+	Rh.ns.UI.OpenBountyForm(formTarget, { copper = 12 * GOLD, days = 3, mode = "k", max = 10, note = "Form test" })
+	local formId = Rh.ns.UI.SubmitBountyForm()
+	Settled(function(Bn) local b = Bn.ForTarget(tVexa.tail) return b and b.copper == 12 * GOLD end)
+	local posted = Od.ns.Bounty.ForTarget(tVexa.tail)
+	check("the form puts a price on a head: amount, time, each kill and its number, note", formId ~= nil and posted
+		and posted.mode == "k" and posted.max == 10 and posted.days == 3 and posted.note == "Form test" and Rh.said("Vexa Cinderhorn"))
+	Ga.ns.UI.OpenPotForm(Ga.ns.Bounty.ForTarget(tVexa.tail))
+	local potDialog = Ga.env.KilledBySavagesBountyDialog
+	potDialog.shareGold:SetText("3")
+	potDialog.shareSilver:SetText("50")
+	local shared = Ga.ns.UI.SubmitPotForm(false)
+	Settled(function(Bn) local b = Bn.ForTarget(tVexa.tail) return b and b.pot[Tail(Ga.guid)] == 35000 end)
+	check("the pot form gives a share", shared == true and Od.ns.Bounty.ForTarget(tVexa.tail).pot[Tail(Ga.guid)] == 35000)
+	Od.ns.UI.SelectTab("hunt")
+	local hunt = board.tabFrames.hunt
+	local pricedRow
+	for _, row in ipairs(hunt and hunt.victimRows or {}) do
+		if row.tail == tVexa.tail then pricedRow = row end
+	end
+	check("the Hunt tab shows the price on an enemy's head", pricedRow ~= nil and pricedRow.bountyId ~= nil and pricedRow.bountyText ~= "")
+	Od.ns.UI.Hide()
+
+	-- The Options tab's four pages; each setting follows the guild until touched.
+	Od.ns.UI.SelectTab("options")
+	local options = board.tabFrames.options
+	local nearBox
+	for _, box in ipairs(options.prefBoxes or {}) do
+		if box.key == "bountyNear" then nearBox = box end
+	end
+	local untouched = Od.ns.Prefs.Touched("bountyNear") == false and nearBox and nearBox:GetChecked() == false
+	Od.ns.UI.SelectOptionPage(options, "bounties")
+	nearBox:SetChecked(true)
+	nearBox:GetScript("OnClick")(nearBox)
+	options.lookGroup.buttons[2]:GetScript("OnClick")(options.lookGroup.buttons[2])
+	check("the Options tab has four pages; a box touched stays the player's, the look is chosen there", options.pages.tests ~= nil
+		and options.pages.bounties:IsShown() and not options.pages.general:IsShown() and untouched
+		and Od.ns.Prefs.Get("bountyNear") == true and Od.ns.Prefs.Touched("bountyNear") and Od.ns.Prefs.Get("look") == "classic")
+	Od.ns.Prefs.Set("look", nil)
+	Od.ns.Prefs.Set("bountyNear", nil)
+	local chatCount = #Od.chat
+	Od.slash("essai liste")
+	check("/kbs essai lists the tests, or says they are not in this build", #Od.chat > chatCount)
+	Od.ns.UI.Hide()
+
+	-- The mailbox: Odo still owes Garance for Gruk.
+	local toPay = Od.ns.Mailbox.ToPay()
+	local first = toPay[1]
+	Od.env.SendMailNameEditBox = Od.env.CreateFrame("EditBox")
+	Od.env.SendMailSubjectEditBox = Od.env.CreateFrame("EditBox")
+	local prepared, mailName, mailSubject, mailCopper = Od.ns.Mailbox.Prepare(first)
+	check("at the mailbox, what is owed is listed and a mail is filled in for it", #toPay >= 1 and prepared
+		and Od.env.SendMailNameEditBox:GetText() == mailName and Od.env.SendMailSubjectEditBox:GetText() == mailSubject
+		and mailSubject:find("[KBS]", 1, true) == 1 and mailCopper == first.copper - first.paid)
+	local paidDebt = Od.ns.Mailbox.OnSent(mailName, mailSubject, mailCopper)
+	local payee = Od.ns.Util.Tail and first.to
+	local payeeClient = payee == Tail(Ga.guid) and Ga or payee == Tail(Br.guid) and Br or Ed
+	Settled(function(Bn, client)
+		local owes = Bn.Debts(Tail(Od.guid))
+		for _, debt in ipairs(owes) do
+			if debt.claim.key == first.claim.key and debt.to == first.to then return Bn.DebtStatus(debt) == "paid" end
+		end
+		return client ~= nil and false
+	end)
+	local received = payeeClient.ns.Mailbox.OnInbox({ { sender = "Odo Farrow", subject = mailSubject, money = mailCopper } })
+	local again = payeeClient.ns.Mailbox.OnInbox({ { sender = "Odo Farrow", subject = mailSubject, money = mailCopper } })
+	check("the mail sent is written as paid, and the gold that comes in as received, once", paidDebt ~= nil and received == 1 and again == 0
+		and Od.ns.Mailbox.OnSent(mailName, "No tag", mailCopper) == nil)
+
+	-- The Tests panel's demo and test payment: invented, nothing written or sent.
+	local odHead = Od.db().authors[Od.guid].head
+	local sentAtDemo = #Mock.network.sent
+	local function OdoSent()
+		local n = 0
+		for index = sentAtDemo + 1, #Mock.network.sent do
+			if Mock.network.sent[index].from == "Odo Farrow" then n = n + 1 end
+		end
+		return n
+	end
+	local demo = Od.ns.Bounty.Demo(true)
+	local demoOpen = Od.ns.Bounty.List("open")
+	local demoAlone
+	for _, b in ipairs(Od.ns.Bounty.List("all")) do
+		if b.claims[1] and b.claims[1].level == "alone" then demoAlone = b.claims[1] end
+	end
+	local shareOk = Od.ns.Bounty.Share("demo.1", 7 * GOLD)
+	local decideOk = Od.ns.Bounty.Decide(demoAlone, "v")
+	local demoPost = Od.ns.Bounty.Post(Target(2), 3 * GOLD, 7, "1")
+	advance(5)
+	check("the demo shows invented bounties whose buttons work on them alone: nothing written, nothing sent", demo ~= nil
+		and #demoOpen == 2 and demoOpen[1].demo and shareOk and Od.ns.Bounty.Get("demo.1").pot[Tail(Od.guid)] == 7 * GOLD
+		and decideOk and demoAlone.level == "validated" and demoPost ~= nil and Od.db().authors[Od.guid].head == odHead
+		and OdoSent() == 0, ("%s %d %s %s %s %s %s %d %d"):format(tostring(demo ~= nil), #demoOpen, tostring(demoOpen[1] and demoOpen[1].demo),
+		tostring(shareOk), tostring(decideOk), tostring(demoAlone and demoAlone.level), tostring(demoPost), Od.db().authors[Od.guid].head - odHead,
+		OdoSent()))
+	Od.ns.UI.Show()
+	Od.ns.UI.SelectTab("bounties")
+	local demoShown = board.tabFrames.bounties.demoMark:IsShown()
+	Od.ns.UI.Hide()
+	check("the tab says it is a test, and the demo ends with the board", demoShown and Od.ns.Bounty.demo == nil
+		and Od.ns.Bounty.Get(gid) ~= nil)
+	local testDebt = Od.ns.Mailbox.TestDebt("Garance Morvel")
+	local firstToPay = Od.ns.Mailbox.ToPay()[1]
+	local _, testName, testSubject = Od.ns.Mailbox.Prepare(firstToPay)
+	local testPaid = Od.ns.Mailbox.OnSent(testName, testSubject, 100)
+	check("the test payment fills the real mail for one silver and notes the send as a test, nothing written",
+		testDebt ~= nil and firstToPay == testDebt and testName == "Garance Morvel" and testPaid == testDebt and testDebt.paid == 100
+		and Od.db().authors[Od.guid].head == odHead and Od.ns.Mailbox.ToPay()[1] ~= testDebt)
+
+	-- A member who logs in later gets every line by the journals' pages.
+	local Pe = NewClient({ name = "Pell Harrow", guid = Guid(407), class = "DRUID", guild = guild, lifetime = 10, rank = 3 })
+	roster = Mock.GuildRoster()
+	roster[#roster + 1] = { guid = Pe.guid, rank = 3 }
+	Mock.SetGuildRoster(roster)
+	-- The game tells every member's client of a new member with a roster update.
+	for _, client in ipairs(everyone) do client.ns.Identity.UpdateRoster(true) end
+	Pe.login()
+	Pe.ns.Bounty.DAY = 60
+	heard[Pe] = {}
+	for _, name in ipairs({ "BountyPosted", "BountyKill", "BountyTargetDown" }) do
+		Pe.ns.Hook(name, function(...) table.insert(heard[Pe], { name = name, args = { ... } }) end)
+	end
+	local caughtUp = Mock.advanceUntil(function()
+		local b = Pe.ns.Bounty.Get(gid)
+		local z = Pe.ns.Bounty.Get(zid)
+		local debt = Debt(Pe, Od, Br)
+		return b and b.status == "filled" and debt and Pe.ns.Bounty.DebtStatus(debt) == "paid" and z and z.claims[1]
+			and z.claims[1].level == "validated"
+	end, 900)
+	local pg, pz = Pe.ns.Bounty.Get(gid), Pe.ns.Bounty.Get(zid)
+	check("a member who logs in later works out the same bounties, claims and debts from the journals", caughtUp,
+		("%s %s %s %s"):format(tostring(pg and pg.status), tostring(Debt(Pe, Od, Br) and Pe.ns.Bounty.DebtStatus(Debt(Pe, Od, Br))),
+			tostring(pz and pz.claims[1] and pz.claims[1].level), tostring(#Pe.ns.Bounty.List("all"))))
+	check("old news is not told to a member who logs in for the first time", Count(Pe, "BountyKill") == 0 and #heard[Pe] == 0)
+
+	local errors = 0
+	for _, client in ipairs({ Od, Br, Ga, Rh, Ta, Ed, Pe }) do
+		errors = errors + #client.db().errors
+		local okSave = pcall(Serialize, client.db())
+		if not okSave then errors = errors + 1 end
+	end
+	check("the bounties' guild saved cleanly, with no error", errors == 0)
+	for _, client in ipairs({ Od, Br, Ga, Rh, Ta, Ed, Pe }) do client.logout() end
+end
+Bounties()
+end
+
+--------------------------------------------------------------------------------
 section("Nothing went wrong anywhere")
 --------------------------------------------------------------------------------
 
@@ -5899,8 +7553,15 @@ end
 -- for the guild's rule on ranks, the profile of a member who just joined
 -- and the kills and deaths that the checks of the feed's tab on request
 -- and of its levels write to the journal. 32500 since 1.0.4: the guild's
--- announcements (an empty store, the setting and a few counters).
-check("the saved data stays small", #Serialize(A.db()) < 32500, #Serialize(A.db()))
+-- announcements (an empty store, the setting and a few counters). 37000
+-- since 1.0.7: three more deaths to pets, the trail of how their owners
+-- were looked for, and its counters, about 450 bytes; seven deaths of the
+-- checks of revives, and their counters, about 750 bytes; the deaths'
+-- trail of what each recap said (ten entries) and the checks of deaths
+-- after an enemy's hit, about 1600 bytes. 38500 also since 1.0.7: the sex
+-- and guild of the enemies in kills and deaths, the week's book of enemy
+-- guilds and their counters, about 700 bytes.
+check("the saved data stays small", #Serialize(A.db()) < 38500, #Serialize(A.db()))
 check("records are stored as strings, not tables", (function()
 	for _, entry in pairs(A.db().authors[Guid(1)].log) do
 		if type(entry) ~= "string" then return false end

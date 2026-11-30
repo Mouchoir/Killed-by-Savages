@@ -253,10 +253,12 @@ local RACE_ATLAS = {
 	Draenei = "draenei", Worgen = "worgen", Orc = "orc", Tauren = "tauren", Troll = "troll", Goblin = "goblin",
 }
 
-function Theme.RaceIcon(texture, raceFile)
+function Theme.RaceIcon(texture, raceFile, sex)
 	local race = type(raceFile) == "string" and RACE_ATLAS[raceFile] or nil
 	if race then
-		local atlas = "raceicon-" .. race .. "-male"
+		-- A woman's face when the sex is known (3, as the client numbers it).
+		local atlas = "raceicon-" .. race .. (sex == 3 and "-female" or "-male")
+		if sex == 3 and not Theme.HasAtlas(atlas) then atlas = "raceicon-" .. race .. "-male" end
 		if Theme.HasAtlas(atlas) then
 			texture:SetTexCoord(0, 1, 0, 1)
 			texture:SetAtlas(atlas)

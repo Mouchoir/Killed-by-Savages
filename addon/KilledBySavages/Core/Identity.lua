@@ -35,6 +35,21 @@ local RACE_FACTION = {
 }
 Identity.RACE_FACTION = RACE_FACTION
 
+-- A player's sex as the client numbers it, in UnitSex and the fifth value
+-- of GetPlayerInfoByGUID: 2 male, 3 female. Anything else, the 1 of a sex
+-- not known included, is none.
+local SEXES = { [2] = true, [3] = true }
+function Identity.Sex(value)
+	if type(value) ~= "number" then return nil end
+	return SEXES[value] and value or nil
+end
+
+-- A guild name the client gave, plain; nil for none, a secret or nothing.
+local function GuildName(value)
+	if type(value) ~= "string" or value == "" or value == SECRET then return nil end
+	return value
+end
+
 local function PlainGuid(unit)
 	if not Fn(UnitGUID) then return nil end
 	local ok, guid = pcall(UnitGUID, unit)
@@ -86,6 +101,7 @@ function Identity.Refresh()
 	me.class = classFile
 	local _, raceFile = Get(UnitRace, "player")
 	me.race = raceFile
+	me.sex = Identity.Sex(Get(UnitSex, "player"))
 	me.faction = Get(UnitFactionGroup, "player")
 	if me.faction == "Alliance" then
 		me.enemyFaction = "Horde"
@@ -330,8 +346,74 @@ Identity.LevelOf = LevelOf
 local SEEN_FOR = 300             -- seconds a level seen stays good to use
 local SEEN_CAP = 200             -- players kept
 local SEEN_AGAIN = 2             -- seconds before a player seen is read again
-local seen = {}                  -- guid -> { level, con, at }
+local seen = {}                  -- guid -> { level, con, at, guild, sex }
 local seenCount = 0
+
+-- The guild of an enemy player, kept from one session to the next: the
+-- client says it only while the player is a unit (a target, a nameplate,
+-- the mouse over it), and a kill or a death is often written once it no
+-- longer is, or days after it was last seen. Kept by GUID tail in
+-- db.enemyGuilds, { g = guild, t = server time last seen in it }, a week
+-- after that, for GUILD_BOOK_CAP players at most. Only a guild seen is
+-- kept: the client gives none either for a player out of any guild or
+-- for one whose guild it has not heard yet.
+local GUILD_BOOK_FOR = 7 * 86400
+local GUILD_BOOK_CAP = 3000
+local GUILD_BOOK_TRIM = 2700     -- what a full book is cut down to, the latest seen kept
+local bookCount                  -- entries, counted at the first write of the session
+Identity.GUILD_BOOK_FOR, Identity.GUILD_BOOK_CAP = GUILD_BOOK_FOR, GUILD_BOOK_CAP
+
+local function GuildBook()
+	local db = ns.db
+	if type(db) ~= "table" then return nil end
+	if type(db.enemyGuilds) ~= "table" then db.enemyGuilds = {} end
+	return db.enemyGuilds
+end
+
+-- Drops what is too old or malformed, then the oldest beyond keep entries.
+-- Returns how many are left.
+local function PruneBook(book, now, keep)
+	local tails, count = {}, 0
+	for tail, entry in pairs(book) do
+		if type(entry) ~= "table" or GuildName(entry.g) == nil or type(entry.t) ~= "number"
+			or now - entry.t > GUILD_BOOK_FOR then
+			book[tail] = nil
+		else
+			count = count + 1
+			tails[count] = tail
+		end
+	end
+	if count > keep then
+		table.sort(tails, function(a, b) return book[a].t > book[b].t end)
+		for index = keep + 1, count do book[tails[index]] = nil end
+		count = keep
+	end
+	return count
+end
+
+function Identity.BookGuild(tail, guild)
+	guild = GuildName(guild)
+	local book = GuildBook()
+	if not (book and guild and type(tail) == "string") then return end
+	local now = Util.Now()
+	if bookCount == nil then bookCount = PruneBook(book, now, GUILD_BOOK_CAP) end
+	local entry = book[tail]
+	if entry then
+		entry.g, entry.t = guild, now
+		return
+	end
+	if bookCount >= GUILD_BOOK_CAP then bookCount = PruneBook(book, now, GUILD_BOOK_TRIM) end
+	book[tail] = { g = guild, t = now }
+	bookCount = bookCount + 1
+end
+
+-- The guild a player was last seen in, within the week; nil otherwise.
+function Identity.BookedGuild(tail)
+	local book = GuildBook()
+	local entry = book and type(tail) == "string" and book[tail]
+	if type(entry) ~= "table" or type(entry.t) ~= "number" or Util.Now() - entry.t > GUILD_BOOK_FOR then return nil end
+	return GuildName(entry.g)
+end
 
 local function Remember(unit)
 	if type(unit) ~= "string" or Get(UnitIsPlayer, unit) ~= true then return end
@@ -359,11 +441,169 @@ local function Remember(unit)
 		end
 		seenCount = seenCount + 1
 	end
-	seen[guid] = { level = level, con = Identity.Con(unit, level), at = Util.Clock() }
+	-- Its guild, as soon as the client has heard it, and its sex; what an
+	-- earlier look found stays when this one finds nothing.
+	local guild = GuildName(Get(GetGuildInfo, unit))
+	if guild then Identity.BookGuild(Util.Tail(guid), guild) end
+	seen[guid] = { level = level, con = Identity.Con(unit, level), at = Util.Clock(),
+		guild = guild or (known and known.guild), sex = Identity.Sex(Get(UnitSex, unit)) or (known and known.sex) }
+end
+
+--------------------------------------------------------------------------------
+-- Enemy pets and their owners
+--
+-- A death recap names a pet and gives its GUID, which says nothing of who
+-- controls it. While the pet is a unit the client knows (a target, a
+-- nameplate), two things can tell: a player unit shown at the same time
+-- that the client says owns or controls it, or the second line of the
+-- pet's tooltip ("Familier de %s"). What is learned is kept by the pet's
+-- GUID for a while, so the recap, read seconds after the death, finds it
+-- even when the pet is gone. Neither read is proven on Forever yet: the
+-- counters and db.debug.petOwner say which one answers.
+--------------------------------------------------------------------------------
+
+local OWNER_FOR = 600            -- seconds an owner learned stays good to use
+local OWNER_CAP = 200            -- pets kept
+local OWNER_UNITS = { "target", "focus", "mouseover", "softenemy" }
+for index = 1, 40 do OWNER_UNITS[#OWNER_UNITS + 1] = "nameplate" .. index end
+-- The client's own lines under a pet's name, "%s" being the owner.
+local OWNER_TITLES = { "UNITNAME_TITLE_PET", "UNITNAME_TITLE_MINION", "UNITNAME_TITLE_GUARDIAN",
+	"UNITNAME_TITLE_CREATION", "UNITNAME_TITLE_CHARM" }
+local owners = {}                -- pet guid -> { guid, name, how, at }
+local ownersCount = 0
+local ownerAsked = {}            -- pet guid -> clock of the last look that found nothing
+
+local function IsEnemyPet(unit)
+	if Get(UnitIsPlayer, unit) ~= false then return false end
+	if Get(UnitIsOtherPlayersPet, unit) ~= true then return false end
+	return me.enemyFaction ~= nil and Get(UnitFactionGroup, unit) == me.enemyFaction
+end
+
+-- A player unit shown now that owns or controls the pet unit, by its GUID.
+local function OwnerByUnit(pet)
+	local secret = false
+	for _, unit in ipairs(OWNER_UNITS) do
+		if Get(UnitIsPlayer, unit) == true then
+			local owns = Get(UnitIsOwnerOrControllerOfUnit, unit, pet)
+			if owns == SECRET then
+				secret = true
+			elseif owns == true then
+				local guid = PlainGuid(unit)
+				if guid then
+					Remember(unit)
+					return guid
+				end
+			end
+		end
+	end
+	if secret then ns.Count("identity.petOwner.unitSecret") end
+	return nil
+end
+
+-- The owner's name from the pet's tooltip, the client's own words.
+local function OwnerByTooltip(pet)
+	local tooltips = C_TooltipInfo
+	if type(tooltips) ~= "table" or not Fn(tooltips.GetUnit) then return nil end
+	-- Called as is: Get would make the table a type name.
+	local ok, data = pcall(tooltips.GetUnit, pet)
+	if not ok then return nil end
+	if Util.IsSecret(data) or (type(data) == "table" and Util.IsSecretTable(data)) then
+		ns.Count("identity.petOwner.tooltipSecret")
+		return nil
+	end
+	if type(data) ~= "table" or type(data.lines) ~= "table" then return nil end
+	for index = 2, math.min(#data.lines, 4) do
+		local line = data.lines[index]
+		local text = type(line) == "table" and Safe(line.leftText)
+		if type(text) == "string" and text ~= SECRET then
+			for _, key in ipairs(OWNER_TITLES) do
+				local format = _G[key]
+				local before, after
+				if type(format) == "string" then before, after = format:match("^(.-)%%s(.*)$") end
+				if before and #text > #before + #after and text:sub(1, #before) == before
+					and (after == "" or text:sub(-#after) == after) then
+					local name = text:sub(#before + 1, #text - #after)
+					if name:find("%S") then return name end
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function Keep(petGuid, entry)
+	if not owners[petGuid] then
+		if ownersCount >= OWNER_CAP then
+			local now = Util.Clock()
+			for key, known in pairs(owners) do
+				if now - known.at > OWNER_FOR then
+					owners[key] = nil
+					ownersCount = ownersCount - 1
+				end
+			end
+			if ownersCount >= OWNER_CAP then owners, ownersCount = {}, 0 end
+		end
+		ownersCount = ownersCount + 1
+	end
+	owners[petGuid] = entry
+end
+
+-- Looks at an enemy pet unit for its owner, once the owner is not known
+-- yet, and not again within a moment when nothing was found.
+local function RememberPet(unit, petGuid)
+	local known = owners[petGuid]
+	if known and known.guid then
+		known.at = Util.Clock()
+		return known
+	end
+	local asked = ownerAsked[petGuid]
+	if asked and Util.Clock() - asked < SEEN_AGAIN then return known end
+	if not IsEnemyPet(unit) then return known end
+	local guid = OwnerByUnit(unit)
+	-- A line of the tooltip may be a table the client keeps secret: any
+	-- error there is a tooltip that says nothing.
+	local name
+	if not guid then
+		local read, said = pcall(OwnerByTooltip, unit)
+		if read then name = said end
+	end
+	if not guid and not name then
+		ownerAsked[petGuid] = Util.Clock()
+		ns.Count("identity.petOwner.none")
+		return known
+	end
+	ownerAsked[petGuid] = nil
+	local entry = { guid = guid, name = name, how = guid and "unit" or "tooltip", at = Util.Clock() }
+	ns.Count("identity.petOwner." .. entry.how)
+	Keep(petGuid, entry)
+	return entry
 end
 
 -- Called by Init on target, mouseover, focus and nameplate events.
-Identity.RememberUnit = Remember
+function Identity.RememberUnit(unit)
+	if type(unit) ~= "string" then return end
+	if Get(UnitIsPlayer, unit) == true then return Remember(unit) end
+	local guid = PlainGuid(unit)
+	if guid and Util.GuidKind(guid) == "Pet" then RememberPet(unit, guid) end
+end
+
+-- What is known of the owner of an enemy pet, by the pet's GUID: { guid,
+-- name, how } with guid when a unit told (its facts then come from
+-- PlayerFacts), name alone when only the tooltip did. Looked at once more
+-- now when the pet is still a unit. nil when nothing is known.
+function Identity.PetOwner(petGuid)
+	if type(petGuid) ~= "string" or petGuid == SECRET then return nil end
+	local token = Get(UnitTokenFromGUID, petGuid)
+	local known
+	if type(token) == "string" and token ~= SECRET then
+		ownerAsked[petGuid] = nil
+		known = RememberPet(token, petGuid)
+	else
+		known = owners[petGuid]
+	end
+	if not known or Util.Clock() - known.at > OWNER_FOR then return nil end
+	return known
+end
 
 -- What the client tells about a player GUID we are allowed to read.
 function Identity.PlayerFacts(guid)
@@ -371,8 +611,9 @@ function Identity.PlayerFacts(guid)
 	if facts.kind ~= "Player" then return facts end
 	facts.guid = guid
 	facts.tail = Util.Tail(guid)
-	local _, class, _, race, _, name, realm = Get(GetPlayerInfoByGUID, guid)
+	local _, class, _, race, sex, name, realm = Get(GetPlayerInfoByGUID, guid)
 	facts.class, facts.race, facts.name, facts.realm = class, race, name, realm
+	facts.sex = Identity.Sex(sex)
 	facts.factionGuess = type(race) == "string" and RACE_FACTION[race] or nil
 	local token = Get(UnitTokenFromGUID, guid)
 	if type(token) == "string" and token ~= SECRET then
@@ -380,15 +621,31 @@ function Identity.PlayerFacts(guid)
 		facts.level = LevelOf(token)
 		facts.con = Identity.Con(token, facts.level)
 		facts.faction = Get(UnitFactionGroup, token)
-		facts.guild = Get(GetGuildInfo, token)
+		facts.guild = GuildName(Get(GetGuildInfo, token))
+		if facts.guild then facts.guildFrom = "unit" end
+		facts.sex = facts.sex or Identity.Sex(Get(UnitSex, token))
 	end
 	-- No unit to read now: the level seen a moment ago, when there is one.
 	local last = seen[guid]
+	local recent = last and Util.Clock() - last.at <= SEEN_FOR
 	if type(facts.level) ~= "number" or facts.level == 0 then
-		if last and Util.Clock() - last.at <= SEEN_FOR then
+		if recent then
 			facts.level, facts.con, facts.levelSeen = last.level, last.con, true
 		end
 	end
+	-- The guild of an enemy: seen a moment ago, else in the book of the
+	-- week (kept there when seen on a unit, now included).
+	if Identity.IsEnemy(facts) then
+		if facts.guild then
+			Identity.BookGuild(facts.tail, facts.guild)
+		elseif recent and last.guild then
+			facts.guild, facts.guildFrom = last.guild, "seen"
+		else
+			facts.guild = Identity.BookedGuild(facts.tail)
+			if facts.guild then facts.guildFrom = "book" end
+		end
+	end
+	if facts.sex == nil and recent then facts.sex = last.sex end
 	return facts
 end
 

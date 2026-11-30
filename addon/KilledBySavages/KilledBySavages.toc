@@ -4,7 +4,7 @@
 ## Notes: Guild kill board for World of Warcraft: Forever. Counts the enemies each member kills, by player (all characters together), by character and for the whole guild, in the world and in battlegrounds.
 ## Notes-frFR: Tableau de chasse de guilde pour World of Warcraft: Forever. Compte les ennemis tués par chaque membre, par joueur (tous personnages réunis), par personnage et pour toute la guilde, en monde ouvert et en champ de bataille.
 ## Author: Mouchoir
-## Version: 1.0.6
+## Version: 1.0.7
 ## X-Wago-ID: E6gz74N1
 ## X-License: GPL-3.0-or-later
 ## X-Website: https://github.com/Mouchoir/Killed-by-Savages
@@ -22,9 +22,13 @@ Libs\LibDBIcon-1.0\lib.xml
 Libs\LibDeflate\LibDeflate.lua
 
 Locales\Locale.lua
+Locales\Bounty.lua
+Locales\Alerts.lua
+Locales\Look.lua
 Core\Util.lua
 Core\Db.lua
 Core\Identity.lua
+Core\Prefs.lua
 Core\Init.lua
 Core\Records.lua
 Core\Detect.lua
@@ -32,18 +36,29 @@ Core\Sync.lua
 Core\Stats.lua
 Core\Ranks.lua
 Core\News.lua
+Core\GuildLog.lua
+Core\Bounty.lua
+Core\BountyWatch.lua
+Core\Moments.lua
 Core\Import.lua
 UI\Theme.lua
+UI\Look.lua
 UI\ListView.lua
 UI\Filters.lua
 UI\Window.lua
+UI\BugPanel.lua
 UI\Tabs\Players.lua
 UI\Tabs\Characters.lua
 UI\Tabs\Guild.lua
 UI\Tabs\Hunt.lua
+UI\Tabs\Bounties.lua
 UI\Tabs\Me.lua
 UI\Tabs\News.lua
+UI\Tabs\OptionPages.lua
 UI\Tabs\Options.lua
 UI\Minimap.lua
 UI\Killfeed.lua
+UI\Alerts.lua
+UI\AlertViews.lua
+UI\Mailbox.lua
 Core\Options.lua

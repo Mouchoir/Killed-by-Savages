@@ -111,6 +111,13 @@ local function IsKillingBlow(record)
 	return record.how == "kb" or record.how == "pet"
 end
 
+-- The sex and the guild of an enemy, from the latest record that says
+-- them: one that knows nothing of either leaves what an earlier one said.
+local function KeepLooks(entry, t, sex, guild)
+	if sex ~= nil and (entry.sexAt == nil or t >= entry.sexAt) then entry.sex, entry.sexAt = sex, t end
+	if guild ~= nil and (entry.guildAt == nil or t >= entry.guildAt) then entry.guild, entry.guildAt = guild, t end
+end
+
 -- One kill or death of a journal as the lists hold it: the record, whose
 -- it is and when, so a list made of many journals sorts without one more
 -- table per item. Kept in the journal's order and by week: a period is
@@ -142,14 +149,15 @@ end
 -- Everything one journal says, by week and bucket, plus the lists the
 -- hunting board and the feed need. victims and killers hold the score
 -- between the author and each enemy, in the world; repeats holds the seq
--- of the death records that only repeat the death before them. The rest is
+-- of the death records that only repeat the death before them, notPvp those
+-- of deaths to the character's own blow (Records.NotPvp). The rest is
 -- what folding one more record in needs: the seq the journal was read up
 -- to, the lifetime counts of its kills, its counter records, its last death.
 local function NewAggregate()
 	return {
-		weeks = {}, kills = {}, deaths = {}, victims = {}, killers = {}, repeats = {},
+		weeks = {}, kills = {}, deaths = {}, victims = {}, killers = {}, repeats = {}, notPvp = {},
 		killWeeks = {}, deathWeeks = {}, matches = {},
-		provisional = 0, records = 0, backfilled = 0, repeated = 0,
+		provisional = 0, records = 0, backfilled = 0, repeated = 0, selfDeaths = 0,
 		maxSeq = 0, lifeKs = {}, counters = {}, anchor = Stats.Anchor(),
 	}
 end
@@ -220,7 +228,12 @@ local function Fold(agg, author, guid, record, seq)
 				victim.lastAt = record.t
 				victim.name, victim.class, victim.race, victim.level = record.vname, record.vclass, record.vrace, record.vlevel
 			end
+			KeepLooks(victim, record.t, record.vsex, record.vguild)
 		end
+	elseif record.type == "D" and Records.NotPvp(record, guid) then
+		-- The character's own blow: no PvP death, counted nowhere.
+		agg.selfDeaths = agg.selfDeaths + 1
+		agg.notPvp[seq] = true
 	elseif record.type == "D" then
 		local key = record.ktail or (record.kname and ("pet:" .. record.kname)) or nil
 		-- The client fires PLAYER_DEAD twice at times; a journal written
@@ -246,6 +259,7 @@ local function Fold(agg, author, guid, record, seq)
 					killer.lastAt = record.t
 					killer.name, killer.class, killer.race = record.kname, record.kclass, record.krace
 				end
+				KeepLooks(killer, record.t, record.ksex, record.kguild)
 			end
 			agg.lastDeath = { t = record.t, key = key }
 		end
@@ -488,6 +502,7 @@ function Stats.AuthorInfo(guid)
 		name = (profile and profile.name) or (member and member.name) or Util.Tail(guid) or "?",
 		class = (profile and profile.class) or (member and member.class) or nil,
 		race = profile and profile.race or nil,
+		sex = profile and profile.sex or nil,
 		level = (member and member.level) or (profile and profile.level) or nil,
 		playerKey = profile and profile.playerKey or nil,
 		role = profile and profile.role or nil,
@@ -626,6 +641,30 @@ function Stats.Players(period, bucket, everyone)
 	end
 	SortRows(rows)
 	cache.players[key] = rows
+	return rows
+end
+
+-- A ranking, then the rows that keep(row) names among those with nothing
+-- to show for the period, taken from the same list made with everyone: for
+-- a member the board has something to say about before its first kill.
+-- field tells a row from another (a character's guid, a player's key). The
+-- ranking is what it is without them, places included: the rows added come
+-- after it, numbered on from its last place. A list of its own, and copies
+-- of the rows added, so what the stats keep stays as it is.
+function Stats.WithIdle(ranked, everyone, field, keep)
+	local rows, listed = {}, {}
+	for index, row in ipairs(ranked) do
+		rows[index] = row
+		listed[row[field]] = true
+	end
+	for _, row in ipairs(everyone) do
+		if not listed[row[field]] and keep(row) then
+			local idle = {}
+			for key, value in pairs(row) do idle[key] = value end
+			idle.rank = #rows + 1
+			rows[#rows + 1] = idle
+		end
+	end
 	return rows
 end
 
@@ -850,6 +889,7 @@ function Stats.Victims(period, bucket, filter, limit)
 						victim.lastAt = record.t
 						victim.name, victim.class, victim.race, victim.level = record.vname, record.vclass, record.vrace, record.vlevel
 					end
+					KeepLooks(victim, record.t, record.vsex, record.vguild)
 				end
 			end
 		end
@@ -892,6 +932,7 @@ function Stats.Killers(period, bucket, filter, limit)
 						killer.lastAt = record.t
 						killer.name, killer.class, killer.race = record.kname, record.kclass, record.krace
 					end
+					KeepLooks(killer, record.t, record.ksex, record.kguild)
 				end
 			end
 		end

@@ -1,4 +1,4 @@
-local _, ns = ...
+local ADDON, ns = ...
 
 --------------------------------------------------------------------------------
 -- Guild sync
@@ -60,6 +60,8 @@ local BUSY_WAIT = 20              -- before asking again a holder that said it w
 local FAIL_RETRY = 300            -- before a holder that failed us gets another chance
 local GONE_WINDOW = 120           -- no whisper to a member the server called absent, unless it speaks again
 local NOT_FOUND_WINDOW = 15       -- a "not playing" answer this soon after our whisper is about it
+local WITNESS_WINDOW = 15         -- and this soon after a whisper of anything else, about that one
+local WITNESS_KEEP = 60           -- how long a whisper seen leaving is remembered
 local PRESENCE_PERIOD = 600       -- between presence messages: who is here, on which version
 local PRESENCE_FIRST_MIN, PRESENCE_FIRST_MAX = 60, 600 -- the first one, spread so logins do not line up
 local MAX_SEQ = Records.MAX_SEQ   -- no journal is longer: a head above it is nobody's
@@ -84,6 +86,7 @@ local failedBy = {}               -- author tail -> { [holder canon] = when it f
 local busyUntil = {}              -- holder canon -> when it may be asked again
 local whispered = {}              -- member canon -> when we last whispered it
 local gone = {}                   -- member canon -> when the server said nobody by that name was playing
+local witness = { seen = {}, on = {} } -- seen: name canon -> { at, by }, the last whisper of anything else; on: the sends watched
 local heard = {}                  -- member canon -> when any addon message of theirs last came in
 local presence = {}               -- member canon -> { version, playerKey, at } from their presence messages
 local outPages = 0
@@ -267,10 +270,12 @@ end
 
 local SendWhisper
 
--- A word to one member from another module (an announcement handed over).
-function Sync.Tell(kind, text, target, priority)
+-- A word to one member from another module (an announcement handed over,
+-- lines of the guild's log). onSent or onDrop says when it has left the
+-- queue, either way.
+function Sync.Tell(kind, text, target, priority, expires, onSent, onDrop)
 	if not Identity.InGuild() then return false end
-	return SendWhisper(kind, text, target, priority)
+	return SendWhisper(kind, text, target, priority, expires, onSent, onDrop)
 end
 
 function SendWhisper(kind, text, target, priority, expires, onSent, onDrop)
@@ -819,9 +824,11 @@ end
 -- A line left in the chat is noted in /kbs debug with how long before it we
 -- had whispered that name, if ever: it tells a whisper of another addon
 -- from one of ours that the filter missed.
+-- With the witness below, the note also says what else whispered that name
+-- just before: an addon message's prefix, or a chat whisper and its source.
 local NOT_FOUND_TRAIL = 10
 local lastShownClock
-local function NoteShown(at)
+local function NoteShown(at, canon)
 	if not ns.db then return end
 	ns.Count("sync.notFoundShown")
 	local trail = ns.db.debug.notFoundShown
@@ -829,8 +836,83 @@ local function NoteShown(at)
 		trail = {}
 		ns.db.debug.notFoundShown = trail
 	end
-	trail[#trail + 1] = { at = Now(), sinceOurs = at and (Now() - at) or nil }
+	local entry = { at = Now(), sinceOurs = at and (Now() - at) or nil }
+	if #witness.on > 0 then
+		local seen = canon and witness.seen[canon] or nil
+		local late = seen and (Util.Clock() - seen.at) or nil
+		if late and late <= WITNESS_WINDOW then
+			entry.by, entry.late = seen.by, Util.Round(late, 1)
+			ns.Count("sync.notFoundShown.by." .. seen.by)
+		else
+			entry.unseen = true
+			ns.Count("sync.notFoundShown.unseen")
+		end
+	end
+	trail[#trail + 1] = entry
 	while #trail > NOT_FOUND_TRAIL do table.remove(trail, 1) end
+end
+
+-- The whispers of everything else. A "not playing" line that is not ours
+-- answers some other whisper: another addon's, or one the player sent. A
+-- hook run after each send, which leaves the send itself as it was, keeps
+-- what it was for a minute: the prefix of an addon message, or "chat" and
+-- the addon folder a chat whisper came from (a Blizzard folder: typed by the
+-- player). A line left in the chat is then noted with that and the delay,
+-- never with the name. Development builds only: a release keeps its hands
+-- off the send functions.
+local InstallWitness
+do
+	-- The first addon folder of a call stack that is not this addon's.
+	function Sync.FolderOf(stack)
+		if type(stack) ~= "string" then return nil end
+		for folder in stack:gmatch("AddOns[\\/]([^\\/%]:]+)[\\/]") do
+			if folder ~= ADDON then return folder end
+		end
+		return nil
+	end
+
+	local function Seen(by, target)
+		if Util.IsSecret(target) or type(target) ~= "string" then return end
+		local canon = Identity.Canon(target)
+		if not canon then return end
+		local clock = Util.Clock()
+		for name, entry in pairs(witness.seen) do
+			if clock - entry.at > WITNESS_KEEP then witness.seen[name] = nil end
+		end
+		witness.seen[canon] = { at = clock, by = by }
+	end
+
+	-- Every addon message of every addon comes through here: the channel is
+	-- looked at first, and nothing else happens for any but a whisper.
+	local function OnAddonMessageSent(prefix, _, channel, target)
+		if Util.IsSecret(channel) or channel ~= "WHISPER" then return end
+		if Util.IsSecret(prefix) or type(prefix) ~= "string" then prefix = "?" end
+		if prefix == PREFIX then return end -- ours: the pump has them
+		Seen(Clean(prefix):sub(1, 16), target)
+	end
+
+	local function OnChatMessageSent(_, chatType, _, target)
+		if Util.IsSecret(chatType) or chatType ~= "WHISPER" then return end
+		local folder = Sync.FolderOf(Util.Get(Util.Fn(debugstack), 2, 20, 0))
+		Seen(folder and ("chat:" .. Clean(folder):sub(1, 32)) or "chat", target)
+	end
+
+	function InstallWitness()
+		if #witness.on > 0 or Numbers(ns.VERSION, true) then return end
+		if not Util.Fn(hooksecurefunc) or type(C_ChatInfo) ~= "table" then return end
+		local watched = {
+			SendAddonMessage = OnAddonMessageSent, SendAddonMessageLogged = OnAddonMessageSent,
+			SendChatMessage = OnChatMessageSent,
+		}
+		for _, name in ipairs({ "SendAddonMessage", "SendAddonMessageLogged", "SendChatMessage" }) do
+			local handler = watched[name]
+			if Util.Fn(C_ChatInfo[name]) and pcall(hooksecurefunc, C_ChatInfo, name, function(...)
+				Util.Guard("sync-witness", handler, ...)
+			end) then
+				witness.on[#witness.on + 1] = name
+			end
+		end
+	end
 end
 
 local filterInstalled = false
@@ -856,7 +938,7 @@ local function InstallNotFoundFilter()
 			local clock = Util.Clock()
 			if clock ~= lastShownClock then
 				lastShownClock = clock
-				Util.Guard("sync-notfound", NoteShown, at)
+				Util.Guard("sync-notfound", NoteShown, at, canon)
 			end
 			return false
 		end
@@ -1455,6 +1537,12 @@ local function OnAddonMessage(prefix, text, channel, sender)
 	elseif kind == "N" or kind == "L" or kind == "W" or kind == "T" then
 		-- The guild's announcements (see News).
 		if ns.News then ns.News.OnMessage(kind, sender, text) end
+	elseif kind == "J" or kind == "E" or kind == "F" then
+		-- The guild's event log, between officers (see GuildLog).
+		if ns.GuildLog then ns.GuildLog.OnMessage(kind, sender, text) end
+	elseif kind == "S" or kind == "Z" then
+		-- A bounty target seen, a member asking to join (see BountyWatch).
+		if ns.BountyWatch then ns.BountyWatch.OnMessage(kind, sender, text) end
 	elseif kind == "C" then
 		local tail, role = text:match("^C%^([%d%-%x]+)%^(%a?)$")
 		if tail then OnCharacterRole(sender, tail, role) end
@@ -1690,6 +1778,7 @@ end
 
 local function OnLogin()
 	InstallNotFoundFilter()
+	InstallWitness()
 	if C_ChatInfo and Util.Fn(C_ChatInfo.RegisterAddonMessagePrefix) then
 		Util.Call(C_ChatInfo.RegisterAddonMessagePrefix, PREFIX)
 	end
@@ -1766,6 +1855,20 @@ ns.Hook("Debug", function()
 		ns.Print(("sync: last chain break on %s page %s at seq %s, served by %s, %s"):format(tostring(brk.tail), tostring(brk.page),
 			tostring(brk.seq), tostring(brk.from), Util.Stamp(brk.at, true)))
 		for _, line in ipairs(brk.around or {}) do ns.Print("  " .. line) end
+	end
+	-- The "not playing" lines left in the chat, and what whispered before them.
+	ns.Print(("sync: whisper witness %s"):format(#witness.on > 0 and table.concat(witness.on, ", ") or "off"))
+	local trail = ns.db.debug.notFoundShown
+	for _, entry in ipairs(type(trail) == "table" and trail or {}) do
+		local what = "not ours"
+		if entry.by then
+			what = ("%s s after a whisper by %s"):format(tostring(entry.late), tostring(entry.by))
+		elseif entry.unseen then
+			what = "no whisper seen leaving this client"
+		elseif entry.sinceOurs then
+			what = ("%s s after ours"):format(tostring(entry.sinceOurs))
+		end
+		ns.Print(("sync: \"not playing\" line left in the chat %s: %s"):format(Util.Stamp(entry.at, true), what))
 	end
 end)
 
