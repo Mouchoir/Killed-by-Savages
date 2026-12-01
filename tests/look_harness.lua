@@ -299,6 +299,20 @@ check("the first enemy is chosen, its card open", hunt.selected ~= nil and Shown
 	and board.sheet.titleText.text == Data(hunt.victims)[1].name and Said(board.sheet.written, L.LOOK_KILLED_BY_US)
 	and Said(board.sheet.written, L.LOOK_HUNTERS), board.sheet.titleText.text)
 check("an enemy without a price offers to put one", Said(board.sheet.written, L.LOOK_NO_BOUNTY) and Said(board.sheet.written, L.BOUNTY_POST))
+-- Under its name its guild, as the game writes one; its race alone, the
+-- faction going without saying (1.0.9).
+check("an enemy's card: its guild under its name, its race without its faction", Data(hunt.victims)[1].name == HORDE[1].name
+	and Said(board.sheet.written, "<Blood Pact>") and Said(board.sheet.written, L.LOOK_RACE_ORC_M) and not Said(board.sheet.written, "Horde")
+	and Stats.EnemyGuild(ns.Util.Tail(HORDE[1].guid)) == "Blood Pact", table.concat(board.sheet.written, " | "))
+check("a member who never saw it has its guild from the journals", U.ns.Identity.BookedGuild(ns.Util.Tail(HORDE[1].guid)) == nil
+	and U.ns.Stats.EnemyGuild(ns.Util.Tail(HORDE[1].guid)) == "Blood Pact")
+local guildless
+for _, item in ipairs(Rows(hunt.victims)) do
+	if item.row.data.name == HORDE[2].name then guildless = item.row end
+end
+Click(guildless)
+check("no guild seen, no guild line", board.sheet.titleText.text == HORDE[2].name and not Said(board.sheet.written, "<"),
+	table.concat(board.sheet.written, " | "))
 Click(hunt.views.buttons[2])
 check("our killers on the other side, the first one chosen", Shown(hunt.killers.panel) and not Shown(hunt.victims.panel)
 	and hunt.selected.list == "killers" and board.sheet.titleText.text == Data(hunt.killers)[1].name)
@@ -392,6 +406,28 @@ check("the Bounties tab lists it, with its head", #Data(bounties.list) == 1 and 
 check("its card says the target, the price, the pot, my share", Shown(board.sheet) and board.sheet.titleText.text == HORDE[5].name
 	and Said(board.sheet.written, L.BOUNTY_POT_TITLE) and Said(board.sheet.written, L.BOUNTY_FOLLOW)
 	and Said(board.sheet.written, L.BOUNTY_WITHDRAW))
+-- Its last seen: Corin's death to it. The mouse on the cell gives the date
+-- and the time; a click there chooses the row (1.0.9).
+local met = Stats.LastMet(ns.Util.Tail(HORDE[5].guid)) or {}
+local bountyRow = Rows(bounties.list)[1].row
+local seenHover = bountyRow.cells[6].hover
+local when = ns.Theme.DayTime(met.t or 0):gsub("^%l", string.upper)
+local seenTip, rowClicked = {}, false
+if seenHover then
+	S.env.GameTooltip:ClearLines()
+	seenHover:GetScript("OnEnter")(seenHover)
+	seenTip = S.env.GameTooltip.tooltipLines or {}
+	local rowClick = bountyRow:GetScript("OnClick")
+	bountyRow:SetScript("OnClick", function(...)
+		rowClicked = true
+		return rowClick(...)
+	end)
+	Click(seenHover, "LeftButton")
+	bountyRow:SetScript("OnClick", rowClick)
+end
+check("its last seen gives its date and time on the mouse, and the cell's click is the row's", met.type == "D"
+	and bountyRow.data.seenText ~= L.LOOK_NOT_SEEN and seenTip[1] == when and rowClicked,
+	tostring(seenTip[1]) .. " / " .. tostring(when) .. " / " .. tostring(bountyRow.data.seenText))
 UI.OpenPotForm(ns.Bounty.Get(bounties.selected))
 check("the pot form in the look, my share in it", dialog.kind == "pot" and dialog.titleText.text == L.BOUNTY_POT_FORM_TITLE
 	and dialog.shareGold:GetText() == "25" and Shown(dialog.takeBack))

@@ -922,7 +922,7 @@ local function SavagesRows(view)
 	for _, bounty in ipairs(Bounty.List(view)) do
 		local total, givers = Bounty.Pot(bounty)
 		local price = Price(bounty)
-		local presence = Watch.Presence(bounty)
+		local presence, signal = Watch.Presence(bounty)
 		local seen = SeenText(bounty)
 		rows[#rows + 1] = {
 			id = bounty.id, name = bounty.name or bounty.target, race = bounty.race, sex = bounty.sex, classFile = bounty.class,
@@ -931,10 +931,18 @@ local function SavagesRows(view)
 			potText = givers > 0 and Look.Plural(givers, L.LOOK_GIVERS_ONE, L.LOOK_GIVERS_MANY) or L.LOOK_POT_NONE,
 			by = NameOf(bounty.poster), endsAt = bounty.ends or math.huge, endsText = Left(bounty),
 			seenText = seen ~= "" and seen or L.LOOK_NOT_SEEN, fresh = presence == "near" or presence == "zone",
+			seenAt = signal and signal.t, seenZone = signal and Watch.MapName(signal.mapID) or nil,
 			honor = total <= 0, changed = bounty.changed,
 		}
 	end
 	return rows
+end
+
+-- On the last seen's cell, its date and time, and the zone in full (1.0.9).
+local function SeenTip(data)
+	if type(data.seenAt) ~= "number" then return nil end
+	local when = Theme.DayTime(data.seenAt):gsub("^%l", string.upper)
+	return when, data.seenZone
 end
 
 local function PriceTone(data)
@@ -1016,7 +1024,7 @@ local function BuildSavages(frame)
 		{ key = "potText", title = L.COL_POT, width = 82, kind = "text", sort = "number", sortBy = "potCopper" },
 		{ key = "by", title = L.COL_POSTED_BY, width = 118, kind = "text", sort = "text" },
 		{ key = "endsText", title = L.COL_ENDS, width = 44, kind = "text", sort = "number", sortBy = "endsAt" },
-		{ key = "seenText", title = L.COL_LAST_SEEN, width = 144, kind = "text", tone = SeenTone },
+		{ key = "seenText", title = L.COL_LAST_SEEN, width = 144, kind = "text", tone = SeenTone, cellTip = SeenTip },
 	}, {
 		savages = true, emptyText = L.BOUNTY_EMPTY_OPEN, sortKey = "changed",
 		selected = function(data) return data.id == frame.selected end,
@@ -1052,6 +1060,7 @@ local function ShowCard(card, bounty)
 	local className = Look.ClassName(bounty.class, bounty.sex)
 	local cr, cg, cb = Theme.ClassColor(bounty.class)
 	card:Portrait({ race = bounty.race, sex = bounty.sex, class = bounty.class, name = bounty.name or bounty.target,
+		guild = Stats.EnemyGuild(bounty.target),
 		line = className and (className .. (bounty.level and (", " .. bounty.level) or "")), lineColor = { cr, cg, cb, 1 } })
 	local function Count(list, tail)
 		for _, row in ipairs(list) do

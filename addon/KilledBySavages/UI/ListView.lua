@@ -371,7 +371,9 @@ end
 --             class crest at its foot), name = fn(data) -> text, r, g, b (the
 --             column's field in bone by default), sub = fn(data) -> text
 --   "num"     a number on the right; it leads while the list is sorted on it
---   "text"    tone = "sec" | "ter", or fn(data) -> r, g, b, size
+--   "text"    tone = "sec" | "ter", or fn(data) -> r, g, b, size; cellTip =
+--             fn(data) -> title, line: a tooltip when the mouse rests on
+--             the cell (a click there is the row's)
 --   "feed"    feed = fn(data) -> { race, sex, class, name, level, con }:
 --             a face of 18, the name in its class colour, then the level,
 --             in grey or in the colour the game rated it with; con "S" is the
@@ -551,6 +553,27 @@ local function MakeCell(row, column, cx)
 		end
 		text:SetWidth(column.width - 8)
 		cell.text = text
+		if column.cellTip then
+			-- The cell's own tooltip (1.0.9: the date of a last seen): a zone
+			-- over it, the row kept lit, its click the row's.
+			local hover = CreateFrame("Button", nil, row)
+			hover:SetPoint("TOPLEFT", row, "TOPLEFT", cx, 0)
+			hover:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", cx, 0)
+			hover:SetWidth(column.width)
+			hover:SetScript("OnEnter", function(self)
+				if row.LockHighlight then row:LockHighlight() end
+				ShowTip(self, column.cellTip, row.data)
+			end)
+			hover:SetScript("OnLeave", function()
+				if row.UnlockHighlight then row:UnlockHighlight() end
+				Theme.TooltipHide()
+			end)
+			hover:SetScript("OnClick", function(_, button)
+				local click = row:GetScript("OnClick")
+				if click then click(row, button) end
+			end)
+			cell.hover = hover
+		end
 	end
 	return cell
 end

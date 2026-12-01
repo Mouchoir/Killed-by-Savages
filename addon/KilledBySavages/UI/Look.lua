@@ -863,8 +863,9 @@ function Card:Begin(title)
 	if title and title ~= "" then self.written[#self.written + 1] = title end
 end
 
--- The big portrait in its bone ring, the name in the display face, the
--- line under it (a rank, a faction).
+-- The big portrait in its bone ring, the name in the display face, its
+-- guild under it as the game writes one (<Guild>, 1.0.9), then the line
+-- under them (a rank, a race, a class).
 function Card:Portrait(spec)
 	local portrait = self.portrait
 	portrait:ClearAllPoints()
@@ -885,6 +886,11 @@ function Card:Portrait(spec)
 	if rest then
 		self:Text(rest, 15, "sand", true, x, width)
 		self.y = self.y - 18
+	end
+	if type(spec.guild) == "string" and spec.guild ~= "" then
+		self.y = self.y - 3
+		self:Text(L.LOOK_GUILD_TAG:format(spec.guild), 11, "sand", false, x, width)
+		self.y = self.y - 11
 	end
 	if spec.line and spec.line ~= "" then
 		self.y = self.y - 3
@@ -1263,23 +1269,7 @@ end
 
 -- When and where an enemy was last met by the guild: a kill or a death.
 local function LastMet(tail)
-	local Stats = ns.Stats
-	local best, record
-	for guid in pairs(ns.Records.Scope()) do
-		local agg = Stats.AuthorAggregate(guid)
-		for _, pair in ipairs({ { agg.victims[tail], agg.kills, "vtail" }, { agg.killers[tail], agg.deaths, "ktail" } }) do
-			local entry, list, field = pair[1], pair[2], pair[3]
-			if entry and entry.lastAt and (not best or entry.lastAt > best) then
-				for index = #list, 1, -1 do
-					local item = list[index]
-					if item.record[field] == tail and item.t == entry.lastAt then
-						best, record = entry.lastAt, item.record
-						break
-					end
-				end
-			end
-		end
-	end
+	local record = ns.Stats.LastMet(tail)
 	if not record then return nil end
 	local where = record.sub or Theme.ZoneName(record.mapID)
 	return (where and (where .. ", ") or "") .. Theme.Time(record.t)
@@ -1389,11 +1379,9 @@ function Look.ShowEnemy(card, enemy, period, bucket)
 	local Stats = ns.Stats
 	local tail = enemy.tail
 	card:Begin(enemy.name or tail or "?")
-	local faction = ns.Identity.RACE_FACTION[enemy.race]
-	local raceName = Look.RaceName(enemy.race, enemy.sex)
-	local line = raceName and (faction == "Horde" and L.LOOK_OF_HORDE or faction == "Alliance" and L.LOOK_OF_ALLIANCE or "%s"):format(raceName)
+	-- Its race alone: the faction goes without saying (1.0.9).
 	card:Portrait({ race = enemy.race, sex = enemy.sex, class = enemy.class, name = enemy.name or tail, slashes = true,
-		line = line, lineColor = "blood" })
+		guild = enemy.guild or Stats.EnemyGuild(tail), line = Look.RaceName(enemy.race, enemy.sex), lineColor = "blood" })
 	local className = Look.ClassName(enemy.class, enemy.sex)
 	if className then
 		local r, g, b = Theme.ClassColor(enemy.class)

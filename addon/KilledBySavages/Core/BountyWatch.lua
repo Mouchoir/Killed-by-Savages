@@ -54,6 +54,8 @@ Watch.CAMP_ALIVE = 90
 Watch.SNOOZE = 86400
 Watch.JOIN_WAIT = 60
 Watch.WITNESS_WAIT = 4
+Watch.SEEN_KEEP = 30 * 86400      -- a target's last word is kept this long over a /reload
+Watch.SEEN_MAX = 300              -- and for this many targets at most, the latest kept
 local ID_TAIL = "^%d+%-%x+$"
 
 local lastNear = {}               -- tail -> when its in-sight alert last fired
@@ -75,7 +77,20 @@ local function Store()
 	local store = db.bounties
 	if type(store.camp) ~= "table" then store.camp = {} end
 	if type(store.snooze) ~= "table" then store.snooze = {} end
+	if type(store.seen) ~= "table" then store.seen = {} end
 	return store
+end
+
+-- A target's latest word, kept over a /reload (1.0.9: a /reload made every
+-- bounty "not seen yet"): the guild's or the player's own, whichever is newer.
+local function Keep(tail, signal)
+	local store = Store()
+	local kept = store.seen[tail]
+	if type(kept) == "table" and type(kept.t) == "number" and kept.t > signal.t then return end
+	store.seen[tail] = {
+		how = signal.how, by = signal.by, byName = signal.byName, victim = signal.victim, t = signal.t,
+		mapID = signal.mapID, x = signal.x, y = signal.y,
+	}
 end
 
 local function MapName(mapID)
@@ -130,6 +145,21 @@ local function SaySeen(tail)
 	return true
 end
 
+-- The player's own sight of a target is its last seen too (1.0.9: a target
+-- seen again still said what the guild last said of it). Kept apart from
+-- the guild's word, which alone may alert.
+local function NoteSighting(tail, bounty, now)
+	local store = Store()
+	local kept = store.seen[tail]
+	local again = type(kept) == "table" and kept.how == "seen" and kept.by == Identity.me.tail and type(kept.t) == "number"
+		and now - kept.t < Watch.NEAR_LIFE
+	local position = Util.Position()
+	store.seen[tail] = {
+		how = "seen", by = Identity.me.tail, byName = Identity.me.name, t = now, mapID = position.mapID, x = position.x, y = position.y,
+	}
+	if not again then ns.Fire("BountyPresenceChanged", bounty) end
+end
+
 -- An enemy unit to look at: a plate, the target, the mouseover.
 function Watch.Look(unit, how)
 	if not InWorld() or type(unit) ~= "string" then return nil end
@@ -140,6 +170,7 @@ function Watch.Look(unit, how)
 	local now = Now()
 	if not Prefs.Get("bountyNear") and not bounty.test then return nil end
 	if how == "plate" then nearAt[tail] = now end
+	if not bounty.test then NoteSighting(tail, bounty, now) end
 	ns.Fire("BountyPlate", unit, bounty)
 	-- In a fight the claw on its plate says it; the band would only cover
 	-- the screen: the first look after the fight brings it (1.0.8). The
@@ -187,21 +218,48 @@ local function MyMap()
 	return Util.Position().mapID
 end
 
--- Where a bounty stands: "near", "zone", "elsewhere", or nil when nothing
--- was heard lately; and the latest signal.
+-- A meeting a journal holds, as a signal: a kill of the target, a death to
+-- it or its pet, a member who saw it die.
+local function FromRecord(record, author)
+	local info = ns.Stats.AuthorInfo(author)
+	local name = info and info.name
+	local how = record.type == "K" and "killedBy" or record.type == "D" and "killedUs" or "seen"
+	return {
+		how = how, by = Util.Tail(author), byName = name, victim = how == "killedUs" and name or nil, t = record.t,
+		mapID = record.mapID, x = record.x, y = record.y,
+	}
+end
+
+-- The latest word of a target, however old: the guild's heard this session,
+-- the word kept over a /reload (the player's own sight included), and the
+-- journals' last meeting with it, even from before its bounty (1.0.9).
+function Watch.LastSignal(tail)
+	local best = signals[tail]
+	local kept = ns.db and Store().seen[tail]
+	if type(kept) == "table" and type(kept.t) == "number" and (not best or kept.t > best.t) then best = kept end
+	if ns.Stats then
+		local record, author = ns.Stats.LastMet(tail)
+		if record and type(record.t) == "number" and (not best or record.t > best.t) then best = FromRecord(record, author) end
+	end
+	return best
+end
+
+-- What the guild said of a target this session: what may alert (tests).
+function Watch.Heard(tail)
+	return signals[tail]
+end
+
+-- Where a bounty stands: "near" (on a plate here lately), "zone" (its last
+-- word, under ten minutes, from my zone), "elsewhere", or nil when nothing
+-- was heard lately; and its last word.
 function Watch.Presence(bounty)
 	local tail = bounty.target
 	local now = Now()
-	if (nearAt[tail] or 0) > now - Watch.NEAR_LIFE then return "near", signals[tail] end
-	local signal = signals[tail]
+	local signal = Watch.LastSignal(tail)
+	if (nearAt[tail] or 0) > now - Watch.NEAR_LIFE then return "near", signal end
 	if not signal or now - signal.t > Watch.SIGNAL_LIFE then return nil, signal end
 	if signal.mapID and signal.mapID == MyMap() then return "zone", signal end
 	return "elsewhere", signal
-end
-
--- The latest signal of a target, however old.
-function Watch.LastSignal(tail)
-	return signals[tail]
 end
 
 local function Alert(bounty, signal)
@@ -232,6 +290,7 @@ local function Signal(tail, signal, quiet)
 	local known = signals[tail]
 	if known and known.t > signal.t then return end
 	signals[tail] = signal
+	Keep(tail, signal)
 	ns.Count("watch.signal." .. signal.how)
 	ns.Fire("BountyPresenceChanged", bounty)
 	if not quiet and Now() - signal.t <= Watch.SIGNAL_LIFE then Alert(bounty, signal) end
@@ -482,8 +541,27 @@ ns.Hook("GuildChanged", function()
 	signals, lastNear, quietUntil, nearAt, lastAlert = {}, {}, {}, {}, {}
 end)
 
+-- The words kept over a /reload: SEEN_KEEP at most, the SEEN_MAX latest.
+ns.Hook("Login", function()
+	local seen = Store().seen
+	local now, list = Now(), {}
+	for tail, signal in pairs(seen) do
+		if type(tail) ~= "string" or type(signal) ~= "table" or type(signal.t) ~= "number" or now - signal.t > Watch.SEEN_KEEP then
+			seen[tail] = nil
+		else
+			list[#list + 1] = { tail = tail, t = signal.t }
+		end
+	end
+	if #list > Watch.SEEN_MAX then
+		table.sort(list, function(a, b) return a.t > b.t end)
+		for index = Watch.SEEN_MAX + 1, #list do seen[list[index].tail] = nil end
+	end
+end)
+
 ns.Hook("Debug", function()
-	local known = 0
+	local known, kept = 0, 0
 	for _ in pairs(signals) do known = known + 1 end
-	ns.Print(("bounty watch: %d targets signalled, plates %s, scanning %s"):format(known, tostring(Watch.PlatesOn()), tostring(scanning)))
+	for _ in pairs(Store().seen) do kept = kept + 1 end
+	ns.Print(("bounty watch: %d targets signalled, %d kept, plates %s, scanning %s"):format(known, kept, tostring(Watch.PlatesOn()),
+		tostring(scanning)))
 end)

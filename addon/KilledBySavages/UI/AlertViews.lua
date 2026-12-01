@@ -351,16 +351,6 @@ local function Shake(at, amp)
 	}
 end
 
-local function Pulse(at, times, period, k)
-	local steps = {}
-	for index = 0, times - 1 do
-		local start = at + index * period
-		steps[#steps + 1] = Grow(start, period / 2, 1, 1, k, k, nil, nil, nil, "IN_OUT")
-		steps[#steps + 1] = Grow(start + period / 2, period / 2, 1, 1, 1 / k, 1 / k, nil, nil, nil, "IN_OUT")
-	end
-	return steps
-end
-
 local function NewGroup(region)
 	if type(region) ~= "table" or not Util.Fn(region.CreateAnimationGroup) then return nil end
 	local ok, group = pcall(region.CreateAnimationGroup, region)
@@ -1599,7 +1589,11 @@ end
 -- The bands at the top
 --------------------------------------------------------------------------------
 
--- A torn leather strip, its seam inside, sliding down from the top.
+-- A torn leather strip, its seam inside. It fades in where it stands: a
+-- band moves nothing and grows nothing (1.0.9: its slide read as a brown
+-- flash, the claw's beat as a zoom over the screen).
+Views.BAND_IN = 0.4
+
 local function Strip(view, key, width, height, u, v)
 	local strip = CreateFrame("Frame", nil, view.frame)
 	strip:SetSize(width, height)
@@ -1607,7 +1601,7 @@ local function Strip(view, key, width, height, u, v)
 	local leather = Tex(strip, key, "BACKGROUND", 0)
 	leather:SetAllPoints()
 	if type(Views.TEXTURES[key]) == "string" then pcall(leather.SetTexCoord, leather, 0, u, 0, v) end
-	view:Anim(strip, Fade(0, 0.3, 0, 1), Move(0, 0.01, 0, 44), Move(0.01, 0.3, 0, -44, "OUT"))
+	view:Anim(strip, FadeIn(0, Views.BAND_IN))
 	view.strip = strip
 	return strip
 end
@@ -1626,15 +1620,14 @@ local function BountyAmount(data)
 	return Views.Money(data.total)
 end
 
--- 8. A head with a price on it, in sight: the strip comes down, the claw
--- beats three times; its name, level and bounty, where to look; Cibler.
+-- 8. A head with a price on it, in sight: the strip, the claw by its face;
+-- its name, level and bounty, where to look; Cibler.
 BUILD.near = function(view)
 	local strip = Strip(view, "stripNear", 470, 92, 0.918, 0.7188)
 	view.face = Face(strip, 48, "faceRingBone")
 	TL(view.face, strip, 24, 22)
 	local claw = Tex(strip, "logo", "OVERLAY", 2)
 	TL(claw, strip, 56, 50, 22, 22)
-	view:Anim(claw, Pulse(0.35, 3, 0.8, 1.22))
 	view.title = Text(strip, 17, C.gold, true, 270, "LEFT")
 	TL(view.title, strip, 90, 21)
 	view.line = Text(strip, 11, C.bone, false, 270, "LEFT")
@@ -1657,19 +1650,17 @@ FILL.near = function(view, data)
 	view.texts.button = data.button
 end
 
--- 9. Spotted by a member: a pin drops on the strip; the target's face and
--- the member's; who sees it where, how long ago; Repère and Rejoindre.
+-- 9. Spotted by a member: a pin on the strip; the target's face and the
+-- member's; who sees it where, how long ago; Repère and Rejoindre.
 BUILD.seen = function(view)
 	local strip = Strip(view, "stripSeen", 500, 110, 0.9766, 0.8594)
 	view.face = Face(strip, 52, "faceRingBone")
 	TL(view.face, strip, 24, 26)
 	view.member = Face(strip, 24, "faceRingBone")
 	TL(view.member, strip, 58, 58)
-	view:Anim(view.member, PopIn(0.45, 0.25))
+	view:Anim(view.member, FadeIn(Views.BAND_IN, 0.25))
 	local pin = Tex(strip, "pin", "OVERLAY", 3)
 	TL(pin, strip, 4, 10, 22, 22)
-	view:Anim(pin, Fade(0.3, 0.12, 0, 1), Move(0.3, 0.01, 0, 70), Move(0.31, 0.25, 0, -76, "IN"), Move(0.56, 0.1, 0, 9, "OUT"),
-		Move(0.66, 0.09, 0, -3))
 	view.title = Text(strip, 17, C.gold, true, 280, "LEFT")
 	TL(view.title, strip, 94, 21)
 	view.text = Para(strip, 94, 43, 290, 11, C.bone)
@@ -1715,7 +1706,7 @@ FILL.seen = function(view, data)
 	view.texts.waypoint, view.texts.join = canPoint and true or nil, canJoin and true or nil
 end
 
--- 10. In your zone: lighter, a slim strip, a sand title, no pin, no beat;
+-- 10. In your zone: lighter, a slim strip, a sand title, no pin, no claw;
 -- the zone is not said again (it is mine); Repère.
 BUILD.zone = function(view)
 	local strip = Strip(view, "stripZone", 500, 76, 0.9766, 0.5938)
@@ -1980,7 +1971,8 @@ function Views.Side(parent)
 	return view
 end
 
--- The claw above the nameplate of a bounty target: the logo, beating.
+-- The claw above the nameplate of a bounty target: the logo, still, fading
+-- in (1.0.9: its beat read as a zoom).
 function Views.Claw(parent)
 	local view = setmetatable({ kind = "claw", anims = {}, texts = {}, buttons = {} }, View)
 	local frame = CreateFrame("Frame", nil, parent)
@@ -1990,7 +1982,7 @@ function Views.Claw(parent)
 	view.frame = frame
 	local logo = Tex(frame, "logo", "ARTWORK")
 	logo:SetAllPoints()
-	view:Anim(logo, Pulse(0.05, 3, 0.8, 1.22))
+	view:Anim(logo, FadeIn(0, 0.25))
 	return view
 end
 

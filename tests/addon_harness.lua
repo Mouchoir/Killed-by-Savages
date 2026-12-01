@@ -7388,11 +7388,11 @@ local function Bounties()
 	local diedAt = Mock.Server()
 	DieTo(Ga)
 	local signalled, waited = Mock.advanceUntil(function()
-		local last = Od.ns.BountyWatch.LastSignal(grokmar.tail)
+		local last = Od.ns.BountyWatch.Heard(grokmar.tail)
 		return last ~= nil and last.how == "killedUs" and last.t >= diedAt
 	end, 30)
 	for _, client in ipairs({ Ga, Od }) do client.ns.BountyWatch.ALERT_GAP = 300 end
-	local lastSignal = Od.ns.BountyWatch.LastSignal(grokmar.tail) or {}
+	local lastSignal = Od.ns.BountyWatch.Heard(grokmar.tail) or {}
 	check("a target in sight: the guild's word on it is kept, but no alert", signalled and Saw(Od, "BountySeen") == odInSight,
 		("%s %d %d %s %s %s"):format(tostring(signalled), waited, Saw(Od, "BountySeen") - odInSight, tostring(lastSignal.how),
 		tostring(lastSignal.t and lastSignal.t - diedAt), tostring(Od.ns.BountyWatch.Presence(Od.ns.Bounty.Get(kid)))))
@@ -7549,6 +7549,67 @@ local function Bounties()
 	check("the test payment fills the real mail for one silver and notes the send as a test, nothing written",
 		testDebt ~= nil and firstToPay == testDebt and testName == "Garance Morvel" and testPaid == testDebt and testDebt.paid == 100
 		and Od.db().authors[Od.guid].head == odHead and Od.ns.Mailbox.ToPay()[1] ~= testDebt)
+
+	-- A bounty's last seen (1.0.9): a death to its target from before the
+	-- bounty, a death to its pet, the player's own sight of it; a /reload
+	-- keeps it. (Late in the section: its waits would close the bounties
+	-- the tests above use, a day lasting a minute here.)
+	do
+	Mock.AddPlayer(Guid(121), { name = "Vorkan Ashmaw", class = "HUNTER", race = "Orc", faction = "Horde", guild = "Blood Pact" })
+	local vorkan = { tail = Tail(Guid(121)), name = "Vorkan Ashmaw", class = "HUNTER", race = "Orc", level = 60 }
+	local metAt = Mock.Server()
+	Ta.ns.Records.AppendOwn({ type = "D", t = metAt, bucket = "w", ktail = vorkan.tail, kname = vorkan.name, kclass = "HUNTER",
+		krace = "Orc", kkind = "p", mapID = 1426, x = 0.3, y = 0.4, lifeHK = Ta.state.lifetime, alive = 300 })
+	advance(5)
+	local vkid = Od.ns.Bounty.Post(vorkan, 2 * GOLD, 7, "1")
+	Settled(function(Bn) return Bn.ForTarget(vorkan.tail) ~= nil end)
+	local fromDeath = Od.ns.BountyWatch.LastSignal(vorkan.tail) or {}
+	Od.ns.UI.Show()
+	Od.ns.UI.SelectTab("bounties")
+	local bountiesTab = board.tabFrames.bounties
+	bountiesTab.views.buttons[3]:GetScript("OnClick")(bountiesTab.views.buttons[3])
+	local seenRow
+	for _, row in ipairs(bountiesTab.list.data or {}) do
+		if row.id == vkid then seenRow = row end
+	end
+	Od.ns.UI.Hide()
+	check("a death to a target from before its bounty is its last seen: when, where, whose", vkid ~= nil and fromDeath.how == "killedUs"
+		and fromDeath.t == metAt and fromDeath.mapID == 1426 and fromDeath.byName == "Tamsin Hollow" and seenRow ~= nil
+		and seenRow.seenText:find("il y a", 1, true) ~= nil,
+		("%s %s %s %s %s"):format(tostring(fromDeath.how), tostring(fromDeath.t and fromDeath.t - metAt), tostring(fromDeath.mapID),
+		tostring(fromDeath.byName), tostring(seenRow and seenRow.seenText)))
+	local petAt = Mock.Server()
+	Ga.ns.Records.AppendOwn({ type = "D", t = petAt, bucket = "w", kname = "Crocs", kkind = "e", otail = vorkan.tail, oname = vorkan.name,
+		oclass = "HUNTER", orace = "Orc", mapID = 1427, x = 0.5, y = 0.5, lifeHK = Ga.state.lifetime, alive = 300 })
+	local petHeard = Mock.advanceUntil(function()
+		local word = Od.ns.BountyWatch.LastSignal(vorkan.tail)
+		return word ~= nil and word.t == petAt
+	end, 30)
+	local byPet = Od.ns.BountyWatch.LastSignal(vorkan.tail) or {}
+	local petMet = Od.ns.Stats.LastMet(vorkan.tail) or {}
+	check("a death to its pet too, the journals' last meeting with it", petHeard and byPet.how == "killedUs" and byPet.mapID == 1427
+		and byPet.byName == "Garance Morvel" and petMet.t == petAt and petMet.otail == vorkan.tail,
+		("%s %s %s %s"):format(tostring(byPet.how), tostring(byPet.mapID), tostring(byPet.byName), tostring(petMet.t and petMet.t - petAt)))
+	Ta.ns.Prefs.Set("bountyNear", true)
+	Ta.state.mapID, Ta.state.x, Ta.state.y = 1425, 0.2, 0.3
+	Ta.state.nameplates = { nameplate1 = Guid(121) }
+	Ta.fire("NAME_PLATE_UNIT_ADDED", "nameplate1")
+	local sawAt = Mock.Server()
+	local own = Ta.ns.BountyWatch.LastSignal(vorkan.tail) or {}
+	Ta.state.nameplates = {}
+	advance(40)
+	local away = Ta.ns.BountyWatch.Presence(Ta.ns.Bounty.ForTarget(vorkan.tail))
+	Ta.logout()
+	Ta.login()
+	Ta.ns.Bounty.DAY = 60
+	advance(2)
+	local kept = Ta.ns.BountyWatch.LastSignal(vorkan.tail) or {}
+	check("the player's own sight is its last seen, in the player's zone after its plate went, and a /reload keeps it",
+		own.how == "seen" and own.by == Tail(Ta.guid) and own.t == sawAt and own.mapID == 1425 and away == "zone" and kept.how == "seen"
+		and kept.t == sawAt and kept.mapID == 1425 and Ta.db().bounties.seen[vorkan.tail] ~= nil,
+		("%s %s %s %s %s %s"):format(tostring(own.how), tostring(own.mapID), tostring(away), tostring(kept.how),
+		tostring(kept.t and kept.t - sawAt), tostring(kept.mapID)))
+	end
 
 	-- A member who logs in later gets every line by the journals' pages.
 	local Pe = NewClient({ name = "Pell Harrow", guid = Guid(407), class = "DRUID", guild = guild, lifetime = 10, rank = 3 })

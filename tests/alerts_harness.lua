@@ -710,6 +710,54 @@ advance(0)
 check("a banner sends the band shown away", Kind("banner") == "kill" and Kind("band") == nil)
 Drain()
 
+-- A banner on its way, a band asked the same moment: the band waits for the
+-- banner instead of blinking before it (1.0.9: a brown flash).
+A.QueueKill(Victim(1))
+ns.Fire("BountyInZone", { bounty = other, signal = { how = "seen", by = Tail(MEMBERS[1].guid), byName = MEMBERS[1].name,
+	t = Mock.Server() - 60, mapID = 1424, x = 0.45, y = 0.62 } })
+local blinked = Kind("band") ~= nil
+advance(0)
+check("a band asked as a banner is on its way waits for it, no blink before it", not blinked and Kind("banner") == "kill"
+	and Kind("band") == nil and Waiting("band") == "zone", tostring(blinked) .. " " .. tostring(Kind("band")))
+Drain()
+
+-- A band goes fading out, then hides; shown again meanwhile, it stays.
+local zoneSignal = { how = "seen", by = Tail(MEMBERS[1].guid), byName = MEMBERS[1].name, t = Mock.Server() - 60, mapID = 1424, x = 0.45,
+	y = 0.62 }
+ns.Fire("BountyInZone", { bounty = other, signal = zoneSignal })
+local zoneView = ns.AlertViews.Peek("zone")
+advance(A.BAND_SHOWN.zone + 0.05)
+local fading = Kind("band") == nil and zoneView.frame:IsShown()
+advance(A.BAND_FADE + 0.05)
+check("a band goes fading out, then hides", fading and not zoneView.frame:IsShown())
+ns.Fire("BountyInZone", { bounty = other, signal = zoneSignal })
+advance(A.BAND_SHOWN.zone + 0.05)
+ns.Fire("BountyInZone", { bounty = other, signal = zoneSignal })
+advance(A.BAND_FADE + 0.05)
+check("shown again while it fades, it stays", Kind("band") == "zone" and zoneView.frame:IsShown() and zoneView.shown)
+Drain()
+
+-- The bands and the claw on a plate only fade: nothing on them moves or
+-- grows (1.0.9: the strip's slide read as a flash, the claw's beat as a
+-- zoom). The banners keep their motion.
+local function Motions(view)
+	local kinds = {}
+	for _, entry in ipairs(view and view.anims or {}) do
+		for _, anim in ipairs(entry.group.animations or {}) do
+			if anim.animKind ~= "Alpha" then kinds[#kinds + 1] = anim.animKind end
+		end
+	end
+	return kinds
+end
+local moving = {}
+for _, kind in ipairs({ "near", "seen", "zone", "join" }) do
+	local view = ns.AlertViews.Peek(kind) or ns.AlertViews.Get(kind, A.Holder(ns.AlertViews.FAMILY[kind]))
+	for _, motion in ipairs(Motions(view)) do moving[#moving + 1] = kind .. ":" .. motion end
+end
+for _, motion in ipairs(Motions(ns.AlertViews.Claw(Me.env.UIParent))) do moving[#moving + 1] = "claw:" .. motion end
+check("the bands and the claw on a plate only fade, the banners still move", #moving == 0
+	and #Motions(ns.AlertViews.Peek("kill")) > 0, table.concat(moving, " "))
+
 -- Spotted by a member, followed.
 ns.Fire("BountySeen", { bounty = bounty, signal = { how = "seen", by = Tail(MEMBERS[2].guid), byName = MEMBERS[2].name, t = Mock.Server() - 20,
 	mapID = 1424, x = 0.451, y = 0.623 }, sameZone = false, zone = "Contreforts de Hautebrande" })

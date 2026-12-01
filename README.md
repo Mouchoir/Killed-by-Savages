@@ -310,12 +310,16 @@ pays too while no kill has filled it.
   days, or all of them. The one chosen shows who put it, how it pays, its
   pot and its givers, its kills with their proof, what the account owes or
   is owed for it, and the buttons that apply: add to the pot, withdraw,
-  validate or contest, follow. The tab's count is what waits for the
+  validate or contest, follow. Its "Last seen" column gives where and how
+  long ago the target was last met: seen by you or by a member, killing a
+  member (or its pet doing so), killed by one, seen dying, even before its
+  bounty was put; the mouse on it gives the date and the time (Savages
+  look). It stays over a /reload. The tab's count is what waits for the
   account: debts to pay, kills to validate. The Hunt tab's Bounty column
   gives an enemy's pot; a click on its row shows the bounty, or opens the
-  form to put one. An enemy's tooltip in the world gives its bounty, its pot
-  and who put it. The kill feed has a line for a price put and one for a
-  bounty filled. News counts from the account's first look: a member who
+  form to put one. An enemy's tooltip in the world gives its bounty, its
+  pot and who put it. The kill feed has a line for a price put and one for
+  a bounty filled. News counts from the account's first look: a member who
   just installed the addon is not told of the guild's past bounties.
 - **Spotting a target.** There is no radar: an addon sees what the game
   shows the player. The client reads the enemy nameplates (about 40 yards,
@@ -381,8 +385,9 @@ three waiting, the least important dropped (the kill feed keeps
 everything), kills within two seconds making one banner, and in a group of
 six or more only killing blows having one; the top band (in sight, spotted,
 in your zone), one at a time, the more urgent first, never during a fight
-nor with a banner (it waits for them, and a banner sends it away); and the
-windows, which wait for the end of a fight. Nothing plays in a dungeon or
+nor with a banner (it waits for them, a banner on its way included, and a
+banner sends it away), fading in and out where it stands, nothing on it
+moving or growing; and the windows, which wait for the end of a fight. Nothing plays in a dungeon or
 a battleground, where enemies are secret, but the band of a followed
 bounty spotted when the option asks for it. Banners also play during a
 fight, unless asked not to. The Target and Invite buttons are the game's
@@ -418,9 +423,11 @@ The board comes in two looks, chosen on the General page of the Options.
 and one icon per tab, the period's count leading the header, one leading
 column per list (the one sorted on, larger and lighter), faces in a thin
 ring, and a card docked on the right for the player, the character, the
-enemy or the bounty chosen. **Classic**: the board of 1.0.6. The look is
-read when the board is built: one chosen afterwards takes a reload of the
-interface, which the page offers with a button.
+enemy or the bounty chosen; an enemy's card gives its guild under its name
+(`<Guild>`, the last one a member saw it in) and its race. **Classic**: the
+board of 1.0.6. The look is read when the board is built: one chosen
+afterwards takes a reload of the interface, which the page offers with a
+button.
 
 What is new since 1.0.7 is on by default for the members of the guild
 Savages only (the guild of the character played, by its exact name): other

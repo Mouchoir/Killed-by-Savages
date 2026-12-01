@@ -65,6 +65,7 @@ Alerts.SHOTS_KEPT = 200
 Alerts.PRIORITY = { stamp = 8, bountyWon = 7, nemesis = 6, spree = 5, podiumUp = 4, podiumDown = 4, targetFallen = 3, prey = 2, kill = 1 }
 Alerts.BAND_PRIORITY = { near = 3, seen = 2, zone = 1 }
 Alerts.BAND_SHOWN = { near = 8, seen = 8, zone = 6 }
+Alerts.BAND_FADE = 0.4          -- a band fades out this long as it goes
 Alerts.BAND_WAIT = 30           -- a band waits this long at most
 Alerts.BAND_WAIT_NEAR = 10      -- a head in sight, this long
 Alerts.WINDOW_PRIORITY = { join = 4, claim = 3, camp = 2, plates = 1 }
@@ -553,6 +554,19 @@ Pump = function()
 	Play(best)
 end
 
+-- Whether a banner waits that the pump would play now: a band starting then
+-- would only blink before it (1.0.9: one came between a head taken and its
+-- stamp, a brown flash).
+local function BannerDue()
+	if placing then return false end
+	local world, now = InWorld(), Clock()
+	for _, item in ipairs(queue) do
+		local gone = (not item.test and not world and item.kind ~= "stamp") or (item.expires and item.expires < now)
+		if not gone and Ready(item) then return true end
+	end
+	return false
+end
+
 -- The banner shown is done: the next one comes GAP seconds later.
 function Alerts.EndBanner()
 	local entry = showing
@@ -798,6 +812,18 @@ local function NextBandSoon()
 	Util.After(Alerts.GAP, "alerts-band-next", NextBand)
 end
 
+-- A band's view goes: it fades out, then hides, unless shown again
+-- meanwhile (1.0.9: a band gone at once read as a flash).
+local function BandAway(view)
+	view.shown = false
+	view:FadeOut(Alerts.BAND_FADE)
+	local token = {}
+	view.kbsAway = token
+	Util.After(Alerts.BAND_FADE, "alerts-band-away", function()
+		if view.kbsAway == token and not view.shown then view:Hide() end
+	end)
+end
+
 -- The band shown goes; a protected button on it during a fight keeps it
 -- until the fight ends.
 local function EndBand()
@@ -809,7 +835,7 @@ local function EndBand()
 	end
 	band = nil
 	entry.token = nil
-	entry.view:Hide()
+	BandAway(entry.view)
 	NextBandSoon()
 end
 
@@ -841,10 +867,10 @@ local function ShowBand(item)
 end
 
 -- A band starts neither during a fight (but a test's) nor while a banner
--- shows: the banner may cover its place, and a fight wants the screen
--- (1.0.8: bands one after another during a fight took it all).
+-- shows or is about to: the banner may cover its place, and a fight wants
+-- the screen (1.0.8: bands one after another during a fight took it all).
 local function BandFree(item)
-	return not showing and (item.test or not InCombat())
+	return not showing and not BannerDue() and (item.test or not InCombat())
 end
 
 NextBand = function()
@@ -904,7 +930,7 @@ function Alerts.Band(kind, data)
 			if old.secure then DisarmSecure(old.secure) end
 			band = nil
 			old.token = nil
-			old.view:Hide()
+			BandAway(old.view)
 			ShowBand(item)
 			return item
 		end

@@ -155,7 +155,7 @@ end
 -- to, the lifetime counts of its kills, its counter records, its last death.
 local function NewAggregate()
 	return {
-		weeks = {}, kills = {}, deaths = {}, victims = {}, killers = {}, repeats = {}, notPvp = {},
+		weeks = {}, kills = {}, deaths = {}, victims = {}, killers = {}, repeats = {}, notPvp = {}, met = {},
 		killWeeks = {}, deathWeeks = {}, matches = {},
 		provisional = 0, records = 0, backfilled = 0, repeated = 0, selfDeaths = 0,
 		maxSeq = 0, lifeKs = {}, counters = {}, anchor = Stats.Anchor(),
@@ -175,6 +175,15 @@ local function Settle(agg, counter)
 	end
 	Bump(weekly, counter.bucket, "hk", net - counter.applied)
 	counter.applied = net
+end
+
+-- The last time the author met an enemy, by its tail: a kill of it, or a
+-- PvP death to it or to its pet, outside the battlegrounds (they hide
+-- whom). Where a bounty's "last seen" comes from when nobody saw it since.
+local function Met(agg, tail, record)
+	if type(tail) ~= "string" or record.bucket == "b" then return end
+	local known = agg.met[tail]
+	if not known or record.t >= known.t then agg.met[tail] = { t = record.t, record = record } end
 end
 
 -- One more record of the journal, after those the aggregate holds.
@@ -213,6 +222,7 @@ local function Fold(agg, author, guid, record, seq)
 			end
 		end
 		Item(agg.kills, agg.killWeeks, week, guid, seq, record, provisional)
+		Met(agg, record.vtail, record)
 		-- The score between a member and an enemy counts the world only:
 		-- a battleground hides whom the member kills there, so the
 		-- deaths there stay out of it too (below).
@@ -248,6 +258,8 @@ local function Fold(agg, author, guid, record, seq)
 		else
 			if record.bucket ~= "b" then Bump(weekly, record.bucket, "deaths") end
 			Item(agg.deaths, agg.deathWeeks, week, guid, seq, record, provisional)
+			Met(agg, record.ktail, record)
+			if record.otail ~= record.ktail then Met(agg, record.otail, record) end
 			if key and record.bucket ~= "b" then
 				local killer = agg.killers[key]
 				if not killer then
@@ -273,6 +285,9 @@ local function Fold(agg, author, guid, record, seq)
 	elseif record.type == "M" then
 		agg.matches[#agg.matches + 1] = record
 		if record.backfill then agg.backfilled = agg.backfilled + (record.hk or 0) end
+	elseif record.type == "W" then
+		-- A bounty target seen dying close by: met too.
+		Met(agg, record.ttail, record)
 	end
 end
 
@@ -291,6 +306,41 @@ function Stats.AuthorAggregate(guid)
 		cache.authors[guid] = agg
 	end
 	return agg
+end
+
+-- The guild an enemy was last seen in: the latest a journal wrote of it (a
+-- kill of it, a death to it), or the account's book of the week when newer;
+-- and when. nil when none was ever seen: the client gives no guild for a
+-- player out of any guild, so none is said.
+function Stats.EnemyGuild(tail)
+	if type(tail) ~= "string" then return nil end
+	local guild, at
+	local function Take(entry)
+		if entry and entry.guild and type(entry.guildAt) == "number" and (not at or entry.guildAt > at) then
+			guild, at = entry.guild, entry.guildAt
+		end
+	end
+	for guid in pairs(Records.Scope()) do
+		local agg = Stats.AuthorAggregate(guid)
+		Take(agg.victims[tail])
+		Take(agg.killers[tail])
+	end
+	local booked, bookedAt = Identity.BookedGuild(tail)
+	if booked and (not at or (bookedAt or 0) >= at) then guild, at = booked, bookedAt end
+	return guild, at
+end
+
+-- When the guild last met an enemy, from every journal held: the record (a
+-- kill of it, or a death to it or its pet) and its author; nil if never.
+function Stats.LastMet(tail)
+	if type(tail) ~= "string" then return nil end
+	local best, author
+	for guid in pairs(Records.Scope()) do
+		local met = Stats.AuthorAggregate(guid).met[tail]
+		if met and (not best or met.t > best.t) then best, author = met, guid end
+	end
+	if not best then return nil end
+	return best.record, author
 end
 
 --------------------------------------------------------------------------------

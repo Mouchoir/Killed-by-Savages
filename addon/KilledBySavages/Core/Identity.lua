@@ -407,12 +407,14 @@ function Identity.BookGuild(tail, guild)
 	bookCount = bookCount + 1
 end
 
--- The guild a player was last seen in, within the week; nil otherwise.
+-- The guild a player was last seen in, within the week, and when; nil otherwise.
 function Identity.BookedGuild(tail)
 	local book = GuildBook()
 	local entry = book and type(tail) == "string" and book[tail]
 	if type(entry) ~= "table" or type(entry.t) ~= "number" or Util.Now() - entry.t > GUILD_BOOK_FOR then return nil end
-	return GuildName(entry.g)
+	local guild = GuildName(entry.g)
+	if not guild then return nil end
+	return guild, entry.t
 end
 
 local function Remember(unit)

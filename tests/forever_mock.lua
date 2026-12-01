@@ -416,7 +416,14 @@ local function NewFrame(client, kind, name)
 	function methods.CreateFontString(self) return Region(self, "FontString") end
 	function methods.CreateMaskTexture(self) return Region(self, "MaskTexture") end
 	function methods.CreateAnimationGroup(self) return Region(self, "AnimationGroup") end
-	function methods.CreateAnimation(self) return Region(self, "Animation") end
+	-- A group keeps its animations, each with its kind (Alpha, Scale...).
+	function methods.CreateAnimation(self, animKind)
+		local anim = Region(self, "Animation")
+		anim.animKind = animKind
+		self.animations = self.animations or {}
+		self.animations[#self.animations + 1] = anim
+		return anim
+	end
 	-- Unknown methods are no-ops; unknown fields (lower case, or the child
 	-- regions templates add) are nil, as on a frame the game creates.
 	setmetatable(frame, {
