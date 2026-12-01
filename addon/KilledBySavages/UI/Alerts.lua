@@ -66,6 +66,7 @@ Alerts.PRIORITY = { stamp = 8, bountyWon = 7, nemesis = 6, spree = 5, podiumUp =
 Alerts.BAND_PRIORITY = { near = 3, seen = 2, zone = 1 }
 Alerts.BAND_SHOWN = { near = 8, seen = 8, zone = 6 }
 Alerts.BAND_WAIT = 30           -- a band waits this long at most
+Alerts.BAND_WAIT_NEAR = 10      -- a head in sight, this long
 Alerts.WINDOW_PRIORITY = { join = 4, claim = 3, camp = 2, plates = 1 }
 Alerts.WINDOWS_WAITING = 5
 Alerts.JOIN_LIFE = 60
@@ -264,13 +265,20 @@ local function Fit(family, x, y, scale)
 	return Clamp(x, -maxX, maxX), Clamp(y, -maxY, maxY)
 end
 
--- Where a family goes by default: the banner's top a quarter of the screen
--- down, like the game's; the band at the top; the windows above the middle.
+-- Where a family goes by default: the band at the top, EDGE from the edge;
+-- the banner's top BANNER_TOP of the screen's height under the top edge;
+-- the windows above the middle. BANNER_TOP is a player's own place: 73
+-- under the top of a screen 1200 high (1.0.8; a quarter of the screen down
+-- was too central). The banner may cover the band's place: a band waits
+-- while a banner shows, and a banner sends the band shown away.
+local EDGE = 8
+Alerts.BANNER_TOP = 73 / 1200
+
 function Alerts.DefaultPlace(family)
 	local _, height = Screen()
 	local _, h = Size(family)
-	if family == "banner" then return 0, height / 4 - h / 2, 1 end
-	if family == "band" then return 0, height / 2 - 8 - h / 2, 1 end
+	if family == "band" then return 0, height / 2 - EDGE - h / 2, 1 end
+	if family == "banner" then return 0, height / 2 - math.floor(height * Alerts.BANNER_TOP + 0.5) - h / 2, 1 end
 	return 0, math.floor(height * 0.08), 1
 end
 
@@ -364,7 +372,24 @@ function Alerts.Applied(family)
 	return holder and holder.kbsPlace or nil
 end
 
+-- What the screen measures in UIParent's units, where the places are, and
+-- its scale: kept with the debug data (saved, never sent) on entering the
+-- world and at each change of the screen, and printed by /kbs debug, for a
+-- report of an alert out of place.
+local function NoteScreen()
+	local debug = ns.db and ns.db.debug
+	if type(debug) ~= "table" then return end
+	local pw, ph = Get(GetPhysicalScreenSize)
+	debug.screen = {
+		width = Get(UIParent.GetWidth, UIParent), height = Get(UIParent.GetHeight, UIParent),
+		scale = Get(UIParent.GetScale, UIParent), effective = Get(UIParent.GetEffectiveScale, UIParent),
+		physicalWidth = pw, physicalHeight = ph, at = Now(),
+	}
+end
+Alerts.NoteScreen = NoteScreen
+
 local function ReplaceAll()
+	NoteScreen()
 	for family in pairs(holders) do Alerts.ApplyPlace(family) end
 end
 
@@ -443,6 +468,7 @@ local queue = {}                 -- banners waiting: { kind, data, prio, seq, te
 local showing                    -- the banner shown: { kind, item, data, view, token, fadeAt }
 local pumpDue = false
 local Pump
+local BandGivesWay, BandsMayCome -- the top band's side of a banner (see the top band)
 
 local function SchedulePump(delay)
 	if pumpDue then return end
@@ -494,6 +520,7 @@ local function Play(item)
 	local view = Views().Get(item.kind, Holder("banner"))
 	local entry = { kind = item.kind, item = item, data = item.data, view = view, startedAt = Clock() }
 	showing = entry
+	if BandGivesWay then BandGivesWay() end
 	view:Show(item.data)
 	Alerts.Sound(item.kind)
 	Timers(entry, Alerts.SHOWN[item.kind] or 2.5)
@@ -535,6 +562,7 @@ function Alerts.EndBanner()
 	entry.view:Hide()
 	if entry.item.stamp then entry.item.stamp.free = true end
 	SchedulePump(Alerts.GAP)
+	if BandsMayCome then BandsMayCome() end
 end
 
 -- A banner to show when its turn comes. Returns its item.
@@ -812,6 +840,13 @@ local function ShowBand(item)
 	end)
 end
 
+-- A band starts neither during a fight (but a test's) nor while a banner
+-- shows: the banner may cover its place, and a fight wants the screen
+-- (1.0.8: bands one after another during a fight took it all).
+local function BandFree(item)
+	return not showing and (item.test or not InCombat())
+end
+
 NextBand = function()
 	if band or placing then return end
 	local now = Clock()
@@ -821,35 +856,50 @@ NextBand = function()
 	end
 	local best, bestIndex
 	for index, item in ipairs(bandQueue) do
-		if not best or item.prio > best.prio or (item.prio == best.prio and item.seq < best.seq) then best, bestIndex = item, index end
+		if BandFree(item) and (not best or item.prio > best.prio or (item.prio == best.prio and item.seq < best.seq)) then
+			best, bestIndex = item, index
+		end
 	end
 	if not best then return end
 	table.remove(bandQueue, bestIndex)
 	ShowBand(best)
 end
 
+-- A banner comes: the band shown goes, but for a protected button a fight
+-- holds; once the banner is done, the bands waiting may come.
+BandGivesWay = function()
+	if band then EndBand() end
+end
+
+BandsMayCome = function()
+	NextBandSoon()
+end
+
 -- A band to show: at once when nothing shows, or in place of a less urgent
 -- one; else it waits (the newest word on a target replaces the one waiting).
+-- A head in sight waits less: later, it may be gone.
 function Alerts.Band(kind, data)
 	data = data or {}
+	local wait = kind == "near" and Alerts.BAND_WAIT_NEAR or Alerts.BAND_WAIT
 	local item = { kind = kind, data = data, prio = Alerts.BAND_PRIORITY[kind] or 0, seq = NextSeq(), test = data.test == true,
-		expires = Clock() + Alerts.BAND_WAIT }
+		expires = Clock() + wait }
 	if not BandAllowed(item) then return nil end
 	for index = #bandQueue, 1, -1 do
 		local other = bandQueue[index]
 		if other.test == item.test and other.data.target ~= nil and other.data.target == data.target then table.remove(bandQueue, index) end
 	end
 	if not placing then
-		if not band then
+		local free = BandFree(item)
+		if not band and free then
 			ShowBand(item)
 			return item
 		end
 		-- a lighter word on the target the band shows tells nothing more
-		if data.target ~= nil and band.data.target == data.target and band.item.test == item.test and item.prio < band.prio then
+		if band and data.target ~= nil and band.data.target == data.target and band.item.test == item.test and item.prio < band.prio then
 			return nil
 		end
 		-- a band with its protected button cannot go during a fight
-		if item.prio >= band.prio and not band.closing and not (band.secure and InCombat()) then
+		if band and free and item.prio >= band.prio and not band.closing and not (band.secure and InCombat()) then
 			local old = band
 			if old.secure then DisarmSecure(old.secure) end
 			band = nil
@@ -1187,7 +1237,7 @@ function Alerts.OnNear(p)
 	Alerts.Band("near", {
 		test = p.test or nil, target = bounty.target, name = p.name or bounty.name, level = p.level, con = p.con,
 		race = p.race or bounty.race, sex = p.sex or bounty.sex, class = p.class or bounty.class,
-		total = PotTotal(bounty.pot, bounty.copper), mode = bounty.mode, combat = InCombat() or nil,
+		total = PotTotal(bounty.pot, bounty.copper), mode = bounty.mode,
 	})
 end
 
@@ -1644,9 +1694,6 @@ Def("TEST_GROUP_BOUNTIES", 2, "woneach", "TEST_WON_EACH", function()
 	return Alerts.OnBountyKill(TestClaim("k"), nil, { test = true })
 end)
 Def("TEST_GROUP_BOUNTIES", 2, "near", "TEST_NEAR", function() return Alerts.Band("near", TestBand("near", { level = 51 })) ~= nil end)
-Def("TEST_GROUP_BOUNTIES", 2, "nearcombat", "TEST_NEAR_COMBAT", function()
-	return Alerts.Band("near", TestBand("near", { level = 51, combat = true })) ~= nil
-end)
 Def("TEST_GROUP_BOUNTIES", 2, "zone", "TEST_ZONE", function()
 	return Alerts.Band("zone", TestBand("zone", { how = "killedUs", victim = MEMBERS[5].name, ago = 120, mapID = 0, x = 0.45, y = 0.62,
 		mode = "1" })) ~= nil
@@ -1895,4 +1942,11 @@ ns.Hook("Debug", function()
 		Of(showing), #waiting.banner, Of(band), #waiting.band, Of(window), #waiting.window, #sides, tostring(placing)))
 	ns.Print(("alerts: secure target %s, invite %s, last sound %s"):format(target and tostring(target.shown) or "none",
 		invite and tostring(invite.shown) or "none", tostring(Alerts.lastSound)))
+	NoteScreen()
+	local screen = ns.db and type(ns.db.debug) == "table" and ns.db.debug.screen or {}
+	local x, y, scale = Alerts.Place("banner")
+	ns.Print(("alerts: screen %s x %s, scale %s (effective %s), physical %s x %s; banner at %d, %d, %d %% (%s)"):format(
+		tostring(screen.width), tostring(screen.height), tostring(screen.scale), tostring(screen.effective),
+		tostring(screen.physicalWidth), tostring(screen.physicalHeight), x, y, scale * 100,
+		Places().banner and "moved" or "default"))
 end)

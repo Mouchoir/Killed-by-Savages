@@ -49,7 +49,7 @@ Views.TEXTURES = {
 	rays = MEDIA .. "rays",
 	femur = MEDIA .. "femur",
 	teddyBody = MEDIA .. "teddy-body",
-	teddyHead = MEDIA .. "teddy-head",
+	teddyHeadRoll = MEDIA .. "teddy-head-roll",   -- the head, moved down to the middle of its texture: it turns about it
 	teddyNeck = MEDIA .. "teddy-neck",
 	stuffing = MEDIA .. "stuffing",
 	tuft = MEDIA .. "tuft",
@@ -85,7 +85,7 @@ local PLACEHOLDER = {
 	metalStroke = { 0.8, 0.8, 0.8, 0.9 }, metalGlow = CLEAR, metalSpec = CLEAR,
 	sealDisc = { 0.6, 0.1, 0.12, 1 }, logoClaw1 = CLEAR, logoClaw2 = CLEAR, logoClaw3 = CLEAR, rays = CLEAR,
 	femur = { 0.9, 0.86, 0.78, 1 },
-	teddyBody = { 0.55, 0.36, 0.2, 1 }, teddyHead = { 0.6, 0.4, 0.22, 1 }, teddyNeck = CLEAR,
+	teddyBody = { 0.55, 0.36, 0.2, 1 }, teddyHeadRoll = { 0.6, 0.4, 0.22, 1 }, teddyNeck = CLEAR,
 	stuffing = { 0.95, 0.95, 0.9, 1 }, tuft = { 0.95, 0.95, 0.9, 1 },
 	purseBody = { 0.5, 0.3, 0.15, 1 }, purseTop = { 0.45, 0.28, 0.14, 1 }, purseMouth = { 0.85, 0.7, 0.2, 1 },
 	coin = { 0.95, 0.78, 0.2, 1 },
@@ -310,10 +310,6 @@ end
 
 local function Move(at, d, x, y, smooth)
 	return { kind = "Translation", at = at, d = d, x = x, y = y, smooth = smooth }
-end
-
-local function Turn(at, d, deg, point, ox, oy, smooth)
-	return { kind = "Rotation", at = at, d = d, deg = deg, point = point, ox = ox, oy = oy, smooth = smooth }
 end
 
 local function Path(at, d, points, smooth)
@@ -683,6 +679,38 @@ function View:Anim(region, ...)
 	return group
 end
 
+-- A region moved by hand, frame by frame, from `at` seconds for `d`
+-- seconds, for a motion the game's animation groups do not make well
+-- together (a head that rolls: it turns about its own middle as it goes).
+-- place(region, k) puts it at k (0 to 1) of its course; at rest it is at 1.
+function View:Drive(region, at, d, place)
+	local drive = { region = region, at = at, d = math.max(d, 0.01), place = place, frame = CreateFrame("Frame", nil, self.frame) }
+	self.drives = self.drives or {}
+	self.drives[#self.drives + 1] = drive
+	place(region, 1)
+	return drive
+end
+
+local function RunDrive(drive)
+	local spent = 0
+	drive.place(drive.region, 0)
+	drive.frame:SetScript("OnUpdate", function(frame, elapsed)
+		spent = spent + (tonumber(elapsed) or 0)
+		local k = (spent - drive.at) / drive.d
+		if k >= 1 then
+			frame:SetScript("OnUpdate", nil)
+			drive.place(drive.region, 1)
+		elseif k > 0 then
+			drive.place(drive.region, k)
+		end
+	end)
+end
+
+local function RestDrive(drive)
+	drive.frame:SetScript("OnUpdate", nil)
+	drive.place(drive.region, 1)
+end
+
 function View:Set(key, region, text)
 	text = text or ""
 	region:SetText(text)
@@ -706,6 +734,7 @@ function View:Play()
 		if entry.region.kbsStartAlpha then pcall(entry.region.SetAlpha, entry.region, entry.region.kbsStartAlpha) end
 		pcall(entry.group.Play, entry.group)
 	end
+	for _, drive in ipairs(self.drives or {}) do RunDrive(drive) end
 end
 
 -- Every region at rest, in its final state.
@@ -714,6 +743,7 @@ function View:Still()
 		pcall(entry.group.Stop, entry.group)
 		if entry.region.kbsEndAlpha then pcall(entry.region.SetAlpha, entry.region, entry.region.kbsEndAlpha) end
 	end
+	for _, drive in ipairs(self.drives or {}) do RestDrive(drive) end
 end
 
 function View:StopFade()
@@ -854,14 +884,31 @@ local function Claws(view, parent, x, y, length, at, gap, fadeAt)
 	return strokes
 end
 
+-- The texts of a banner are on a layer of their own, over its band and its
+-- art: a child frame draws over its parent's regions whatever their layer,
+-- so a text made on the banner's own frame sat under the band's dark
+-- (1.0.8). The layer follows its parent: shaken, faded with it.
+local TEXT_LEVEL = 20
+
+local function TextLayer(parent)
+	if parent.kbsTextLayer then return parent.kbsTextLayer end
+	local layer = CreateFrame("Frame", nil, parent)
+	layer:SetAllPoints(parent)
+	local level = Util.Get(parent.GetFrameLevel, parent)
+	if type(level) == "number" then pcall(layer.SetFrameLevel, layer, level + TEXT_LEVEL) end
+	parent.kbsTextLayer = layer
+	return layer
+end
+Views.TextLayer = TextLayer
+
 local function Title(view, parent, y, size, color, width)
-	local text = Text(parent, size, color or C.bone, true, width or 700)
+	local text = Text(TextLayer(parent), size, color or C.bone, true, width or 700)
 	text:SetPoint("TOP", view.frame, "TOP", 0, -y)
 	return text
 end
 
 local function Line(view, parent, y, size, color, width)
-	local text = Text(parent, size, color or C.sand, false, width or 700)
+	local text = Text(TextLayer(parent), size, color or C.sand, false, width or 700)
 	text:SetPoint("TOP", view.frame, "TOP", 0, -y)
 	return text
 end
@@ -942,7 +989,7 @@ BUILD.kill = function(view)
 	view:Anim(view.title, RiseIn(0.36))
 	view.line = Line(view, f, 120, 13, C.gold)
 	view:Anim(view.line, RiseIn(0.46))
-	view.zone = Line(view, f, 140, 11, C.muted)
+	view.zone = Line(view, f, 140, 11, C.sand)
 	view:Anim(view.zone, RiseIn(0.54))
 	local fillBottom = Atlas(f, "BossBanner-BottomFillagree", "ARTWORK", 0)
 	At(fillBottom, f, CX - 33, 158, 66, 28)
@@ -1078,6 +1125,39 @@ end
 local TEDDY = 140
 local TEDDY_K = TEDDY / 256
 
+-- The head's course after the cut: { k, x, y, ease of x, ease of y }, k from
+-- 0 to 1 of its time, x, y from its place on the neck (up positive): a hop,
+-- the fall, a bounce, then it rolls on, slowing. It turns as it goes right,
+-- HEAD_TURN degrees over the whole way.
+local HEAD_SHIFT = 61                 -- pixels added above the head in its texture, its middle now the texture's
+local HEAD_X, HEAD_Y = 128 * TEDDY_K, -(128 - HEAD_SHIFT) * TEDDY_K
+local HEAD_COURSE = {
+	{ 0, 0, 0 }, { 0.1, 14, 18, nil, "out" }, { 0.36, 60, -74, nil, "in" }, { 0.47, 70, -62, nil, "out" },
+	{ 0.57, 80, -74, nil, "in" }, { 1, 130, -74, "out", nil },
+}
+local HEAD_TURN = -320
+
+local function Ease(u, kind)
+	if kind == "in" then return u * u end
+	if kind == "out" then return 1 - (1 - u) * (1 - u) end
+	return u
+end
+
+function Views.HeadAt(k)
+	k = math.max(0, math.min(1, k))
+	for index = 2, #HEAD_COURSE do
+		local from, to = HEAD_COURSE[index - 1], HEAD_COURSE[index]
+		if k <= to[1] then
+			local u = (k - from[1]) / (to[1] - from[1])
+			local x = from[2] + (to[2] - from[2]) * Ease(u, to[4])
+			local y = from[3] + (to[3] - from[3]) * Ease(u, to[5])
+			return x, y, HEAD_TURN * x / 130
+		end
+	end
+	local last = HEAD_COURSE[#HEAD_COURSE]
+	return last[2], last[3], HEAD_TURN * last[2] / 130
+end
+
 BUILD.prey = function(view)
 	local f = view.frame
 	BossBand(view, 116, 0.05)
@@ -1101,10 +1181,19 @@ BUILD.prey = function(view)
 	stuffing:SetSize(40, 40)
 	stuffing:SetPoint("BOTTOM", teddy, "TOPLEFT", neckX, -neckY - 3)
 	view:Anim(stuffing, Fade(0.55, 0.06, 0, 1), Grow(0.55, 0.4, 0.1, 0.1, 1, 1, "BOTTOM", 0, 0, "OUT"))
-	local head = Tex(teddy, "teddyHead", "ARTWORK", 6)
-	head:SetAllPoints()
-	view:Anim(head, Turn(0.5, 1.1, -320, "TOPLEFT", 128 * TEDDY_K, -66.7 * TEDDY_K),
-		Path(0.5, 1.1, { { 14, 18 }, { 60, -74 }, { 70, -64 }, { 78, -74 }, { 130, -74 } }), Fade(2.2, 0.4, 1, 0))
+	-- The head turns about its own middle, frame by frame: a turn and a path
+	-- of the game's animations on one texture did not roll it in game (1.0.8).
+	local head = Tex(teddy, "teddyHeadRoll", "ARTWORK", 6)
+	head:SetSize(TEDDY, TEDDY)
+	view.head = head
+	view:Drive(head, 0.5, 1.1, function(region, k)
+		local x, y, turn = Views.HeadAt(k)
+		region:ClearAllPoints()
+		region:SetPoint("CENTER", teddy, "TOPLEFT", HEAD_X + x, HEAD_Y + y)
+		region.kbsCourse = { k = k, x = x, y = y, turn = turn }
+		pcall(region.SetRotation, region, math.rad(turn))
+	end)
+	view:Anim(head, Fade(2.2, 0.4, 1, 0))
 	local tufts = { { { -26, 34 }, { -42, -8 } }, { { 22, 42 }, { 34, -2 } }, { { -8, 50 }, { -14, 6 } }, { { 36, 22 }, { 54, -22 } } }
 	for index, path in ipairs(tufts) do
 		local tuft = Tex(f, "tuft", "OVERLAY", 2)
@@ -1347,13 +1436,15 @@ BUILD.bountyWon = function(view)
 	At(view.face, f, CX - 40, 20, 80, 80)
 	view:Anim(view.face, PopIn(0.06, 0.3), Grow(0.7, 0.1, 1, 1, 1.2, 0.08, "BOTTOM"), Fade(0.7, 0.1, 1, 0))
 	Purse(view, shake, true)
-	view.title = Title(view, f, 134, 30, C.gold)
+	-- Every line inside the band: its lower red edge is about 137 under its
+	-- top (1.0.8: the place sat on it, in its dark).
+	view.title = Title(view, f, 128, 30, C.gold)
 	view:Anim(view.title, Slam(0.95, 0.3))
-	view.prize = Line(view, f, 172, 13, C.bone)
+	view.prize = Line(view, f, 164, 13, C.bone)
 	view:Anim(view.prize, RiseIn(1.05))
-	view.share = Line(view, f, 192, 12, C.sand)
+	view.share = Line(view, f, 182, 12, C.sand)
 	view:Anim(view.share, RiseIn(1.15))
-	view.place = Line(view, f, 212, 11, C.muted)
+	view.place = Line(view, f, 199, 11, C.sand)
 	view:Anim(view.place, RiseIn(1.25))
 	Tag(view, "TOP", "TOP", 190, -94)
 end
@@ -1405,11 +1496,11 @@ BUILD.stamp = function(view)
 	view:Anim(content, Fade(0, 0.15, 0, 1))
 	BossBand(view, 84)
 	Purse(view, content, false)
-	view.title = Title(view, content, 134, 30, C.gold)
-	view.by = Line(view, content, 166, 13, C.bone)
-	view.prize = Line(view, content, 184, 12, C.sand)
-	view.place = Line(view, content, 202, 11, C.muted)
-	view.nth = Line(view, content, 220, 12, C.gold)
+	view.title = Title(view, content, 128, 26, C.gold)
+	view.by = Line(view, content, 158, 13, C.bone)
+	view.prize = Line(view, content, 174, 12, C.sand)
+	view.place = Line(view, content, 189, 11, C.sand)
+	view.nth = Line(view, content, 203, 12, C.gold)
 	Tag(view, "TOP", "TOP", 190, -94)
 end
 
@@ -1448,11 +1539,11 @@ BUILD.targetFallen = function(view)
 	end
 	Slashes(view, f, CX - 34, 26, 64, 0.42, C.clawDull)
 	Flash(view, f, CX, 60, 150, 0.55, 0.4)
-	view.title = Title(view, f, 152, 26, C.bone)
+	view.title = Title(view, f, 146, 26, C.bone)
 	view:Anim(view.title, RiseIn(0.65))
-	view.line = Line(view, f, 186, 13, C.gold)
+	view.line = Line(view, f, 178, 13, C.gold)
 	view:Anim(view.line, RiseIn(0.8))
-	view.owe = Line(view, f, 206, 12, C.sand)
+	view.owe = Line(view, f, 196, 12, C.sand)
 	view:Anim(view.owe, RiseIn(0.95))
 	Tag(view, "TOP", "TOP", 190, -94)
 end

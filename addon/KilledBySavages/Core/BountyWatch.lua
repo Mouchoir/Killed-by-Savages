@@ -42,7 +42,7 @@ local Now, Get = Util.Now, Util.Get
 local Watch = {}
 ns.BountyWatch = Watch
 
-Watch.NEAR_GAP = 120              -- the alert for one target in sight, at most this often
+Watch.NEAR_GAP = 300              -- the alert for one target in sight, at most this often (1.0.8: 120 came back too often)
 Watch.SAY_GAP = 120               -- the guild's "seen" of one target, at most this often for everyone
 Watch.SIGNAL_LIFE = 600           -- a signal says "in your zone" this long
 Watch.ALERT_GAP = 300             -- a followed or in-zone alert, per target, at most this often
@@ -134,12 +134,21 @@ end
 function Watch.Look(unit, how)
 	if not InWorld() or type(unit) ~= "string" then return nil end
 	if Get(UnitExists, unit) ~= true then return nil end
+	if Get(UnitIsDead, unit) == true or Get(UnitIsGhost, unit) == true then return nil end
 	local bounty, tail = Watch.BountyOfUnit(unit)
 	if not bounty then return nil end
 	local now = Now()
 	if not Prefs.Get("bountyNear") and not bounty.test then return nil end
 	if how == "plate" then nearAt[tail] = now end
 	ns.Fire("BountyPlate", unit, bounty)
+	-- In a fight the claw on its plate says it; the band would only cover
+	-- the screen: the first look after the fight brings it (1.0.8). The
+	-- guild still hears where it is.
+	if not bounty.test and Get(InCombatLockdown) == true then
+		nearAt[tail] = now
+		SaySeen(tail)
+		return bounty
+	end
 	if (lastNear[tail] or 0) > now - Watch.NEAR_GAP then return bounty end
 	lastNear[tail] = now
 	nearAt[tail] = now
@@ -199,6 +208,8 @@ local function Alert(bounty, signal)
 	local now = Now()
 	local tail = bounty.target
 	if (lastAlert[tail] or 0) > now - Watch.ALERT_GAP then return end
+	-- A target in sight right now: the guild's word on it tells nothing more.
+	if (nearAt[tail] or 0) > now - Watch.NEAR_LIFE then return end
 	local bucket = Util.Bucket()
 	local sameZone = signal.mapID ~= nil and signal.mapID == MyMap()
 	if Bounty.Follows(bounty) then
@@ -213,7 +224,9 @@ local function Alert(bounty, signal)
 	end
 end
 
-local function Signal(tail, signal)
+-- quiet: the player's own kill of it or death to it, which needs no alert
+-- of its own (1.0.8: they came as "spotted by a member").
+local function Signal(tail, signal, quiet)
 	local bounty = Bounty.ForTarget(tail)
 	if not bounty then return end
 	local known = signals[tail]
@@ -221,7 +234,7 @@ local function Signal(tail, signal)
 	signals[tail] = signal
 	ns.Count("watch.signal." .. signal.how)
 	ns.Fire("BountyPresenceChanged", bounty)
-	if Now() - signal.t <= Watch.SIGNAL_LIFE then Alert(bounty, signal) end
+	if not quiet and Now() - signal.t <= Watch.SIGNAL_LIFE then Alert(bounty, signal) end
 end
 
 local function OnSeen(sender, text)
@@ -247,13 +260,15 @@ local function OnRecord(guid, record)
 	local tail = Util.Tail(guid)
 	local info = ns.Stats and ns.Stats.AuthorInfo(guid)
 	local name = info and info.name
+	local mine = guid == Identity.me.guid
 	if record.type == "D" then
 		local killer = record.otail or record.ktail
 		if killer and Bounty.ForTarget(killer) then
-			Signal(killer, { how = "killedUs", by = tail, byName = name, victim = name, t = record.t, mapID = record.mapID, x = record.x, y = record.y })
+			Signal(killer, { how = "killedUs", by = tail, byName = name, victim = name, t = record.t, mapID = record.mapID, x = record.x, y = record.y },
+				mine)
 		end
 	elseif record.type == "K" and record.vtail and Bounty.ForTarget(record.vtail) then
-		Signal(record.vtail, { how = "killedBy", by = tail, byName = name, t = record.t, mapID = record.mapID, x = record.x, y = record.y })
+		Signal(record.vtail, { how = "killedBy", by = tail, byName = name, t = record.t, mapID = record.mapID, x = record.x, y = record.y }, mine)
 	end
 end
 

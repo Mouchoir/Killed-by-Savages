@@ -320,14 +320,18 @@ pays too while no kill has filled it.
 - **Spotting a target.** There is no radar: an addon sees what the game
   shows the player. The client reads the enemy nameplates (about 40 yards,
   when they always show), the target and the mouseover. An open bounty's
-  target in sight gives a band, "Bounty in sight", with a Target button, a
-  claw over its nameplate, and a short "seen" message to the guild, at most
-  once every two minutes per target for the whole guild. A target seen by a
-  member, killing a member or killed by one is a signal: the members who
-  follow that bounty are told wherever they are ("Bounty spotted", with a
-  Waypoint button that pins the place on the map and a Join button), the
-  others when the signal comes from their zone and is less than ten minutes
-  old. A member follows the bounties it posted or gives to, and any bounty
+  target in sight gives a band, "Bounty in sight", with a Target button
+  (at most once every five minutes per target), a claw over its nameplate,
+  and a short "seen" message to the guild, at most once every two minutes
+  per target for the whole guild. In a fight the claw alone shows: the
+  band comes with the first look after the fight. A dead target gives
+  nothing. A target seen by a member, killing a member or killed by one is
+  a signal: the members who follow that bounty are told wherever they are
+  ("Bounty spotted", with a Waypoint button that pins the place on the map
+  and a Join button), the others when the signal comes from their zone and
+  is less than ten minutes old. Nobody is told of their
+  own kill of the target or death to it, nor of a target they have in
+  sight. A member follows the bounties it posted or gives to, and any bounty
   it chose to follow on the tab. Join whispers the member who saw the
   target a request: an addon cannot invite, so that member gets a window
   with an Invite button, its own click, and being grouped moves the player
@@ -376,13 +380,14 @@ They show in three places: the centre banner, one at a time by priority
 three waiting, the least important dropped (the kill feed keeps
 everything), kills within two seconds making one banner, and in a group of
 six or more only killing blows having one; the top band (in sight, spotted,
-in your zone), one at a time, the more urgent first; and the windows, which
-wait for the end of a fight. Nothing plays in a dungeon or a battleground,
-where enemies are secret, but the band of a followed bounty spotted when
-the option asks for it. Banners also play during a fight, unless asked
-not to. The Target and Invite buttons are the game's protected buttons:
-they are set up out of combat, and a fight can neither hide nor move them,
-so their alert stays until it ends.
+in your zone), one at a time, the more urgent first, never during a fight
+nor with a banner (it waits for them, and a banner sends it away); and the
+windows, which wait for the end of a fight. Nothing plays in a dungeon or
+a battleground, where enemies are secret, but the band of a followed
+bounty spotted when the option asks for it. Banners also play during a
+fight, unless asked not to. The Target and Invite buttons are the game's
+protected buttons: they are set up out of combat, and a fight can neither
+hide nor move them, so their alert stays until it ends.
 
 With "Stamp and screenshot at each bounty kill" ticked, at each bounty
 kill of yours a stamp crosses the screen and the game takes a screenshot,

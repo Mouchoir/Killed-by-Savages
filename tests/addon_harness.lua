@@ -7302,7 +7302,7 @@ local function Bounties()
 		if sent.from == "Brom Ferrecuir" and sent.channel == "GUILD" and sent.text:find("^S%^" .. grokmar.tail:gsub("%-", "%%-")) then said = said + 1 end
 	end
 	check("another guild keeps the watch off until its player turns it on", quiet)
-	check("a target on a plate is in sight once per two minutes, and the guild is told where", nearCount == 1 and near.bounty.id == kid
+	check("a target on a plate is in sight once per five minutes, and the guild is told where", nearCount == 1 and near.bounty.id == kid
 		and near.how == "plate" and near.level == 60 and Saw(Br, "BountyPlate") >= 1)
 	advance(5)
 	local seenOd, followed = Saw(Od, "BountySeen")
@@ -7343,6 +7343,61 @@ local function Bounties()
 	check("three deaths in an hour to one enemy, each just after coming back, offer a bounty on it, once a day", camped == 1
 		and Saw(Ga, "CampProposal") == 1 and proposal.tail == grokmar.tail and proposal.name == grokmar.name and proposal.deaths == 3
 		and proposal.minutes >= 2)
+
+	-- The player's own death to a target alerts the others, never the player.
+	-- (A day lasts a minute here: the gaps between alerts are taken out a
+	-- moment rather than waited for.)
+	for _, client in ipairs({ Ga, Od }) do client.ns.BountyWatch.ALERT_GAP = 0 end
+	local gaZone, odSeen = Saw(Ga, "BountyInZone"), Saw(Od, "BountySeen")
+	DieTo(Ga)
+	local _, heardIn = Mock.advanceUntil(function() return Saw(Od, "BountySeen") > odSeen end, 30)
+	for _, client in ipairs({ Ga, Od }) do client.ns.BountyWatch.ALERT_GAP = 300 end
+	check("a member's own death to a target is no alert of its own, the others are told", Saw(Ga, "BountyInZone") == gaZone
+		and Saw(Od, "BountySeen") == odSeen + 1, ("%d %d %d"):format(Saw(Ga, "BountyInZone") - gaZone, Saw(Od, "BountySeen") - odSeen, heardIn))
+
+	-- In a fight a target on a plate gets its claw, no band: the first look
+	-- after the fight brings it. A dead target, nothing.
+	local nearGap = Br.ns.BountyWatch.NEAR_GAP
+	Br.ns.BountyWatch.NEAR_GAP = 0
+	Br.state.nameplates = { nameplate1 = Guid(120) }
+	local nearBefore, platesBefore = Saw(Br, "BountyNear"), Saw(Br, "BountyPlate")
+	Br.state.combat = true
+	Br.fire("NAME_PLATE_UNIT_ADDED", "nameplate1")
+	local fightNear, fightPlates = Saw(Br, "BountyNear"), Saw(Br, "BountyPlate")
+	Br.state.combat = false
+	Br.fire("NAME_PLATE_UNIT_ADDED", "nameplate1")
+	check("in a fight a target in sight has the claw on its plate, no band; the first look after the fight brings the band",
+		fightNear == nearBefore and fightPlates == platesBefore + 1 and Saw(Br, "BountyNear") == nearBefore + 1,
+		("%d %d %d"):format(fightNear - nearBefore, fightPlates - platesBefore, Saw(Br, "BountyNear") - nearBefore))
+	Br.state.deadGuids = { [Guid(120)] = true }
+	local platesAlive = Saw(Br, "BountyPlate")
+	Br.fire("NAME_PLATE_UNIT_ADDED", "nameplate1")
+	check("a dead target has neither", Saw(Br, "BountyPlate") == platesAlive)
+	Br.state.deadGuids, Br.state.nameplates = nil, {}
+	Br.ns.BountyWatch.NEAR_GAP = nearGap
+
+	-- A target in sight: the guild's word on it is no alert, the player sees
+	-- it (its plate stays, the watch looks at it every 2 s). What was on its
+	-- way arrives first: a "seen" newer than the death would hide it.
+	Od.ns.Prefs.Set("bountyNear", true)
+	Od.state.nameplates = { nameplate1 = Guid(120) }
+	Od.fire("NAME_PLATE_UNIT_ADDED", "nameplate1")
+	advance(15)
+	for _, client in ipairs({ Ga, Od }) do client.ns.BountyWatch.ALERT_GAP = 0 end
+	local odInSight = Saw(Od, "BountySeen")
+	local diedAt = Mock.Server()
+	DieTo(Ga)
+	local signalled, waited = Mock.advanceUntil(function()
+		local last = Od.ns.BountyWatch.LastSignal(grokmar.tail)
+		return last ~= nil and last.how == "killedUs" and last.t >= diedAt
+	end, 30)
+	for _, client in ipairs({ Ga, Od }) do client.ns.BountyWatch.ALERT_GAP = 300 end
+	local lastSignal = Od.ns.BountyWatch.LastSignal(grokmar.tail) or {}
+	check("a target in sight: the guild's word on it is kept, but no alert", signalled and Saw(Od, "BountySeen") == odInSight,
+		("%s %d %d %s %s %s"):format(tostring(signalled), waited, Saw(Od, "BountySeen") - odInSight, tostring(lastSignal.how),
+		tostring(lastSignal.t and lastSignal.t - diedAt), tostring(Od.ns.BountyWatch.Presence(Od.ns.Bounty.Get(kid)))))
+	Od.state.nameplates = {}
+	Od.ns.Prefs.Set("bountyNear", nil)
 
 	-- Odo goes there: a waypoint, and a request to join Brom's group.
 	local waypoint = Od.ns.BountyWatch.Waypoint(1424, 0.45, 0.62)

@@ -39,7 +39,7 @@ read_globals = {
 	"UnitInParty", "UnitInRaid", "UiMapPoint", "C_SuperTrack", "C_CVar", "GetCVar", "SetCVar", "C_NamePlate", "Screenshot",
 	"MailFrame", "MailFrameTab_OnClick", "MailFrameTab2", "SendMailNameEditBox", "SendMailSubjectEditBox", "SendMailMoney",
 	"MoneyInputFrame_SetCopper", "GetInboxNumItems", "GetInboxHeaderInfo", "SendMail", "GetSendMailMoney",
-	"TooltipDataProcessor", "GameTooltip_AddBlankLineToTooltip", "GetCursorPosition", "GLOBAL_MOUSE_DOWN",
+	"TooltipDataProcessor", "GameTooltip_AddBlankLineToTooltip", "GetCursorPosition", "GetPhysicalScreenSize", "GLOBAL_MOUSE_DOWN",
 	"C_PlayerInfo", "Enum", "QuestDifficultyColors", "C_Texture",
 
 	-- PvP

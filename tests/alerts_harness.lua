@@ -411,7 +411,29 @@ advance(0.46)
 check("then nothing for 0.3 s", Kind("banner") == nil)
 advance(0.3)
 check("then the next one", Kind("banner") == "prey" and Texts("banner").line == "Ta proie favorite, pour la 6e fois", Texts("banner").line)
+-- The teddy's head, driven frame by frame: on its neck, then after the cut
+-- it falls, bounces and rolls away, turning about its own middle.
+local preyView = ns.AlertViews.Peek("prey")
+local preyHead = preyView and preyView.head
+local preyDrive = preyView and preyView.drives and preyView.drives[1]
+local preyCourse = preyHead and preyHead.kbsCourse
+check("the prey's head starts on its neck", preyCourse and preyCourse.k == 0 and preyCourse.x == 0 and preyCourse.y == 0
+	and preyCourse.turn == 0)
+local function PreyFrames(seconds)
+	for _ = 1, math.floor(seconds / 0.02 + 0.5) do
+		local step = preyDrive.frame.scripts.OnUpdate
+		if step then step(preyDrive.frame, 0.02) end
+	end
+end
+PreyFrames(0.9)
+preyCourse = preyHead.kbsCourse
+check("cut, it falls and already turns", preyCourse.k > 0.3 and preyCourse.y < -60 and preyCourse.turn < -100, preyCourse.k)
+PreyFrames(1)
+preyCourse = preyHead.kbsCourse
+check("then lies on its side, 130 to the right, turned 320 degrees, still", preyCourse.k == 1 and preyCourse.x == 130
+	and preyCourse.y == -74 and preyCourse.turn == -320 and preyDrive.frame.scripts.OnUpdate == nil)
 Drain()
+check("at rest, where its course ends", preyHead.kbsCourse.k == 1)
 
 -- More than three waiting: the least important go.
 A.Banner("kill", { firstAt = Mock.Now(), victims = { P1 } })
@@ -607,12 +629,22 @@ check("names checked", A.SafeName("Zul'kesh Lamevive") and A.SafeName("Élodie B
 	and not A.SafeName("Bob×Two") and not A.SafeName(""))
 Drain()
 
--- In a fight: the band without the button.
+-- In a fight: no band, it waits for the end of the fight, ten seconds at
+-- most for a head in sight (it may be gone).
 Fight(true)
 ns.Fire("BountyNear", { bounty = bounty, unit = "target", how = "target", level = 58, name = E[1].name, race = "Orc" })
-check("a head in sight during a fight: the band without Cibler", Kind("band") == "near" and not A.Secure("target").shown
-	and Texts("band").button == nil)
+check("a head in sight during a fight: no band, it waits", Kind("band") == nil and Waiting("band") == "near")
 Fight(false)
+advance(0.4)
+check("the fight over, it comes with its Cibler", Kind("band") == "near" and A.Secure("target").shown,
+	tostring(Kind("band")) .. " / " .. Waiting("band") .. " / " .. tostring(Kind("banner")) .. " / " .. tostring(A.Secure("target").shown))
+Drain()
+Fight(true)
+ns.Fire("BountyNear", { bounty = bounty, unit = "target", how = "target", level = 58, name = E[1].name, race = "Orc" })
+advance(11)
+Fight(false)
+advance(0.4)
+check("after a longer fight, nothing", Kind("band") == nil and Waiting("band") == "")
 Drain()
 
 -- Set up before the fight, it stays through it, and its band too.
@@ -661,6 +693,21 @@ check("in your zone: who it killed, when, where", Texts("band").line == "Il a tu
 	Texts("band").line)
 ns.Fire("BountyNear", { bounty = bounty, unit = "target", how = "target", level = 58, name = E[1].name, race = "Orc" })
 check("a head in sight replaces a zone band", Kind("band") == "near")
+Drain()
+
+-- A banner and a band never show together: the banner may cover the band's
+-- place. The band waits for the banner; a banner sends the band away.
+A.QueueKill(Victim(1))
+advance(0)
+ns.Fire("BountyInZone", { bounty = other, signal = { how = "seen", by = Tail(MEMBERS[1].guid), byName = MEMBERS[1].name,
+	t = Mock.Server() - 60, mapID = 1424, x = 0.45, y = 0.62 } })
+check("a band waits while a banner shows", Kind("banner") == "kill" and Kind("band") == nil and Waiting("band") == "zone")
+Mock.advanceUntil(function() return Kind("banner") == nil end, 10, 0.1)
+advance(0.4)
+check("and comes once the banner is done", Kind("banner") == nil and Kind("band") == "zone")
+A.QueueKill(Victim(2))
+advance(0)
+check("a banner sends the band shown away", Kind("banner") == "kill" and Kind("band") == nil)
 Drain()
 
 -- Spotted by a member, followed.
@@ -914,9 +961,32 @@ A.Holder("banner")
 A.Holder("band")
 A.Holder("window")
 Me.fire("DISPLAY_SIZE_CHANGED")
-local default = A.Applied("banner")
-check("the banner's top a quarter of the screen down by default", default and default.x == 0 and default.y == 1080 / 4 - 120 and default.scale == 1,
-	default and default.y)
+-- By default the banner's top 73/1200 of the screen's height under its top
+-- edge, where a player put it on a screen 1200 high; the band 8 under the
+-- top edge, 110 high. The banner is 240 high.
+local function Defaults(width, height)
+	Me.env.UIParent:SetSize(width, height)
+	Me.fire("DISPLAY_SIZE_CHANGED")
+	return A.Applied("banner"), A.Applied("band")
+end
+local default, band = Defaults(2133, 1200)
+check("on a screen 1200 high, the banner by default where a player put it: 407 above the middle, its top 73 under the edge",
+	default.x == 0 and default.y == 407 and default.scale == 1, default.y)
+check("the band 8 under the top edge", band.y == 600 - 8 - 55, band.y)
+default = Defaults(2560, 1440)
+check("the same share of a screen 1440 high: its top 88 under the edge", default.y == 720 - 88 - 120, default.y)
+default = Defaults(1920, 1080)
+check("1080 high: 66", default.y == 540 - 66 - 120, default.y)
+default = Defaults(1024, 768)
+check("768 high: 47", default.y == 384 - 47 - 120, default.y)
+local screen = Me.db().debug.screen
+check("the screen noted with the debug data", screen and screen.width == 1024 and screen.height == 768 and screen.scale == 1,
+	screen and screen.height)
+local from = #Me.chat
+Me.slash("debug")
+check("and /kbs debug says it, with where the banner goes", Said(Me, "alerts: screen 1024 x 768, scale 1", from)
+	and Said(Me, "banner at 0, 217, 100 % (default)", from))
+default = Defaults(1920, 1080)
 Fight(true)
 check("not during a fight", A.StartPlacement() == false and not A.Placing() and Said(Me, "Pas pendant un combat"))
 Fight(false)
@@ -939,6 +1009,8 @@ A.SetPlace("window", 5000, -5000, 1)
 check("kept on the screen", A.Applied("window").x == 960 - 240 and A.Applied("window").y == -(540 - 115), A.Applied("window").x)
 A.ResetPlace("window")
 check("Par défaut: back to its place and size", places.window == nil and A.Applied("window").scale == 1 and A.Applied("window").x == 0)
+A.ResetPlace("banner")
+check("the banner's too, its default", places.banner == nil and A.Applied("banner").y == default.y and A.Applied("banner").scale == 1)
 A.ScalePlace("window", 0.66)
 Fight(true)
 check("a fight closes the placing, keeping what was done", not A.Placing() and places.window and places.window.scale == 0.66
@@ -963,6 +1035,8 @@ Me.logout()
 Me.login()
 ns = Me.ns
 A = ns.Alerts
+check("the screen noted at login", Me.db().debug.screen and Me.db().debug.screen.at == Mock.Server(),
+	Me.db().debug.screen and Me.db().debug.screen.at)
 -- (Detect closes, 8 s after login, the battleground kill written above with no match.)
 advance(10)
 Me.env.UIParent:SetSize(1920, 1080)
@@ -977,7 +1051,7 @@ section("Tests (Essais): every one plays, nothing written, nothing sent")
 Me.env.Screenshot = function() shots = shots + 1 end
 Me.env.SOUNDKIT.UI_PERSONAL_LOOT_BANNER = 50893
 local names = A.TestNames()
-check("the tests of the Essais tab", #names == 37, #names)
+check("the tests of the Essais tab", #names == 36, #names)
 local groups, order, real = {}, {}, {}
 for _, test in ipairs(names) do
 	if not groups[test.group] then
@@ -1084,10 +1158,6 @@ advance(0)
 check("Repérée par un membre, on my layer: no Rejoindre", Texts("band").hint == "Il y a 20 s, sur ta couche." and Texts("band").join == nil
 	and Texts("band").waypoint == true)
 Click("seen", "join")
-Drain()
-A.Test("nearcombat")
-advance(0)
-check("Tête en vue en combat: without Cibler", Kind("band") == "near" and Texts("band").button == nil)
 Drain()
 A.Test("near")
 advance(0)

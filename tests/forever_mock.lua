@@ -924,7 +924,9 @@ function Mock.NewClient(spec)
 		-- spirit not released), st.ghost (released).
 		env.UnitIsDead = function(unit)
 			if unit == "player" then return st.dead == true end
-			return false
+			-- Another unit: dead when its guid is in st.deadGuids.
+			local guid = unitGuid(unit)
+			return guid ~= nil and type(st.deadGuids) == "table" and st.deadGuids[guid] == true
 		end
 		env.UnitIsGhost = function(unit)
 			if unit == "player" then return st.ghost == true end
