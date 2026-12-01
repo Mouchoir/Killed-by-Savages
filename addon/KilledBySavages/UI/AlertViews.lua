@@ -497,9 +497,9 @@ local function Font(text, size, display)
 		Theme.DisplayFont(text, size)
 		return
 	end
-	local path = Util.Get(text.GetFont, text)
-	if type(path) ~= "string" or path == Util.SECRET then path = STANDARD_TEXT_FONT end
-	if type(path) == "string" then pcall(text.SetFont, text, path, size, "") end
+	-- The face follows the letters of the text: a Cyrillic name gets the
+	-- Cyrillic file (1.0.10). Refused, the template's font stays.
+	Theme.Face(text, size, false)
 	pcall(text.SetShadowColor, text, 0, 0, 0, 1)
 	pcall(text.SetShadowOffset, text, 1, -1)
 end
@@ -1105,7 +1105,10 @@ FILL.nemesis = function(view, data)
 	view:Set("name", view.name, data.name or "?")
 	local deaths = data.deaths or 0
 	local before = data.killsBefore or math.max(0, (data.kills or 1) - 1)
-	view:Set("before", view.before, Views.Capitalize(Views.Score(before, deaths, data.sex, true)))
+	-- The week's score, when the week made it my nemesis (1.0.10): said so.
+	local led = Views.Score(before, deaths, data.sex, true)
+	if data.week then led = L.ALERT_WEEK_SCORE:format(led) end
+	view:Set("before", view.before, Views.Capitalize(led))
 	view:Set("after", view.after, Views.Capitalize(Views.Score(data.kills or before + 1, deaths, data.sex)))
 end
 
@@ -1214,7 +1217,7 @@ end
 FILL.prey = function(view, data)
 	Views.SetFace(view.face, data.race, data.sex, data.class)
 	view:Set("title", view.title, data.name or "?")
-	view:Set("line", view.line, L.ALERT_PREY_LINE:format(Views.Ordinal(data.count or 0, true)))
+	view:Set("line", view.line, (data.week and L.ALERT_PREY_LINE_WEEK or L.ALERT_PREY_LINE):format(Views.Ordinal(data.count or 0, true)))
 	SetTally(view.tally, data.count or 0, view.lastMark)
 end
 

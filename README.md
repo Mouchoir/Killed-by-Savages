@@ -35,7 +35,17 @@ it was written (see `probe/`):
   and the spell. The recap does not say who owns a pet: when the pet was a
   unit the client knew (a target, a nameplate), its owner is the player
   the client says controls it, or the name its tooltip gives ("Familier de
-  ..."), and the feed then says "killed by X's pet". Each death also keeps
+  ..."), and the feed then says "killed by X's pet". A name from the
+  tooltip alone finds the enemy player of that name the client read lately
+  (names are unique on Forever). Since 1.0.10 a death to a pet whose owner
+  is known is the owner's: it counts on the owner's row of "Our killers",
+  its score and its card ("3 of them by its pet"). When nothing told the
+  owner, the recap may, by a strict rule: its one enemy player is taken for
+  the owner when a hunter or a warlock, and only when the recap holds no
+  other pet and no hit whose source the client hides; with a second player,
+  or a lone player of another class, nothing is deduced. A pet whose owner
+  stays unknown keeps its own row, by its name, as before (all unnamed cats
+  are "Cat"). Each death also keeps
   how many seconds the character had been alive again since its last revive
   (back from the ghost or raised where it fell), up to an hour: the ground
   for telling a killer who waits by the body. Only PvP deaths count. A death
@@ -367,7 +377,13 @@ with a game sound each:
   you and that enemy; a kill spree (3 kills without dying is a Feast, 5
   Carnage, 7 Massacre, 10 Slaughter, 15 Savage, then every 5 more); your
   nemesis slain (the enemy who killed you the most, 3 times at least); your
-  favourite prey (the enemy you killed the most, 5 times at least); your
+  favourite prey (the enemy you killed the most, 5 times at least), both
+  counted on the character played, in the open world, this week by
+  default as the board's card shows them; since 1.0.10 the Animations page
+  chooses this week, all time (as before), or both, and the minima (3, 5,
+  7 or 10 deaths for the nemesis, as many kills for the prey; 3 and 5 by
+  default, as before), and a banner of the week says so ("This week, he
+  led 3 - 4", "Your favourite prey this week, for the 7th time"); your
   player entering or leaving the week's podium (the first three of the
   Players tab), at most once every ten minutes, never at the weekly reset
   nor for what comes in during the minute after login.
@@ -423,9 +439,13 @@ The board comes in two looks, chosen on the General page of the Options.
 and one icon per tab, the period's count leading the header, one leading
 column per list (the one sorted on, larger and lighter), faces in a thin
 ring, and a card docked on the right for the player, the character, the
-enemy or the bounty chosen; an enemy's card gives its guild under its name
+enemy or the bounty chosen (on the Players and Characters tabs, your own
+row, your player or the character you play, keeps a fainter red while
+another is chosen); an enemy's card gives its guild under its name
 (`<Guild>`, the last one a member saw it in) and its race. **Classic**: the
-board of 1.0.6. The look is read when the board is built: one chosen
+board of 1.0.6. In both looks a name in Cyrillic (or Korean, or Chinese)
+is drawn with the game's own file for those letters, never as squares.
+The look is read when the board is built: one chosen
 afterwards takes a reload of the interface, which the page offers with a
 button.
 
@@ -444,6 +464,9 @@ player touched stays the player's, for the whole account.
 | Kill sprees | off | off |
 | Animate the other members' kills | off | off |
 | Banners during a fight too | on | on |
+| Nemesis and favourite prey (1.0.10) | this week | this week |
+| Nemesis from (deaths, 1.0.10) | 3 | 3 |
+| Favourite prey from (kills, 1.0.10) | 5 | 5 |
 | Sounds | on | on |
 | Look for bounty targets around me | on | off |
 | Warn me when one of them is in my zone | on | off |

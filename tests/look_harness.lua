@@ -88,6 +88,25 @@ local function Shown(region)
 	return region ~= nil and region:IsShown() == true
 end
 
+-- The row of a list whose data passes test.
+local function RowFor(view, test)
+	for _, item in ipairs(Rows(view)) do
+		if item.row and item.row.data and test(item.row.data) then return item.row end
+	end
+	return nil
+end
+
+-- Whether every row of a list has the faint red of the viewer's own row
+-- exactly when it is the viewer's and not the one chosen.
+local function MineRight(view, chosen)
+	for _, item in ipairs(Rows(view)) do
+		local data = item.row and item.row.data
+		local mine = data ~= nil and data.me == true and not chosen(data)
+		if Shown(item.row.mine) ~= mine then return false end
+	end
+	return #Rows(view) > 0
+end
+
 -- Every string of a table, nested ones too.
 local function Strings(value, out)
 	out = out or {}
@@ -240,6 +259,11 @@ local firstRow = Rows(players.view)[1].row
 check("a row leads with the sorted column, the name over its line", firstRow.cells[3].text.text == tostring(playerRows[1].kills)
 	and firstRow.cells[2].sub.text ~= nil and firstRow.cells[2].sub.text:find("2", 1, true) ~= nil, firstRow.cells[2].sub.text)
 check("the first player wears the gold medal", Shown(firstRow.cells[1].medal) and firstRow.cells[1].text.text == "")
+-- My own row (1.0.10): the choice's red while chosen, a fainter red after.
+local function PlayerChosen(data) return data.key == players.selected end
+local ownRow = RowFor(players.view, function(data) return data.key == myKey end)
+check("my own row, chosen, has the choice's red alone", ownRow ~= nil and Shown(ownRow.chosen) and not Shown(ownRow.mine)
+	and MineRight(players.view, PlayerChosen))
 -- Another player clicked: its card.
 local corin
 for _, item in ipairs(Rows(players.view)) do
@@ -248,6 +272,13 @@ end
 Click(corin)
 check("another player clicked shows its card, its row lit", players.selected == corin.data.key and board.sheet.titleText.text == "Corin Vale"
 	and Shown(corin.chosen))
+ownRow = RowFor(players.view, function(data) return data.key == myKey end)
+check("another player chosen, my own row keeps a fainter red, his the choice's alone", ownRow ~= nil and Shown(ownRow.mine)
+	and not Shown(ownRow.chosen) and not Shown(corin.mine) and MineRight(players.view, PlayerChosen))
+local mineColor, chosenColor = ownRow and ownRow.mine.colorTexture, corin.chosen.colorTexture
+check("the fainter red is the choice's red, less strong at both ends", mineColor ~= nil and chosenColor ~= nil
+	and mineColor[1] == chosenColor[1] and mineColor[2] == chosenColor[2] and mineColor[3] == chosenColor[3]
+	and mineColor[4] < chosenColor[4] and Look.C.rowMineFade[4] < Look.C.rowFade[4], mineColor and mineColor[4])
 Click(board.sheet.close)
 check("the card's cross puts it away", not Shown(board.sheet) and players.sheetClosed == true)
 UI.Refresh()
@@ -259,6 +290,8 @@ Click(players.view.headers[4])
 local sortedRows = Data(players.view)
 check("a column clicked sorts the list and leads it", players.view.sortKey == "kb" and #sortedRows == 2
 	and sortedRows[1].kb >= sortedRows[2].kb and Shown(players.view.headers[4].arrow) and not Shown(players.view.headers[3].arrow))
+check("sorted again, the fainter red stays with my row", MineRight(players.view, PlayerChosen)
+	and Shown((RowFor(players.view, function(data) return data.key == myKey end) or {}).mine))
 Click(players.view.headers[3])
 
 -- Characters: the stats' characters, mine chosen.
@@ -269,12 +302,28 @@ check("the characters list holds the stats' characters, the alt's too", #charact
 	#characterRows)
 check("my character is chosen, its card open", characters.selected == S.guid and Shown(board.sheet)
 	and board.sheet.titleText.text == "Isolde Brandt" and Said(board.sheet.written, "Isolde Marrow"))
+-- The faint red marks the character playing, not its player's other ones.
+local function Mine(data) return data.guid == S.guid end
+local function MyAlt(data) return data.guid == Alt.guid end
+local function CharacterChosen(data) return data.guid == characters.selected end
+check("the character I play, chosen, has the choice's red alone; my alt has no red",
+	Shown((RowFor(characters.view, Mine) or {}).chosen) and not Shown((RowFor(characters.view, Mine) or {}).mine)
+	and RowFor(characters.view, MyAlt) ~= nil and not Shown(RowFor(characters.view, MyAlt).mine) and MineRight(characters.view, CharacterChosen))
+Click(RowFor(characters.view, function(data) return data.guid == T.guid end))
+check("another character chosen: the one I play keeps a fainter red, my alt still none", characters.selected == T.guid
+	and Shown((RowFor(characters.view, Mine) or {}).mine) and not Shown((RowFor(characters.view, Mine) or {}).chosen)
+	and not Shown((RowFor(characters.view, MyAlt) or {}).mine) and MineRight(characters.view, CharacterChosen))
 local search = characters.filters.searchBox
 search:SetText("corin")
 check("the search keeps the characters that match", #Data(characters.view) == 1 and Data(characters.view)[1].name == "Corin Vale"
 	and Shown(characters.filters.reset))
 Click(characters.filters.reset)
 check("Clear brings them all back", #Data(characters.view) == 3 and search:GetText() == "")
+check("cleared, the fainter red is back on the character I play alone", MineRight(characters.view, CharacterChosen)
+	and Shown((RowFor(characters.view, Mine) or {}).mine))
+Click(RowFor(characters.view, Mine))
+check("the character I play chosen again: the choice's red alone", characters.selected == S.guid
+	and Shown((RowFor(characters.view, Mine) or {}).chosen) and not Shown((RowFor(characters.view, Mine) or {}).mine))
 
 -- Guild: the feed, no card until a name is clicked.
 Click(board.tabButtons.guild)
@@ -317,6 +366,99 @@ Click(hunt.views.buttons[2])
 check("our killers on the other side, the first one chosen", Shown(hunt.killers.panel) and not Shown(hunt.victims.panel)
 	and hunt.selected.list == "killers" and board.sheet.titleText.text == Data(hunt.killers)[1].name)
 Click(hunt.views.buttons[1])
+
+-- A Cyrillic name (1.0.10): the client's face has none of its letters (a
+-- row of squares in game), so its row and its card take the Cyrillic file;
+-- a Latin name keeps the client's face. The name is made up.
+do
+	local Theme, Faces = ns.Theme, ns.Theme.FACES
+	local CYRILLIC = "Мирон Пеплов"
+	-- The files Forever's own fonts name for Cyrillic; both hold every Latin
+	-- letter too (read from the game files, 1.0.10).
+	check("the Cyrillic files are the game's own", Faces.plain.russian == "Fonts\\FRIZQT___CYR.TTF"
+		and Faces.display.russian == "Fonts\\MORPHEUS_CYR.TTF" and Faces.plain.roman == "Fonts\\FRIZQT__.TTF")
+	check("the alphabet a text needs, from its letters", Theme.Alphabet(CYRILLIC) == "russian"
+		and Theme.Alphabet("Élodie Brûlée, Mort-vivant") == nil and Theme.Alphabet("Мирон <Blood Pact>") == "russian"
+		and Theme.Alphabet("늑대") == "korean" and Theme.Alphabet("野蛮人") == "chinese" and Theme.Alphabet(nil) == nil)
+	local enemy = { guid = Guid(150), name = CYRILLIC, class = "WARLOCK", race = "Scourge" }
+	Mock.AddPlayer(enemy.guid, { name = enemy.name, class = enemy.class, race = enemy.race, faction = "Horde" })
+	KillingBlow(S, enemy)
+	UI.Refresh()
+	local cyrRow = RowFor(hunt.victims, function(data) return data.name == CYRILLIC end)
+	local latinRow = RowFor(hunt.victims, function(data) return data.name == HORDE[2].name end)
+	local function Path(text) return text and text.font and text.font.path end
+	check("a Cyrillic name in a list: the Cyrillic file; a Latin one: the client's face", cyrRow ~= nil and latinRow ~= nil
+		and Path(cyrRow.cells[2].text) == Faces.plain.russian and Path(latinRow.cells[2].text) == Faces.plain.roman,
+		cyrRow and Path(cyrRow.cells[2].text))
+	Click(cyrRow)
+	local first, last
+	for _, text in ipairs(board.sheet.pools.text) do
+		if text.shown and text.text == "Мирон" then first = text end
+		if text.shown and text.text == "Пеплов" then last = text end
+	end
+	check("its card: the name in the display face's Cyrillic file", board.sheet.titleText.text == CYRILLIC
+		and Path(first) == Faces.display.russian and first.font.size == 21 and Path(last) == Faces.display.russian,
+		Path(first))
+	-- A text follows its letters: resized it keeps the Cyrillic file, given
+	-- a Latin name (a pooled text, a row the list hands back) it goes back.
+	local probe = Look.Text(board, 12, "bone")
+	probe:SetText(CYRILLIC)
+	local wasCyrillic = Path(probe) == Faces.plain.russian
+	Look.Font(probe, 14)
+	local resized = Path(probe) == Faces.plain.russian and probe.font.size == 14
+	probe:SetText(HORDE[1].name)
+	check("a text follows its letters: Cyrillic, resized, Latin again", wasCyrillic and resized
+		and Path(probe) == Faces.plain.roman and probe.font.size == 14, Path(probe))
+	probe:Hide()
+	-- The display face of the header and the alerts' titles too.
+	local big = board:CreateFontString(nil, "OVERLAY")
+	Theme.DisplayFont(big, 30)
+	local before = Path(big)
+	big:SetText(CYRILLIC)
+	check("the display face takes the Cyrillic file for a Cyrillic text", before == Faces.display.roman
+		and Path(big) == Faces.display.russian and big.font.size == 30, Path(big))
+	big:Hide()
+end
+
+-- A pet's blows are its owner's (1.0.10): the owner's row holds them, one
+-- its tooltip named without a tail joins that row by the name, and its card
+-- says how many its pet dealt; a pet nobody named stays apart.
+do
+	local owner = HORDE[6]
+	local ownerTail = ns.Util.Tail(owner.guid)
+	local now = Mock.Server()
+	local function Died(t, fields)
+		local record = { type = "D", t = t, bucket = "w", mapID = 1424, x = 0.5, y = 0.5, lifeHK = S.state.lifetime }
+		for key, value in pairs(fields) do record[key] = value end
+		ns.Records.AppendOwn(record)
+	end
+	Died(now - 30, { kkind = "p", ktail = ownerTail, kname = owner.name, kclass = "HUNTER", krace = "Tauren" })
+	Died(now - 20, { kkind = "e", kname = "Ronron", otail = ownerTail, oname = owner.name, oclass = "HUNTER", orace = "Tauren" })
+	Died(now - 10, { kkind = "e", kname = "Griffe", oname = owner.name })
+	Died(now, { kkind = "e", kname = "Cat" })
+	advance(1)
+	local ownerRow, stray, apart
+	for _, row in ipairs(Stats.Killers("all", "all")) do
+		if row.tail == ownerTail then ownerRow = row end
+		if row.key == "pet:Cat" then stray = row end
+		if row.key == "name:" .. owner.name then apart = row end
+	end
+	check("a pet's deaths go on its owner's row, by tail or by name; a pet nobody named stays apart", ownerRow ~= nil
+		and ownerRow.count == 3 and ownerRow.byPet == 2 and ownerRow.petName == "Griffe" and ownerRow.kind == "p"
+		and ownerRow.name == owner.name and ownerRow.class == "HUNTER" and apart == nil and stray ~= nil and stray.kind == "e"
+		and stray.byPet == nil, ownerRow and ("%d %s %s"):format(ownerRow.count, tostring(ownerRow.byPet), tostring(ownerRow.petName)))
+	UI.Refresh()
+	Click(hunt.views.buttons[2])
+	local row = RowFor(hunt.killers, function(data) return data.tail == ownerTail end)
+	check("the owner's row is a player's: its race and class", row ~= nil and row.data.classFile == "HUNTER"
+		and row.data.subText ~= ns.L.TOOLTIP_PET, row and row.data.subText)
+	if row then Click(row) end
+	check("its card says how many of our deaths its pet dealt, and the pet", board.sheet.titleText.text == owner.name
+		and Said(board.sheet.written, L.LOOK_BY_PET:format(2, "Griffe")), table.concat(board.sheet.written, " | "))
+	check("its victims count the deaths its pets dealt, named by tail or by name", Said(board.sheet.written, "Isolde Brandt")
+		and Said(board.sheet.written, L.LOOK_TIME_MANY:format(3)), table.concat(board.sheet.written, " | "))
+	Click(hunt.views.buttons[1])
+end
 
 -- Me: my characters, my boards; no card.
 Click(board.tabButtons.me)
@@ -508,6 +650,30 @@ Click(options.allOff)
 check("\"Turn all off\" turns the sprees off too", ns.Prefs.Get("animSpree") == false and ns.Prefs.Get("animOwn") == false
 	and ns.Prefs.Get("animPodium") == false, ns.Prefs.Get("animSpree"))
 for _, key in ipairs({ "animSpree", "animOwn", "animPodium", "animGuild" }) do ns.Prefs.Set(key, nil) end
+-- The nemesis's and the favourite prey's period (1.0.10): the week, all
+-- time or both, the week first.
+local rivals = options.rivalGroup
+check("the Animations page offers the nemesis's and the prey's period, the week chosen", rivals ~= nil and #rivals.buttons == 3
+	and rivals.value == "week" and rivals.buttons[1].value == "week" and rivals.buttons[3].value == "both")
+Click(rivals.buttons[2])
+check("all time chosen, the setting says so", ns.Prefs.Get("rivalPeriod") == "all" and rivals.value == "all")
+ns.Prefs.Set("rivalPeriod", "both")
+UI.Refresh()
+check("the selector follows the setting", rivals.value == "both", rivals.value)
+ns.Prefs.Set("rivalPeriod", nil)
+UI.Refresh()
+-- The minima (1.0.10): 3, 5, 7 or 10; 3 deaths and 5 kills first.
+check("the minima offered, 3 deaths and 5 kills chosen", options.nemesisMinGroup ~= nil and options.preyMinGroup ~= nil
+	and #options.nemesisMinGroup.buttons == 4 and options.nemesisMinGroup.value == 3 and options.preyMinGroup.value == 5)
+Click(options.nemesisMinGroup.buttons[3])
+Click(options.preyMinGroup.buttons[4])
+check("7 deaths and 10 kills chosen, the settings say so", ns.Prefs.Get("nemesisMin") == 7 and ns.Prefs.Get("preyMin") == 10)
+ns.Prefs.Set("nemesisMin", 5)
+UI.Refresh()
+check("the minima follow the settings", options.nemesisMinGroup.value == 5, options.nemesisMinGroup.value)
+ns.Prefs.Set("nemesisMin", nil)
+ns.Prefs.Set("preyMin", nil)
+UI.Refresh()
 Click(options.pageBar.buttons[1])
 check("the look selector says Savages, no reload wanted", options.lookGroup.value == "savages" and not Shown(options.reloadLine))
 Click(options.lookGroup.buttons[2])
@@ -533,6 +699,15 @@ check("Classic keeps its tabs as buttons, the kill sprees' box among the animati
 		end
 		return false
 	end)())
+check("Classic offers the period too, the week chosen", classicOptions.rivalGroup ~= nil and classicOptions.rivalGroup.value == "week")
+Click(classicOptions.rivalGroup.buttons[3])
+check("both chosen in Classic, the setting says so", S.ns.Prefs.Get("rivalPeriod") == "both")
+S.ns.Prefs.Set("rivalPeriod", nil)
+check("Classic offers the minima too", classicOptions.nemesisMinGroup ~= nil and classicOptions.preyMinGroup ~= nil
+	and classicOptions.preyMinGroup.value == 5)
+Click(classicOptions.preyMinGroup.buttons[3])
+check("7 kills chosen in Classic, the setting says so", S.ns.Prefs.Get("preyMin") == 7)
+S.ns.Prefs.Set("preyMin", nil)
 Click(classicOptions.lookGroup.buttons[1])
 check("Savages chosen in Classic: the hint says it takes a reload, the button shows", S.ns.Prefs.Get("look") == "savages"
 	and classicOptions.lookHint.text == S.ns.L.LOOK_RELOAD_LINE and Shown(classicOptions.reloadButton))

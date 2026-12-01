@@ -224,6 +224,154 @@ Kill(Me, E[7], "kb")
 prey = Since(heard, mark, "FavoritePreyKill")[2]
 check("and each kill after it, counted", prey ~= nil and prey.count == 6 and Since(heard, mark, "OwnKill")[6].prey == true)
 
+-- Since 1.0.10 they are those of the week by default, as the board's card
+-- shows them; the setting rivalPeriod says "all" for all time, "both" for
+-- either, all time first. Last week, one enemy killed me five times and I
+-- killed another nine times: of all time, they lead.
+do
+	local Prefs = ns.Prefs
+	local OLD_NEM = { guid = Guid(720), name = "Morvash Gloomtusk", class = "ROGUE", race = "Orc", sex = 2 }
+	local OLD_PREY = { guid = Guid(721), name = "Ishka Pale", class = "PRIEST", race = "Troll", sex = 3 }
+	for _, enemy in ipairs({ OLD_NEM, OLD_PREY }) do
+		Mock.AddPlayer(enemy.guid, { name = enemy.name, class = enemy.class, race = enemy.race, faction = "Horde", sex = enemy.sex })
+	end
+	local lastWeek = Mock.Server() - 8 * 86400
+	for index = 1, 5 do
+		ns.Records.AppendOwn({ type = "D", t = lastWeek + index * 60, bucket = "w", ktail = Tail(OLD_NEM.guid), kname = OLD_NEM.name,
+			kclass = OLD_NEM.class, krace = OLD_NEM.race, kkind = "p", mapID = 1424, x = 0.4, y = 0.6, lifeHK = Me.state.lifetime })
+	end
+	for index = 1, 9 do Kill(Me, OLD_PREY, "kb", lastWeek + 1000 + index * 60) end
+	local function Heard(name, from, nth) return Since(heard, from, name)[nth or 1] end
+	check("the nemesis and the favourite prey are the week's by default", Prefs.Get("rivalPeriod") == "week"
+		and ns.Moments.RivalPeriod() == "week")
+	mark = #heard
+	Kill(Me, E[6], "kb")
+	nemesis = Heard("NemesisKill", mark)
+	check("by the week, the enemy who killed me most this week is my nemesis, though another did more last week",
+		nemesis ~= nil and nemesis.name == E[6].name and nemesis.week == true and nemesis.deaths == 4 and nemesis.kills == 2
+		and nemesis.killsBefore == 1, nemesis and nemesis.deaths)
+	mark = #heard
+	Kill(Me, E[7], "kb")
+	prey = Heard("FavoritePreyKill", mark)
+	check("and the enemy I killed most this week my favourite prey", prey ~= nil and prey.name == E[7].name and prey.week == true
+		and prey.count == 7, prey and prey.count)
+	mark = #heard
+	Kill(Me, OLD_NEM, "kb")
+	Kill(Me, OLD_PREY, "kb")
+	check("last week's leaders are nothing this week", Heard("NemesisKill", mark) == nil and Heard("FavoritePreyKill", mark) == nil)
+	-- This week too, hours apart: four deaths to an enemy in a battleground
+	-- and five to a pet nobody named; neither counts, as of all time.
+	local function Died(hoursAgo, fields)
+		local record = { type = "D", t = Mock.Server() - hoursAgo * 3600, bucket = "w", kkind = "p", mapID = 1424, x = 0.4, y = 0.6,
+			lifeHK = Me.state.lifetime }
+		for key, value in pairs(fields) do record[key] = value end
+		ns.Records.AppendOwn(record)
+	end
+	for index = 1, 4 do
+		Died(index, { bucket = "b", ktail = Tail(E[2].guid), kname = E[2].name, kclass = E[2].class, krace = E[2].race })
+	end
+	for index = 1, 5 do Died(index + 0.5, { kkind = "e", kname = "Cat" }) end
+	mark = #heard
+	Kill(Me, E[2], "kb")
+	Kill(Me, E[6], "kb")
+	nemesis = Heard("NemesisKill", mark)
+	check("deaths in a battleground or to a nameless pet make no nemesis of the week", nemesis ~= nil and nemesis.name == E[6].name
+		and Heard("NemesisKill", mark, 2) == nil, nemesis and nemesis.name)
+	for _ = 1, 7 do Kill(Me, E[1], "kb", nil, { bucket = "b" }) end
+	mark = #heard
+	Kill(Me, E[1], "kb")
+	check("nor kills in a battleground a prey of the week: no battleground kill of it counts", Heard("FavoritePreyKill", mark) == nil)
+
+	Prefs.Set("rivalPeriod", "all")
+	mark = #heard
+	Kill(Me, E[6], "kb")
+	Kill(Me, E[7], "kb")
+	check("of all time, this week's leaders are not", Heard("NemesisKill", mark) == nil and Heard("FavoritePreyKill", mark) == nil)
+	mark = #heard
+	Kill(Me, OLD_NEM, "kb")
+	Kill(Me, OLD_PREY, "kb")
+	nemesis, prey = Heard("NemesisKill", mark), Heard("FavoritePreyKill", mark)
+	check("of all time, last week's leaders are, with their whole score", nemesis ~= nil and nemesis.name == OLD_NEM.name
+		and nemesis.week == nil and nemesis.deaths == 5 and nemesis.kills == 2 and prey ~= nil and prey.name == OLD_PREY.name
+		and prey.week == nil and prey.count == 11, prey and prey.count)
+
+	Prefs.Set("rivalPeriod", "both")
+	mark = #heard
+	Kill(Me, E[6], "kb")
+	Kill(Me, OLD_NEM, "kb")
+	local week, always = Heard("NemesisKill", mark), Heard("NemesisKill", mark, 2)
+	check("with both, the week's nemesis and the one of all time", week ~= nil and week.name == E[6].name and week.week == true
+		and always ~= nil and always.name == OLD_NEM.name and always.week == nil)
+	mark = #heard
+	Kill(Me, E[7], "kb")
+	Kill(Me, OLD_PREY, "kb")
+	week, always = Heard("FavoritePreyKill", mark), Heard("FavoritePreyKill", mark, 2)
+	check("and the week's favourite prey and the one of all time", week ~= nil and week.name == E[7].name and week.week == true
+		and week.count == 9 and always ~= nil and always.name == OLD_PREY.name and always.week == nil and always.count == 12)
+	-- Leading both ways: all time first, its whole score. One who killed me
+	-- twice last week and five times this week, hours apart; the prey of the
+	-- week caught up with the one of all time.
+	local BOTH = { guid = Guid(722), name = "Grenna Saltmire", class = "SHAMAN", race = "Orc", sex = 3 }
+	Mock.AddPlayer(BOTH.guid, { name = BOTH.name, class = BOTH.class, race = BOTH.race, faction = "Horde", sex = BOTH.sex })
+	local bothFields = { ktail = Tail(BOTH.guid), kname = BOTH.name, kclass = BOTH.class, krace = BOTH.race }
+	for index = 1, 2 do Died(8 * 24 + index, bothFields) end
+	for index = 1, 5 do Died(index + 0.25, bothFields) end
+	mark = #heard
+	Kill(Me, BOTH, "kb")
+	nemesis = Heard("NemesisKill", mark)
+	check("with both, a nemesis of the week and of all time is all time's, with its whole score", nemesis ~= nil
+		and nemesis.name == BOTH.name and nemesis.week == nil and nemesis.deaths == 7, nemesis and nemesis.deaths)
+	mark = #heard
+	for _ = 1, 3 do Kill(Me, E[7], "kb") end
+	prey = Heard("FavoritePreyKill", mark, 3)
+	check("and a prey of the week that ties the one of all time is all time's", Heard("FavoritePreyKill", mark).week == true
+		and prey ~= nil and prey.name == E[7].name and prey.week == nil and prey.count == 12, prey and prey.count)
+	-- E[6] leads again both ways, as the checks after this block expect.
+	for index = 1, 3 do Died(index + 0.75, { ktail = Tail(E[6].guid), kname = E[6].name, kclass = E[6].class, krace = E[6].race }) end
+	Prefs.Set("rivalPeriod", "never")
+	check("a period it does not know reads as the week", ns.Moments.RivalPeriod() == "week")
+	Prefs.Set("rivalPeriod", nil)
+end
+
+-- The minima (1.0.10): 3 deaths and 5 kills by default, else the player's
+-- settings nemesisMin and preyMin, of the week as of all time. E[6] leads
+-- the week's deaths with 7, E[7] its kills with 12.
+do
+	local Prefs, Moments = ns.Prefs, ns.Moments
+	check("a nemesis from 3 deaths and a prey from 5 kills by default", Moments.NemesisMin() == 3 and Moments.PreyMin() == 5
+		and Prefs.Get("nemesisMin") == 3 and Prefs.Get("preyMin") == 5)
+	Prefs.Set("nemesisMin", 10)
+	Prefs.Set("preyMin", 20)
+	mark = #heard
+	Kill(Me, E[6], "kb")
+	Kill(Me, E[7], "kb")
+	check("leaders of the week under the minima are no nemesis and no prey", #Since(heard, mark, "NemesisKill") == 0
+		and #Since(heard, mark, "FavoritePreyKill") == 0)
+	Prefs.Set("nemesisMin", 7)
+	Prefs.Set("preyMin", 10)
+	mark = #heard
+	Kill(Me, E[6], "kb")
+	Kill(Me, E[7], "kb")
+	nemesis, prey = Since(heard, mark, "NemesisKill")[1], Since(heard, mark, "FavoritePreyKill")[1]
+	check("at the minima, they are", nemesis ~= nil and nemesis.name == E[6].name and nemesis.deaths == 7 and prey ~= nil
+		and prey.name == E[7].name and prey.count == 14, prey and prey.count)
+	Prefs.Set("rivalPeriod", "all")
+	Prefs.Set("nemesisMin", 10)
+	Prefs.Set("preyMin", 20)
+	mark = #heard
+	Kill(Me, E[6], "kb")
+	Kill(Me, E[7], "kb")
+	check("of all time, the minima hold too", #Since(heard, mark, "NemesisKill") == 0 and #Since(heard, mark, "FavoritePreyKill") == 0)
+	Prefs.Set("nemesisMin", "ten")
+	Prefs.Set("preyMin", 0)
+	check("a minimum that is no whole number from 1 to 100 reads as the default", Moments.NemesisMin() == 3 and Moments.PreyMin() == 5)
+	mark = #heard
+	Kill(Me, E[6], "kb")
+	Kill(Me, E[7], "kb")
+	check("and of all time the leaders are again", #Since(heard, mark, "NemesisKill") == 1 and #Since(heard, mark, "FavoritePreyKill") == 1)
+	for _, key in ipairs({ "rivalPeriod", "nemesisMin", "preyMin" }) do Prefs.Set(key, nil) end
+end
+
 -- In a raid.
 Me.state.group = { kind = "raid", members = {} }
 for index = 1, 8 do Me.state.group.members[index] = { guid = Guid(800 + index), subgroup = 1 } end
@@ -435,6 +583,20 @@ check("then lies on its side, 130 to the right, turned 320 degrees, still", prey
 Drain()
 check("at rest, where its course ends", preyHead.kbsCourse.k == 1)
 
+-- Of the week, by the setting (1.0.10): the nemesis's score and the prey's
+-- count are the week's, and the banners say so; the moments' events bring
+-- the week to them.
+ns.Fire("NemesisKill", { name = E[6].name, race = "Tauren", sex = 3, kills = 2, killsBefore = 1, deaths = 4, week = true })
+advance(0)
+check("the week's nemesis: its score is the week's, said so", Kind("banner") == "nemesis" and A.Current().banner.data.week == true
+	and Texts("banner").before == "Cette semaine, elle menait 1 - 4" and Texts("banner").after == "Elle mène 2 - 4", Texts("banner").before)
+Drain()
+ns.Fire("FavoritePreyKill", { name = E[7].name, race = "Orc", sex = 2, count = 6, week = true })
+advance(0)
+check("the week's favourite prey: its count is the week's, said so", Kind("banner") == "prey"
+	and Texts("banner").line == "Ta proie favorite de la semaine, pour la 6e fois", Texts("banner").line)
+Drain()
+
 -- More than three waiting: the least important go.
 A.Banner("kill", { firstAt = Mock.Now(), victims = { P1 } })
 A.Banner("prey", { name = E[7].name, count = 6 })
@@ -627,6 +789,23 @@ check("a name that is not letters, spaces, apostrophes, hyphens: no protected bu
 check("names checked", A.SafeName("Zul'kesh Lamevive") and A.SafeName("Élodie Brûlée") and A.SafeName("Anne-Lise Dor")
 	and not A.SafeName("Bob|cff") and not A.SafeName("Bob  Two") and not A.SafeName(" Bob") and not A.SafeName("Bob/run")
 	and not A.SafeName("Bob×Two") and not A.SafeName(""))
+Drain()
+
+-- A Cyrillic name (1.0.10, made up): the band's line draws it with the
+-- Cyrillic file (the client's face has none of its letters), the title
+-- keeps the display face, and the Cibler button targets it.
+local cyrillic = {}
+for key, value in pairs(bounty) do cyrillic[key] = value end
+cyrillic.target, cyrillic.name = "1234-0000C1A1", "Мирон Пеплов"
+ns.Fire("BountyNear", { bounty = cyrillic, unit = "target", how = "target", level = 58, name = cyrillic.name, race = "Scourge" })
+local nearView = ns.AlertViews.Peek("near")
+check("a Cyrillic name on a band: its line whole, in the Cyrillic file", Kind("band") == "near"
+	and Texts("band").line:find(cyrillic.name, 1, true) == 1 and nearView.line.font.path == ns.Theme.FACES.plain.russian
+	and nearView.title.font.path == ns.Theme.FACES.display.roman, nearView.line.font and nearView.line.font.path)
+check("its Cibler targets it", A.Secure("target") and A.Secure("target").shown
+	and A.Secure("target").macro == "/cleartarget\n/targetexact Мирон Пеплов", A.Secure("target") and A.Secure("target").macro)
+check("Cyrillic letters are fit for a macro, other scripts not yet", A.SafeName("Мирон Пеплов") and A.SafeName("Ёлка Щукина")
+	and not A.SafeName("늑대") and not A.SafeName("Мирон\nПеплов"))
 Drain()
 
 -- In a fight: no band, it waits for the end of the fight, ten seconds at
@@ -1182,6 +1361,18 @@ A.Test("spree15")
 advance(0)
 check("Série : 15, Sauvage", Texts("banner").title == "SAUVAGE" and Texts("banner").line == "15 kills sans mourir, la série continue")
 Drain()
+A.Test("nemesis")
+advance(0)
+check("Bête noire: of the week, as the setting says by default", (Texts("banner").before or ""):find("^Cette semaine, ") ~= nil,
+	Texts("banner").before)
+Drain()
+ns.Prefs.Set("rivalPeriod", "all")
+A.Test("prey")
+advance(0)
+check("Proie favorite: of all time when the setting says so", Texts("banner").line == "Ta proie favorite, pour la 7e fois",
+	Texts("banner").line)
+Drain()
+ns.Prefs.Set("rivalPeriod", nil)
 A.Test("podium2")
 advance(0)
 check("Entrée : 2e", Texts("banner").title == "SUR LE PODIUM" and Texts("banner").before == "4e de la semaine"

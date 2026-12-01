@@ -159,8 +159,9 @@ function Alerts.Sound(kind)
 	return nil
 end
 
--- A name fit for a macro: letters (Latin, accents included), single spaces,
--- apostrophes and hyphens, nothing else; nil for anything else.
+-- A name fit for a macro: letters (Latin, accents included, and Cyrillic
+-- since 1.0.10), single spaces, apostrophes and hyphens, nothing else; nil
+-- for anything else.
 function Alerts.SafeName(name)
 	if type(name) ~= "string" or Util.IsSecret(name) or name == "" or #name > 48 then return nil end
 	local index, length = 1, #name
@@ -172,6 +173,11 @@ function Alerts.SafeName(name)
 			local next = name:byte(index + 1)
 			-- U+00C0 to U+017F, the multiplication and division signs excepted
 			if not next or next < 128 or next > 191 or (byte == 195 and (next == 151 or next == 183)) then return nil end
+			index = index + 2
+		elseif byte >= 208 and byte <= 211 then
+			-- Cyrillic, U+0400 to U+04FF
+			local next = name:byte(index + 1)
+			if not next or next < 128 or next > 191 then return nil end
 			index = index + 2
 		else
 			return nil
@@ -1704,12 +1710,17 @@ for _, count in ipairs({ 3, 5, 7, 10, 15 }) do
 		return true
 	end)
 end
+-- The nemesis and the prey of a test speak as the setting would: of the
+-- week when the week is what counts (1.0.10).
+local function TestWeek()
+	return ns.Moments ~= nil and ns.Moments.RivalPeriod() == "week" or nil
+end
 Def("TEST_GROUP_KILLS", 1, "nemesis", "TEST_NEMESIS", function()
-	Alerts.Banner("nemesis", Copy(KRAGGA, { test = true, killsBefore = 3, kills = 4, deaths = 4 }))
+	Alerts.Banner("nemesis", Copy(KRAGGA, { test = true, killsBefore = 3, kills = 4, deaths = 4, week = TestWeek() }))
 	return true
 end)
 Def("TEST_GROUP_KILLS", 1, "prey", "TEST_PREY", function()
-	Alerts.Banner("prey", Copy(ZULKESH, { test = true, count = 7 }))
+	Alerts.Banner("prey", Copy(ZULKESH, { test = true, count = 7, week = TestWeek() }))
 	return true
 end)
 
@@ -1778,9 +1789,9 @@ end)
 
 Def("TEST_GROUP_QUEUE", 1, "five", "TEST_FIVE", function()
 	Alerts.QueueKill(TestKill(GROKMAR, true, 3, 1), true)
-	Alerts.Banner("prey", Copy(ZULKESH, { test = true, count = 7 }))
+	Alerts.Banner("prey", Copy(ZULKESH, { test = true, count = 7, week = TestWeek() }))
 	Alerts.Banner("spree", { test = true, count = 5, tier = ns.Moments.Tier(5) })
-	Alerts.Banner("nemesis", Copy(KRAGGA, { test = true, killsBefore = 3, kills = 4, deaths = 4 }))
+	Alerts.Banner("nemesis", Copy(KRAGGA, { test = true, killsBefore = 3, kills = 4, deaths = 4, week = TestWeek() }))
 	return Alerts.OnBountyKill(TestClaim("k"), nil, { test = true, stamp = false })
 end)
 Def("TEST_GROUP_QUEUE", 1, "raid", "TEST_RAID", function()
@@ -1909,12 +1920,12 @@ end)
 ns.Hook("NemesisKill", function(p)
 	if type(p) ~= "table" or not (Alerts.Enabled("nemesis") and InWorld()) then return end
 	Alerts.Banner("nemesis", { tail = p.tail, name = p.name, race = p.race, sex = p.sex, class = p.class, kills = p.kills,
-		killsBefore = p.killsBefore, deaths = p.deaths })
+		killsBefore = p.killsBefore, deaths = p.deaths, week = p.week })
 end)
 
 ns.Hook("FavoritePreyKill", function(p)
 	if type(p) ~= "table" or not (Alerts.Enabled("prey") and InWorld()) then return end
-	Alerts.Banner("prey", { tail = p.tail, name = p.name, race = p.race, sex = p.sex, class = p.class, count = p.count })
+	Alerts.Banner("prey", { tail = p.tail, name = p.name, race = p.race, sex = p.sex, class = p.class, count = p.count, week = p.week })
 end)
 
 ns.Hook("PodiumEnter", function(p)

@@ -43,6 +43,96 @@ Theme.PAD = 16
 Theme.ROW = 22
 Theme.FONT_PATH = "Fonts\\MORPHEUS.TTF"
 
+--------------------------------------------------------------------------------
+-- Faces by alphabet
+--
+-- A face set by its file draws only the letters that file has: on a French
+-- client a Cyrillic name was a row of squares (1.0.10). Forever's own fonts
+-- name a file per alphabet (Blizzard_Fonts_Shared, Fonts.xml), so a text
+-- whose letters the client's face lacks takes the file that has them. The
+-- Cyrillic files hold every Latin letter too: a name mixing both reads whole.
+--------------------------------------------------------------------------------
+
+Theme.FACES = {
+	plain = { roman = "Fonts\\FRIZQT__.TTF", russian = "Fonts\\FRIZQT___CYR.TTF", korean = "Fonts\\2002.TTF",
+		simplifiedchinese = "Fonts\\ARKai_T.ttf", traditionalchinese = "Fonts\\blei00d.TTF" },
+	display = { roman = Theme.FONT_PATH, russian = "Fonts\\MORPHEUS_CYR.TTF", korean = "Fonts\\K_Pagetext.TTF",
+		simplifiedchinese = "Fonts\\ARKai_T.ttf", traditionalchinese = "Fonts\\blei00d.TTF" },
+}
+
+local CLIENT_ALPHABET = { ruRU = "russian", koKR = "korean", zhCN = "simplifiedchinese", zhTW = "traditionalchinese" }
+local clientAlphabet
+
+local function ClientAlphabet()
+	if not clientAlphabet then
+		local locale = Util.Fn(GetLocale) and GetLocale() or nil
+		clientAlphabet = CLIENT_ALPHABET[locale] or "roman"
+	end
+	return clientAlphabet
+end
+
+-- From the UTF-8 lead bytes: Cyrillic (U+0400-04FF), Hangul (U+A000-DFFF),
+-- Chinese (U+4000-9FFF).
+local function Scan(text)
+	if text:find("[\208-\211][\128-\191]") then return "russian" end
+	if text:find("[\234-\237][\128-\191][\128-\191]") then return "korean" end
+	if text:find("[\228-\233][\128-\191][\128-\191]") then return "chinese" end
+	return false
+end
+
+-- The alphabet a text needs beyond the Latin one, or nil.
+function Theme.Alphabet(text)
+	if type(text) ~= "string" then return nil end
+	local ok, found = pcall(Scan, text)
+	return ok and found or nil
+end
+
+-- The file to draw a text with: the client's own face, or the one that has
+-- the text's letters.
+function Theme.FaceFile(display, text)
+	local client = ClientAlphabet()
+	local wanted = Theme.Alphabet(text)
+	if wanted == "chinese" then wanted = client == "traditionalchinese" and client or "simplifiedchinese" end
+	local faces = Theme.FACES[display and "display" or "plain"]
+	if wanted == nil or wanted == client then
+		if not display and type(STANDARD_TEXT_FONT) == "string" and STANDARD_TEXT_FONT ~= "" then return STANDARD_TEXT_FONT end
+		return faces[client]
+	end
+	return faces[wanted]
+end
+
+-- Draws the text with its face now, if it changed.
+function Theme.FitFace(region, text)
+	local face = region.kbsFace
+	if not face then return false end
+	local file = Theme.FaceFile(face.display, text)
+	if region.kbsFaceSet == file .. "|" .. face.size .. "|" .. face.flags then return true end
+	local called, ok = pcall(region.SetFont, region, file, face.size, face.flags)
+	if not (called and ok) then
+		-- A file the client refused: its own face, as before 1.0.10.
+		file = Theme.FaceFile(face.display, nil)
+		called, ok = pcall(region.SetFont, region, file, face.size, face.flags)
+	end
+	region.kbsFaceSet = called and ok and (file .. "|" .. face.size .. "|" .. face.flags) or nil
+	return region.kbsFaceSet ~= nil
+end
+
+-- A text's face at a size (display: Morpheus), kept on the text: whenever
+-- its text changes, the face follows the letters it holds. False when the
+-- client takes no file.
+function Theme.Face(region, size, display, flags)
+	region.kbsFace = { size = size or 12, display = display and true or false, flags = flags or "" }
+	if not region.kbsFaceHooked then
+		region.kbsFaceHooked = true
+		local SetText = region.SetText
+		region.SetText = function(self, text, ...)
+			Theme.FitFace(self, text)
+			return SetText(self, text, ...)
+		end
+	end
+	return Theme.FitFace(region, region:GetText())
+end
+
 local WHITE = "Interface\\Buttons\\WHITE8X8"
 local TOOLTIP_BORDER = "Interface\\Tooltips\\UI-Tooltip-Border"
 local PARCHMENT = "Interface\\QuestFrame\\QuestBG"
@@ -272,7 +362,7 @@ end
 
 -- The big number of the header, in the game's display face.
 function Theme.DisplayFont(fontString, size)
-	if not fontString:SetFont(Theme.FONT_PATH, size or 24, "") then
+	if not Theme.Face(fontString, size or 24, true) then
 		fontString:SetFontObject(GameFontNormalHuge or GameFontNormalLarge)
 	end
 	fontString:SetShadowColor(0, 0, 0, 1)

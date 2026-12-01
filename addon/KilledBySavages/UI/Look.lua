@@ -82,6 +82,8 @@ Look.C = {
 	brownTop = Hex("3A2416"), brownBottom = Hex("24160D"), badge = Hex("9B1B24"),
 	railOn = Hex("78141C", 0.85), railMid = Hex("78141C", 0.25), railOff = Hex("78141C", 0),
 	rowOn = Hex("8C161E", 0.55), rowFade = Hex("8C161E", 0.16), stripe = Hex("FFEBC8", 0.022), hover = Hex("FFEBC8", 0.055),
+	-- The viewer's own row: the chosen row's red, under half as strong.
+	rowMine = Hex("8C161E", 0.24), rowMineFade = Hex("8C161E", 0.07),
 	msFrom = Hex("8C1A22"), msTo = Hex("C94A4F"), msBack = Hex("D8C7A3", 0.16),
 }
 
@@ -134,13 +136,11 @@ end
 -- Text
 --------------------------------------------------------------------------------
 
-Look.FONT = (type(STANDARD_TEXT_FONT) == "string" and STANDARD_TEXT_FONT ~= "") and STANDARD_TEXT_FONT or "Fonts\\FRIZQT__.TTF"
-Look.DISPLAY = Theme.FONT_PATH
-
 -- The game's face at a size, or Morpheus for the display texts, with the
--- one pixel shadow every text of the board has.
+-- one pixel shadow every text of the board has. The face follows the
+-- letters of the text (Theme.Face): a Cyrillic name gets the Cyrillic file.
 function Look.Font(region, size, display)
-	local ok = region:SetFont(display and Look.DISPLAY or Look.FONT, size or 12, "")
+	local ok = Theme.Face(region, size or 12, display)
 	if not ok and region.SetFontObject then
 		region:SetFontObject((size or 12) >= 14 and "GameFontNormalLarge" or "GameFontHighlightSmall")
 	end
@@ -1216,8 +1216,10 @@ end
 
 -- The kills and deaths of the period, per character, between the guild and
 -- one enemy: { [guid] = kills }, { [guid] = deaths }. All time is read from
--- the scores each journal keeps; a week from its lists.
-local function Score(tail, period, bucket)
+-- the scores each journal keeps; a week from its lists. Its pet's blows are
+-- its own (1.0.10), those whose record names it by its name alone too.
+local function Score(tail, period, bucket, name)
+	local byName = type(name) == "string" and ("name:" .. name) or nil
 	local Stats = ns.Stats
 	local kills, deaths = {}, {}
 	local week
@@ -1231,13 +1233,18 @@ local function Score(tail, period, bucket)
 			end
 			for _, item in ipairs(agg.deathWeeks[week] or {}) do
 				local record = item.record
-				if record.ktail == tail and (bucket == "all" or record.bucket == bucket) then deaths[guid] = (deaths[guid] or 0) + 1 end
+				local key = ns.Stats.Culprit(record)
+				if (key == tail or (byName and key == byName)) and (bucket == "all" or record.bucket == bucket) then
+					deaths[guid] = (deaths[guid] or 0) + 1
+				end
 			end
 		elseif bucket ~= "b" then
 			-- The scores count the world only: the battlegrounds hide whom one kills.
 			local victim, killer = agg.victims[tail], agg.killers[tail]
+			local named = byName and agg.killers[byName] or nil
 			if victim and victim.count > 0 then kills[guid] = victim.count end
-			if killer and killer.count > 0 then deaths[guid] = killer.count end
+			local count = (killer and killer.count or 0) + (named and named.count or 0)
+			if count > 0 then deaths[guid] = count end
 		end
 	end
 	return kills, deaths
@@ -1409,9 +1416,13 @@ function Look.ShowEnemy(card, enemy, period, bucket)
 		{ L.LOOK_HUNTERS, Theme.Number(weekVictim.byCount or 0), Theme.Number(allVictim.byCount or 0) },
 		{ L.LOOK_OUR_DEATHS, Theme.Number(weekKiller.count or 0), Theme.Number(allKiller.count or 0) },
 	})
+	-- Of our deaths, those its pet dealt (1.0.10), and the pet's name.
+	if (allKiller.byPet or 0) > 0 then
+		card:Note(L.LOOK_BY_PET:format(allKiller.byPet, allKiller.petName or "?"), "muted")
+	end
 	card:Section(L.LOOK_LAST_SEEN)
 	card:Para(LastMet(tail) or L.LOOK_NEVER_SEEN, "sand")
-	local kills, deaths = Score(tail, period, bucket)
+	local kills, deaths = Score(tail, period, bucket, enemy.name)
 	card:Section(L.LOOK_HUNTERS)
 	local hunters = ByPlayer(kills)
 	if #hunters == 0 then card:Para(L.LOOK_NOBODY, "muted") end

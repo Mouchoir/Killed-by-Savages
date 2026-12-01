@@ -11,7 +11,7 @@ local _, ns = ...
 --
 -- In the Savages look: the face and crest, the name in its class colour,
 -- the role, level and player under it, and the card of the character
--- chosen (mine until another is clicked).
+-- chosen (mine until another is clicked; then my row stays faintly lit).
 --------------------------------------------------------------------------------
 
 local Theme = ns.Theme
@@ -168,6 +168,8 @@ local function BuildSavages(frame)
 	}, {
 		savages = true, sortKey = "kills", emptyText = L.EMPTY_PLAYERS, tooltip = RankTip,
 		selected = function(data) return data.guid == frame.selected end,
+		-- The character playing, not its player's other ones.
+		mine = function(data) return data.me == true end,
 		onClick = function(data)
 			frame.selected, frame.sheetClosed = data.guid, false
 			ns.UI.Refresh()

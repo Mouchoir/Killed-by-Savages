@@ -602,7 +602,51 @@ local function NotePetOwner(owner)
 	while #trail > PET_OWNER_TRAIL do table.remove(trail, 1) end
 end
 
-local function KillerFields(first)
+-- What dealt a hit of the recap, by its GUID: an enemy "player", a "pet",
+-- the character itself ("self": a curse that hurts its bearer, an item),
+-- the world ("env": a fall, drowning, lava; no source), anything else
+-- ("npc"), or "secret" when the client hides it.
+local function SourceOf(event)
+	if Safe(event.event) == "ENVIRONMENTAL_DAMAGE" then return "env" end
+	local guid = Safe(event.sourceGUID)
+	if guid == SECRET then return "secret" end
+	if type(guid) ~= "string" or guid == "" then return "env" end
+	if guid == Identity.me.guid then return "self" end
+	local kind = Util.GuidKind(guid)
+	if kind == "Player" then return "player" end
+	if kind == "Pet" then return "pet" end
+	return "npc"
+end
+
+-- The owner of a pet that killed, when nothing else told it (1.0.10): the
+-- one enemy player of the recap, if a hunter or a warlock. Strict: with a
+-- second player, another pet (whose owner may be anyone) or a hit whose
+-- source the client hides, nothing is deduced, and nil comes with why.
+-- The recap keeps only the last hits: an owner whose hits are not among
+-- them is not seen.
+local OWNER_CLASSES = { HUNTER = true, WARLOCK = true }
+
+local function RecapOwner(events, petGuid)
+	local player
+	for index = 1, #events do
+		local event = events[index]
+		if type(event) ~= "table" or Util.IsSecretTable(event) then return nil, "secret" end
+		local source = SourceOf(event)
+		local guid = Safe(event.sourceGUID)
+		if source == "secret" then return nil, "secret" end
+		if source == "player" then
+			if player and guid ~= player then return nil, "players" end
+			player = guid
+		elseif source == "pet" and guid ~= petGuid then
+			return nil, "pet"
+		end
+	end
+	if not player then return nil, "none" end
+	if not OWNER_CLASSES[Safe(Identity.PlayerFacts(player).class)] then return nil, "class" end
+	return player
+end
+
+local function KillerFields(first, events)
 	local guid = first.sourceGUID
 	if type(guid) ~= "string" or guid == SECRET then return nil end
 	local kind = Util.GuidKind(guid)
@@ -628,8 +672,22 @@ local function KillerFields(first)
 		fields.kkind = "e"
 		fields.kname = Safe(first.sourceName) ~= SECRET and Safe(first.sourceName) or nil
 		local owner = Identity.PetOwner(guid)
-		if owner and owner.guid then
-			local facts = Identity.PlayerFacts(owner.guid)
+		-- Nothing told it: the recap's lone hunter or warlock is taken for
+		-- it, by the strict rule of RecapOwner.
+		if not owner and type(events) == "table" then
+			local ok, deduced, why = pcall(RecapOwner, events, guid)
+			if ok and deduced then
+				owner = { guid = deduced, how = "recap" }
+			else
+				ns.Count("detect.recapOwner." .. (ok and tostring(why) or "error"))
+			end
+		end
+		-- Named by the pet's tooltip alone: the player of that name read
+		-- lately gives the rest (1.0.10).
+		local ownerGuid = owner and (owner.guid or Identity.GuidOfName(owner.name))
+		if owner and not owner.guid and ownerGuid then ns.Count("detect.petOwner.byName") end
+		if ownerGuid then
+			local facts = Identity.PlayerFacts(ownerGuid)
 			fields.otail = facts.tail
 			fields.oname = Safe(facts.name) ~= SECRET and facts.name or owner.name
 			fields.oclass = Safe(facts.class) ~= SECRET and facts.class or nil
@@ -647,22 +705,6 @@ local function KillerFields(first)
 		return fields
 	end
 	return nil
-end
-
--- What dealt a hit of the recap, by its GUID: an enemy "player", a "pet",
--- the character itself ("self": a curse that hurts its bearer, an item),
--- the world ("env": a fall, drowning, lava; no source), anything else
--- ("npc"), or "secret" when the client hides it.
-local function SourceOf(event)
-	if Safe(event.event) == "ENVIRONMENTAL_DAMAGE" then return "env" end
-	local guid = Safe(event.sourceGUID)
-	if guid == SECRET then return "secret" end
-	if type(guid) ~= "string" or guid == "" then return "env" end
-	if guid == Identity.me.guid then return "self" end
-	local kind = Util.GuidKind(guid)
-	if kind == "Player" then return "player" end
-	if kind == "Pet" then return "pet" end
-	return "npc"
 end
 
 local VIA = { npc = "n", env = "e", self = "s", secret = "u" }
@@ -764,7 +806,7 @@ local function ReadRecap(death)
 		ns.Count("detect.deathNotPvp." .. tostring(source))
 		return true, nil
 	end
-	local okRead, fields = pcall(KillerFields, hit)
+	local okRead, fields = pcall(KillerFields, hit, events)
 	if not okRead or not fields then
 		entry.verdict = "unread"
 		NoteDeath(entry)

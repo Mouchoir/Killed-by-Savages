@@ -14,6 +14,10 @@ local _, ns = ...
 --                     then every 5
 --   NemesisKill       I kill the enemy who killed me most, 3 times at least
 --   FavoritePreyKill  I kill the enemy I killed most, 5 times at least
+--                     (both of the week by default, as the board's card
+--                     shows them; of all time, or either, by the setting
+--                     rivalPeriod; the 3 and the 5 are the settings
+--                     nemesisMin and preyMin; all since 1.0.10)
 --   PodiumEnter       my player climbs to 1st, 2nd or 3rd of the week's
 --                     players (the Players tab, everywhere)
 --   PodiumLeave       my player is pushed out of the first three
@@ -45,8 +49,9 @@ Moments.SPREE_TIERS = { [3] = 1, [5] = 2, [7] = 3, [10] = 4, [15] = 5 }
 Moments.SPREE_TOP = 15          -- past it, a tier every SPREE_EVERY kills, the top one
 Moments.SPREE_EVERY = 5
 Moments.SPREE_LOOK = 2000       -- records looked back for the last death
-Moments.NEMESIS_MIN = 3
-Moments.PREY_MIN = 5
+Moments.NEMESIS_MIN = 3         -- unless the setting nemesisMin says otherwise (1.0.10)
+Moments.PREY_MIN = 5            -- unless the setting preyMin says otherwise
+Moments.MINIMA = { 3, 5, 7, 10 } -- what the Options offer for either
 Moments.PODIUM = 3              -- the places of the podium
 Moments.PODIUM_GAP = 600        -- one podium event at most this often
 Moments.PODIUM_SETTLE = 60      -- seconds after login (or a guild joined) the podium only takes note
@@ -140,6 +145,82 @@ local function Top(list)
 	return top
 end
 
+Moments.RIVAL_PERIODS = { week = true, all = true, both = true }
+
+-- What the nemesis and the favourite prey are judged on: "week" (the
+-- default since 1.0.10), "all" time (before it), or "both".
+function Moments.RivalPeriod()
+	local period = ns.Prefs and ns.Prefs.Get("rivalPeriod")
+	if type(period) == "string" and Moments.RIVAL_PERIODS[period] then return period end
+	return "week"
+end
+
+-- How many deaths to an enemy make it a nemesis at least, how many kills a
+-- favourite prey: the player's settings (1.0.10), so that the first fights
+-- of a week do not crown anyone; a whole number from 1 to 100, else the
+-- default.
+local function Minimum(key, default)
+	local value = ns.Prefs and ns.Prefs.Get(key)
+	if type(value) == "number" and value >= 1 and value <= 100 and value % 1 == 0 then return value end
+	return default
+end
+
+function Moments.NemesisMin()
+	return Minimum("nemesisMin", Moments.NEMESIS_MIN)
+end
+
+function Moments.PreyMin()
+	return Minimum("preyMin", Moments.PREY_MIN)
+end
+
+-- The score with each enemy over one week, as the all-time one counts
+-- (the world only, a death on its culprit): kills by victim, deaths by
+-- culprit, and the highest of each, players only for the culprits.
+local function WeekScores(agg, week)
+	local kills, deaths, topKills, topDeaths = {}, {}, 0, 0
+	for _, item in ipairs(agg.killWeeks[week] or {}) do
+		local record = item.record
+		if record.vtail and record.bucket ~= "b" then
+			local count = (kills[record.vtail] or 0) + 1
+			kills[record.vtail] = count
+			if count > topKills then topKills = count end
+		end
+	end
+	for _, item in ipairs(agg.deathWeeks[week] or {}) do
+		local record = item.record
+		local key, tail = Stats.Culprit(record)
+		if tail and record.bucket ~= "b" then
+			local count = (deaths[key] or 0) + 1
+			deaths[key] = count
+			if count > topDeaths then topDeaths = count end
+		end
+	end
+	return kills, deaths, topKills, topDeaths
+end
+
+-- Whether the victim of my kill is my nemesis, my favourite prey, by the
+-- period chosen: for each, the score that made it so ({ kills, deaths,
+-- week = true when the week's }), or nil. With "both", all time first: its
+-- numbers say more.
+local function Rivals(agg, record, kills, deaths)
+	local tail = record.vtail
+	if not tail then return nil, nil end
+	local period = Moments.RivalPeriod()
+	local nemesisMin, preyMin = Moments.NemesisMin(), Moments.PreyMin()
+	local nemesis, prey
+	if period ~= "week" then
+		if deaths >= nemesisMin and deaths >= Top(agg.killers) then nemesis = { kills = kills, deaths = deaths } end
+		if kills >= preyMin and kills >= Top(agg.victims) then prey = { kills = kills, deaths = deaths } end
+	end
+	if period ~= "all" and not (nemesis and prey) then
+		local weekKills, weekDeaths, topKills, topDeaths = WeekScores(agg, Stats.WeekIndex(record.t))
+		local k, d = weekKills[tail] or 0, weekDeaths[tail] or 0
+		if not nemesis and d >= nemesisMin and d >= topDeaths then nemesis = { kills = k, deaths = d, week = true } end
+		if not prey and k >= preyMin and k >= topKills then prey = { kills = k, deaths = d, week = true } end
+	end
+	return nemesis, prey
+end
+
 local function Victim(record, extra)
 	local p = {
 		record = record, t = record.t, tail = record.vtail, name = record.vname, class = record.vclass, race = record.vrace,
@@ -166,13 +247,15 @@ local function OnOwnKill(seq, record)
 		p.tier = tier
 		ns.Fire("KillSpree", { count = spree, tier = tier, record = record, kill = p })
 	end
-	if tail and deaths >= Moments.NEMESIS_MIN and deaths >= Top(agg.killers) then
+	local nemesis, prey = Rivals(agg, record, kills, deaths)
+	if nemesis then
 		p.nemesis = true
-		ns.Fire("NemesisKill", Victim(record, { kills = kills, killsBefore = math.max(0, kills - 1), deaths = deaths, kill = p }))
+		ns.Fire("NemesisKill", Victim(record, { kills = nemesis.kills, killsBefore = math.max(0, nemesis.kills - 1),
+			deaths = nemesis.deaths, week = nemesis.week, kill = p }))
 	end
-	if tail and kills >= Moments.PREY_MIN and kills >= Top(agg.victims) then
+	if prey then
 		p.prey = true
-		ns.Fire("FavoritePreyKill", Victim(record, { count = kills, deaths = deaths, kill = p }))
+		ns.Fire("FavoritePreyKill", Victim(record, { count = prey.kills, deaths = prey.deaths, week = prey.week, kill = p }))
 	end
 	ns.Fire("OwnKill", p)
 end

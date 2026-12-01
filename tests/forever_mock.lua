@@ -403,8 +403,14 @@ local function NewFrame(client, kind, name)
 	function methods.HasFocus(self) return client.focus == self end
 	-- What is selected in an edit box: everything, or nothing with (0, 0).
 	function methods.HighlightText(self, from, to) self.highlight = not (from == 0 and to == 0) end
-	function methods.SetFont() return true end
+	-- The file, size and flags a text is drawn with, kept to be read back.
+	function methods.SetFont(self, path, size, flags)
+		self.font = { path = path, size = size, flags = flags }
+		return true
+	end
 	function methods.SetTexture() return true end
+	-- A flat colour on a texture, kept to be read back: { r, g, b, a }.
+	function methods.SetColorTexture(self, r, g, b, a) self.colorTexture = { r, g, b, a } end
 	function methods.GetNormalTexture() return nil end
 	function methods.SetAllPoints() end
 	local function Region(self, regionKind)
@@ -518,7 +524,9 @@ function Mock.NewClient(spec)
 		-- Lua as the game ships it
 		env.date, env.time = os.date, os.time
 		env.issecretvalue = function(value) return rawequal(value, SECRET) end
-		env.issecrettable = function() return false end
+		-- st.secretTable: the one table the client keeps secret, when a test
+		-- needs one (a death recap's hit).
+		env.issecrettable = function(value) return st.secretTable ~= nil and rawequal(value, st.secretTable) end
 		env.canaccessvalue = function(value) return not rawequal(value, SECRET) end
 		env.WOW_PROJECT_ID = 18
 		env.SlashCmdList = {}

@@ -487,7 +487,8 @@ local function Words(member, record, score)
 	else
 		enemy = (record.kname or "?") .. " (" .. L.TOOLTIP_PET .. ")"
 	end
-	local kills, deaths = score(record.ktail)
+	-- A pet's blow scores for its owner when the record names one (1.0.10).
+	local kills, deaths = score(record.ktail or record.otail)
 	return Sentence(member, enemy, kills, deaths, zone, true)
 end
 

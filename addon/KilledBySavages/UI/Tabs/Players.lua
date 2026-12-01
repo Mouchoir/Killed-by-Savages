@@ -12,7 +12,7 @@ local _, ns = ...
 --
 -- In the Savages look: the face of its main and its rank under the name,
 -- the medals of the first three, and the card of the player chosen (mine
--- until another is clicked).
+-- until another is clicked; then my row stays faintly lit).
 --------------------------------------------------------------------------------
 
 local Theme = ns.Theme
@@ -160,6 +160,7 @@ local function BuildSavages(frame)
 	}, {
 		savages = true, sortKey = "kills", emptyText = L.EMPTY_PLAYERS, tooltip = RankTip,
 		selected = function(data) return data.key == frame.selected end,
+		mine = function(data) return data.me == true end,
 		onClick = function(data)
 			frame.selected, frame.sheetClosed = data.key, false
 			ns.UI.Refresh()

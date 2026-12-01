@@ -60,6 +60,9 @@ local en = {
 	-- 3. Nemesis, 4. Favourite prey
 	ALERT_NEMESIS = "NEMESIS SLAIN",
 	ALERT_PREY_LINE = "Your favourite prey, for the %s time",
+	-- Of the week, by the setting (1.0.10): the score of the week, said so.
+	ALERT_WEEK_SCORE = "this week, %s",
+	ALERT_PREY_LINE_WEEK = "Your favourite prey this week, for the %s time",
 
 	-- 5. and 6. The podium
 	ALERT_PODIUM_UP = "ON THE PODIUM",
@@ -279,6 +282,8 @@ local fr = {
 
 	ALERT_NEMESIS = "BÊTE NOIRE ABATTUE",
 	ALERT_PREY_LINE = "Ta proie favorite, pour la %s fois",
+	ALERT_WEEK_SCORE = "cette semaine, %s",
+	ALERT_PREY_LINE_WEEK = "Ta proie favorite de la semaine, pour la %s fois",
 
 	ALERT_PODIUM_UP = "SUR LE PODIUM",
 	ALERT_PODIUM_DOWN = "HORS DU PODIUM",

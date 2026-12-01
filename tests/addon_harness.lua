@@ -333,7 +333,88 @@ advance(6)
 check("with both secret, the pet has no owner and the trail says so", Last(A).kname == "Ombre" and Last(A).oname == nil
 	and A.counter("identity.petOwner.tooltipSecret") >= 1 and A.counter("detect.petOwner.none") == 2
 	and #A.db().debug.petOwner == 4)
+-- Named by its tooltip alone, the owner is a player read lately: names are
+-- unique on Forever, so the record takes its tail, class and race (1.0.10).
+local PET_C = "Pet-0-1234-1-0000ABC7"
+A.state.tooltipSecret = nil
+A.state.petOwners[PET_C] = HORDE[5].guid
+A.state.nameplates = { nameplate3 = HORDE[5].guid }
+A.fire("NAME_PLATE_UNIT_ADDED", "nameplate3")
+A.state.nameplates = { nameplate1 = PET_C }
+A.state.recap = { { sourceName = "Ronron", sourceGUID = PET_C, sourceFlags = 0x1148, spellName = "Griffure" } }
+A.state.recapReadyAt = Mock.Now()
+A.fire("PLAYER_DEAD")
+advance(6)
+record = Last(A)
+check("named by its tooltip alone, the owner read lately gives its tail, class and race", record.kname == "Ronron"
+	and record.oname == HORDE[5].name and record.otail == A.ns.Util.Tail(HORDE[5].guid) and record.oclass == "ROGUE"
+	and record.orace == "Orc" and A.counter("detect.petOwner.byName") == 1 and A.counter("detect.petOwner.tooltip") == 2,
+	("%s %s"):format(tostring(record.oname), tostring(record.otail)))
 A.state.ownerSecret, A.state.tooltipSecret, A.state.petOwners, A.state.nameplates = nil, nil, nil, nil
+
+-- Nothing told the owner: the recap's lone hunter or warlock is taken for
+-- it, and in any other case nobody is (1.0.10, the strict rule).
+local Tail = A.ns.Util.Tail
+local HUNTER, WARRIOR = HORDE[6], HORDE[1]
+local WARLOCK = { guid = Guid(160), name = "Morgath Vilecaller" }
+Mock.AddPlayer(WARLOCK.guid, { name = WARLOCK.name, class = "WARLOCK", race = "Orc", faction = "Horde" })
+local PET_D, PET_E, PET_F = "Pet-0-1234-1-0000BCD8", "Pet-0-1234-1-0000CDE9", "Pet-0-1234-1-0000DEFA"
+local CREATURE = "Creature-0-1234-0-1-2738-0000ABCD"
+local function Hit(guid, name, at)
+	return { sourceGUID = guid, sourceName = name, sourceFlags = 0x548, spellName = "Coup", amount = 300, timestamp = at }
+end
+local function Recap(...)
+	A.state.recap = { ... }
+	A.state.recapReadyAt = Mock.Now()
+	A.fire("PLAYER_DEAD")
+	advance(6)
+	return Last(A)
+end
+local deduced, was = A.counter("detect.petOwner.recap"), {}
+for _, why in ipairs({ "none", "players", "pet", "secret", "class" }) do was[why] = A.counter("detect.recapOwner." .. why) end
+local function Declined(why) return A.counter("detect.recapOwner." .. why) - was[why] end
+
+record = Recap(Hit(PET_D, "Cat"), Hit(HUNTER.guid, HUNTER.name), Hit(A.guid, A.state.name), Hit(PET_D, "Cat"),
+	Hit(CREATURE, "Chok'sul"), { event = "ENVIRONMENTAL_DAMAGE", amount = 50 })
+check("no owner known: the pet's death goes to the recap's lone hunter, past the character's own hit, a creature's and a fall",
+	record.kname == "Cat" and record.otail == Tail(HUNTER.guid) and record.oname == HUNTER.name and record.oclass == "HUNTER"
+	and record.orace == "Tauren" and A.counter("detect.petOwner.recap") == deduced + 1
+	and A.db().debug.petOwner[#A.db().debug.petOwner].how == "recap", tostring(record.oname))
+record = Recap(Hit(PET_E, "Diablotin"), Hit(WARLOCK.guid, WARLOCK.name), Hit(WARLOCK.guid, WARLOCK.name))
+check("or to its lone warlock, however many hits", record.otail == Tail(WARLOCK.guid) and record.oclass == "WARLOCK"
+	and A.counter("detect.petOwner.recap") == deduced + 2, tostring(record.oname))
+-- The fall is the blow: the falls and the names below keep the checks of
+-- "Our killers" and of the deaths after a hit as they were.
+record = Recap({ event = "ENVIRONMENTAL_DAMAGE", amount = 50, timestamp = 500 }, Hit(PET_E, "Diablotin", 498),
+	Hit(WARLOCK.guid, WARLOCK.name, 496))
+check("a pet's hit before a fall: the pet killed, and the recap's warlock owns it", record.kname == "Diablotin"
+	and record.via == "e" and record.after == 2 and record.otail == Tail(WARLOCK.guid), tostring(record.oname))
+record = Recap(Hit(PET_D, "Pelote"), Hit(WARRIOR.guid, WARRIOR.name))
+check("a lone player who is no hunter nor warlock is not taken", record.kname == "Pelote" and record.otail == nil
+	and record.oname == nil and Declined("class") == 1)
+record = Recap(Hit(PET_D, "Moustache"), Hit(HUNTER.guid, HUNTER.name), Hit(WARRIOR.guid, WARRIOR.name))
+check("two players in the recap: no owner", record.otail == nil and Declined("players") == 1)
+record = Recap(Hit(PET_D, "Minou"), Hit(HUNTER.guid, HUNTER.name), Hit(PET_E, "Diablotin"))
+check("another pet in the recap: no owner", record.otail == nil and Declined("pet") == 1)
+record = Recap(Hit(PET_D, "Tigrou"), Hit(HUNTER.guid, HUNTER.name), Hit(Mock.SECRET, "?"))
+check("a hit whose source the client hides: no owner", record.otail == nil and Declined("secret") == 1)
+local hidden = Hit(WARRIOR.guid, WARRIOR.name)
+A.state.secretTable = hidden
+record = Recap(Hit(PET_D, "Caramel"), Hit(HUNTER.guid, HUNTER.name), hidden)
+A.state.secretTable = nil
+check("a hit the client keeps secret whole: no owner", record.otail == nil and Declined("secret") == 2)
+record = Recap(Hit(PET_D, "Filou"), Hit(PET_D, "Filou"))
+check("the pet alone in the recap: no owner", record.otail == nil and Declined("none") == 1
+	and A.counter("detect.petOwner.recap") == deduced + 3)
+-- An owner the client told wins over the recap.
+A.state.petOwners = { [PET_F] = HORDE[3].guid }
+A.state.nameplates = { nameplate1 = PET_F, nameplate2 = HORDE[3].guid }
+A.fire("NAME_PLATE_UNIT_ADDED", "nameplate1")
+A.state.nameplates = nil
+record = Recap(Hit(PET_F, "Plume"), Hit(HUNTER.guid, HUNTER.name))
+check("an owner the client told wins over the recap's hunter", record.otail == Tail(HORDE[3].guid)
+	and A.counter("detect.petOwner.recap") == deduced + 3, tostring(record.oname))
+A.state.petOwners = nil
 end
 
 before = #Journal(A)
@@ -620,7 +701,23 @@ advance(400)
 check("a newcomer gets an offline author's journal from a holder", Held(D, A) == aHead, Held(D, A))
 check("relayed by B or C, and marked so", D.db().authors[A.guid].relayed and D.db().authors[A.guid].relayed > 0)
 check("holders answered the newcomer's inventory with what they had more of", SentSince(mark, "GUILD", "A") >= 1)
-check("only one holder served each page", SentSince(mark, "WHISPER", "B") <= 2 * math.ceil(aHead / 200) + 2)
+do
+	-- A second holder serving a page sends each of its chunks again. (Counted
+	-- against two chunks a page until 1.0.10, whose checks gave A's page a
+	-- third chunk.)
+	local seen, again = {}, 0
+	for index = mark + 1, #network.sent do
+		local sent = network.sent[index]
+		local tail, page, part = sent.text:match("^B%^([^%^]+)%^(%d+)%^(%d+)%^")
+		if sent.channel == "WHISPER" and part and part ~= "0" then
+			local key = ("%s|%s|%s|%s"):format(tostring(sent.target), tail, page, part)
+			if seen[key] then again = again + 1 end
+			seen[key] = true
+		end
+	end
+	check("only one holder served each page", SentSince(mark, "WHISPER", "B") >= 1 and again == 0,
+		SentSince(mark, "WHISPER", "B") .. " chunks, " .. again .. " sent again, for " .. aHead)
+end
 check("B's and C's own journals reached D too", Held(D, B) == Held(B, B) and Held(D, C) == Held(C, C), Held(D, B) .. "/" .. Held(B, B))
 
 -- A forged inventory: C claims a huge head for A; nobody has those pages.
@@ -1503,6 +1600,26 @@ local playersTab = window.tabFrames.players
 check("the players list has one row per player", #Rows(playersTab.view) == #Stats.Players("week", "all") and #Rows(playersTab.view) >= 1,
 	#Rows(playersTab.view))
 check("the first row carries the first player's numbers", Rows(playersTab.view)[1].row.data.rank == 1 and Rows(playersTab.view)[1].row.cells[2].text.text == Stats.Players("week", "all")[1].name)
+do
+	-- Classic marks the viewer's own row with a light band: its player on
+	-- the Players tab, the character it plays on the Characters tab.
+	local function Banded(view, isOwn)
+		local seen = false
+		for _, item in ipairs(Rows(view)) do
+			local data = item.row.data
+			local own = data ~= nil and isOwn(data)
+			if (item.row.stripe.shown == true) ~= own then return false end
+			if own then seen = true end
+		end
+		return seen
+	end
+	local playersBanded = Banded(playersTab.view, function(data) return data.me == true end)
+	UI.SelectTab("characters")
+	local charactersBanded = Banded(window.tabFrames.characters.view, function(data) return data.guid == A.guid end)
+	UI.SelectTab("players")
+	check("Classic: a light band on my own row alone, my player's and the character I play", playersBanded and charactersBanded,
+		tostring(playersBanded) .. " " .. tostring(charactersBanded))
+end
 for _, key in ipairs({ "characters", "guild", "hunt", "me", "options" }) do
 	UI.SelectTab(key)
 	check("the " .. key .. " tab builds and fills", window.tabFrames[key] ~= nil and window.tabFrames[key].shown == true)
@@ -6525,6 +6642,25 @@ local function PvpDeathsOnly()
 	advance(1)
 	check("while a death to an enemy still counts and gets its line", #A.ns.Stats.AuthorAggregate(A.guid).deaths == deaths + 1
 		and A.counter("killfeed.lines") == lines + 1)
+	-- A pet's blow whose owner the record names is the owner's: it counts on
+	-- the owner's score, and the line gives that score (1.0.10). Seconds
+	-- later than the owner's own blow: within Stats.REPEAT_WINDOW the same
+	-- culprit twice is the doubled PLAYER_DEAD, counted once.
+	advance(5)
+	local chatFrom, enemyTail = #A.chat, Util.Tail(horde.guid)
+	A.ns.Records.AppendOwn({ type = "D", t = Mock.Server(), bucket = "w", kkind = "e", kname = "Crocs", otail = enemyTail,
+		oname = horde.name, oclass = "SHAMAN", orace = "Troll", spell = "Morsure", mapID = 1424, x = 0.5, y = 0.5 })
+	advance(1)
+	local scored = A.ns.Stats.AuthorAggregate(A.guid)
+	local ownerEntry = scored.killers[enemyTail] or {}
+	local petLine = A.chat[#A.chat]
+	local wanted = ("(%d-%d)"):format(scored.victims[enemyTail] and scored.victims[enemyTail].count or 0, ownerEntry.count or -1)
+	check("a death to a pet whose owner the record names goes on the owner's score, and its line gives it", #A.chat == chatFrom + 1
+		and ownerEntry.byPet == 1 and ownerEntry.petName == "Crocs" and type(petLine) == "string"
+		and petLine:find(A.ns.L.KILLFEED_PET_OF:format(""), 1, true) ~= nil
+		and petLine:find(horde.name, 1, true) ~= nil and petLine:find(wanted, 1, true) ~= nil,
+		("%d new: %s || %s %s %s"):format(#A.chat - chatFrom, table.concat({ unpack(A.chat, chatFrom + 1) }, " || "), wanted,
+		tostring(ownerEntry.count), tostring(ownerEntry.byPet)))
 	settings.killfeed, settings.killfeedTab = feedWas, tabWas
 	local theirs = { type = "D", kkind = "p", ktail = Util.Tail(B.guid) }
 	check("the rule is the journal's own: a member's tail is no PvP killer in that member's journal only",
@@ -7677,7 +7813,11 @@ end
 -- after an enemy's hit, about 1600 bytes. 38500 also since 1.0.7: the sex
 -- and guild of the enemies in kills and deaths, the week's book of enemy
 -- guilds and their counters, about 700 bytes.
-check("the saved data stays small", #Serialize(A.db()) < 38500, #Serialize(A.db()))
+-- 39000 since 1.0.10: a death to a pet whose owner its tooltip named, and
+-- one more death to a pet for the feed's score, with their counters,
+-- about 300 bytes. 40500 also since 1.0.10: ten deaths to pets for the
+-- strict rule of the recap, their counters and trail, about 1400 bytes.
+check("the saved data stays small", #Serialize(A.db()) < 40500, #Serialize(A.db()))
 check("records are stored as strings, not tables", (function()
 	for _, entry in pairs(A.db().authors[Guid(1)].log) do
 		if type(entry) ~= "string" then return false end

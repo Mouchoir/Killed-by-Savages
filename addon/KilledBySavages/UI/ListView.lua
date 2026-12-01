@@ -361,7 +361,8 @@ end
 --
 -- A thin border on a darker ground, the column heads in small muted type
 -- (the sorted one in bone, with its arrow), rows of 32 px (26 for the
--- feed), every other one a shade lighter, the one chosen lit in red. One
+-- feed), every other one a shade lighter, the one chosen lit in red, the
+-- viewer's own (where the list says which) in a fainter red. One
 -- column leads: the one the list is sorted on, in bone and larger, while
 -- the other numbers stay muted. The columns are those above, plus kind:
 --   "rank"    the place: the clawed medal of the first three, a number
@@ -383,7 +384,8 @@ end
 --   "star"    star = { selected = fn(data), onClick = fn(data), tip = fn(data) }
 --   "toggles" toggles = { { role, selected = fn(data), enabled = fn(data),
 --             onClick = fn(data), tip = fn(data) }, ... }
--- options as above, plus rowHeight, selected = fn(data) (the row lit) and
+-- options as above, plus rowHeight, selected = fn(data) (the row lit),
+-- mine = fn(data) (the viewer's own row, faintly lit while not chosen) and
 -- caption (a title inside the border, over the heads).
 --------------------------------------------------------------------------------
 
@@ -779,7 +781,13 @@ function ListView.NewSavages(parent, columns, options)
 		stripe:SetColorTexture(Look.Rgb("stripe"))
 		stripe:Hide()
 		row.stripe = stripe
-		local chosen = row:CreateTexture(nil, "BACKGROUND", nil, 1)
+		-- The viewer's own row (1.0.10): the chosen row's red, fainter.
+		local mine = row:CreateTexture(nil, "BACKGROUND", nil, 1)
+		mine:SetAllPoints()
+		Look.Gradient(mine, "HORIZONTAL", "rowMine", "rowMineFade")
+		mine:Hide()
+		row.mine = mine
+		local chosen = row:CreateTexture(nil, "BACKGROUND", nil, 2)
 		chosen:SetAllPoints()
 		Look.Gradient(chosen, "HORIZONTAL", "rowOn", "rowFade")
 		chosen:Hide()
@@ -811,7 +819,10 @@ function ListView.NewSavages(parent, columns, options)
 		row.data = data
 		local position = view.order[data]
 		if position and position % 2 == 0 then row.stripe:Show() else row.stripe:Hide() end
-		if options.selected and options.selected(data) then row.chosen:Show() else row.chosen:Hide() end
+		local chosen = options.selected ~= nil and options.selected(data) and true or false
+		if chosen then row.chosen:Show() else row.chosen:Hide() end
+		-- Chosen, the viewer's own row has the chosen red alone.
+		if not chosen and options.mine ~= nil and options.mine(data) then row.mine:Show() else row.mine:Hide() end
 		for index, column in ipairs(columns) do FillCell(view, row.cells[index], column, data) end
 	end
 

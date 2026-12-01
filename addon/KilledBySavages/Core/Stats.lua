@@ -186,6 +186,36 @@ local function Met(agg, tail, record)
 	if not known or record.t >= known.t then agg.met[tail] = { t = record.t, record = record } end
 end
 
+-- Whom a death is put on: its killer; for a pet's blow, the player behind
+-- the pet when the record names one, by its tail or else by its name
+-- (1.0.10); a pet nobody named stays itself, by its name. Returns the key,
+-- then what to show of the culprit (tail, name, class, race, kind) and
+-- whether its pet dealt the death.
+local function Culprit(record)
+	if record.otail or record.oname then
+		return record.otail or ("name:" .. record.oname), record.otail, record.oname, record.oclass, record.orace, "p", true
+	end
+	if record.ktail then return record.ktail, record.ktail, record.kname, record.kclass, record.krace, record.kkind, false end
+	if record.kname then return "pet:" .. record.kname, nil, record.kname, record.kclass, record.krace, record.kkind, false end
+	return nil
+end
+Stats.Culprit = Culprit
+
+-- One more death on a culprit's entry: the count, the deaths its pet dealt
+-- and that pet's name, and its looks from the newest record that says them.
+local function Charge(killer, record, name, class, race, byPet)
+	killer.count = killer.count + 1
+	if byPet then
+		killer.byPet = (killer.byPet or 0) + 1
+		if not killer.petAt or record.t >= killer.petAt then killer.petAt, killer.petName = record.t, record.kname end
+	end
+	if not killer.lastAt or record.t >= killer.lastAt then
+		killer.lastAt = record.t
+		killer.name, killer.class, killer.race = name or killer.name, class or killer.class, race or killer.race
+	end
+	KeepLooks(killer, record.t, record.ksex, record.kguild)
+end
+
 -- One more record of the journal, after those the aggregate holds.
 local function Fold(agg, author, guid, record, seq)
 	agg.records = agg.records + 1
@@ -245,7 +275,7 @@ local function Fold(agg, author, guid, record, seq)
 		agg.selfDeaths = agg.selfDeaths + 1
 		agg.notPvp[seq] = true
 	elseif record.type == "D" then
-		local key = record.ktail or (record.kname and ("pet:" .. record.kname)) or nil
+		local key, tail, name, class, race, kind, byPet = Culprit(record)
 		-- The client fires PLAYER_DEAD twice at times; a journal written
 		-- before 0.1.13 can hold the same death twice in a row. Once,
 		-- and the feed skips the copy too. Seconds apart either way: a
@@ -263,15 +293,10 @@ local function Fold(agg, author, guid, record, seq)
 			if key and record.bucket ~= "b" then
 				local killer = agg.killers[key]
 				if not killer then
-					killer = { key = key, tail = record.ktail, kind = record.kkind, count = 0 }
+					killer = { key = key, tail = tail, kind = kind, count = 0 }
 					agg.killers[key] = killer
 				end
-				killer.count = killer.count + 1
-				if not killer.lastAt or record.t >= killer.lastAt then
-					killer.lastAt = record.t
-					killer.name, killer.class, killer.race = record.kname, record.kclass, record.krace
-				end
-				KeepLooks(killer, record.t, record.ksex, record.kguild)
+				Charge(killer, record, name, class, race, byPet)
 			end
 			agg.lastDeath = { t = record.t, key = key }
 		end
@@ -966,25 +991,41 @@ function Stats.Killers(period, bucket, filter, limit)
 		for _, list in ipairs(PeriodLists(agg.deathWeeks, period, current)) do
 			for index = 1, #list do
 				local record = list[index].record
-				local key = record.ktail or (record.kname and ("pet:" .. record.kname)) or nil
+				local key, tail, name, class, race, kind, byPet = Culprit(record)
 				if key and (bucket == "all" or record.bucket == bucket) then
 					local killer = byKey[key]
 					if not killer then
-						killer = { key = key, tail = record.ktail, kind = record.kkind, count = 0, victims = {}, victimCount = 0 }
+						killer = { key = key, tail = tail, kind = kind, count = 0, victims = {}, victimCount = 0 }
 						byKey[key] = killer
 					end
-					killer.count = killer.count + 1
 					if not killer.victims[guid] then
 						killer.victims[guid] = true
 						killer.victimCount = killer.victimCount + 1
 					end
-					if not killer.lastAt or record.t >= killer.lastAt then
-						killer.lastAt = record.t
-						killer.name, killer.class, killer.race = record.kname, record.kclass, record.krace
-					end
-					KeepLooks(killer, record.t, record.ksex, record.kguild)
+					Charge(killer, record, name, class, race, byPet)
 				end
 			end
+		end
+	end
+	-- An owner its pet's tooltip named, with no tail: the player of that
+	-- name when the list has one (names are unique on Forever).
+	local byName = {}
+	for _, killer in pairs(byKey) do
+		if killer.tail and killer.name then byName[killer.name] = killer end
+	end
+	for key, killer in pairs(byKey) do
+		local into = key:sub(1, 5) == "name:" and byName[key:sub(6)] or nil
+		if into then
+			into.count, into.byPet = into.count + killer.count, (into.byPet or 0) + (killer.byPet or 0)
+			for guid in pairs(killer.victims) do
+				if not into.victims[guid] then
+					into.victims[guid] = true
+					into.victimCount = into.victimCount + 1
+				end
+			end
+			if (killer.lastAt or 0) > (into.lastAt or 0) then into.lastAt = killer.lastAt end
+			if killer.petAt and (not into.petAt or killer.petAt > into.petAt) then into.petAt, into.petName = killer.petAt, killer.petName end
+			byKey[key] = nil
 		end
 	end
 	local rows = {}

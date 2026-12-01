@@ -76,8 +76,35 @@ local function Place()
 	if ns.Alerts and ns.Alerts.StartPlacement then ns.Alerts.StartPlacement() else ns.Print(L.TEST_UNAVAILABLE) end
 end
 
+-- What the nemesis and the favourite prey are judged on (1.0.10): the
+-- week, all time, or both.
+local function RivalItems(width)
+	return {
+		{ value = "week", text = L.OPTIONS_RIVALS_WEEK, width = width },
+		{ value = "all", text = L.OPTIONS_RIVALS_ALL, width = width },
+		{ value = "both", text = L.OPTIONS_RIVALS_BOTH, width = width },
+	}
+end
+
+local function SetRivals(value)
+	Prefs.Set("rivalPeriod", value)
+end
+
+-- How many deaths make a nemesis, how many kills a favourite prey, at
+-- least (1.0.10): the choices of Moments.MINIMA.
+local function MinimumItems(width)
+	local items = {}
+	for index, count in ipairs(ns.Moments.MINIMA) do items[index] = { value = count, text = tostring(count), width = width } end
+	return items
+end
+
+local MINIMUM_ROWS = {
+	{ key = "nemesisMin", label = "OPTIONS_NEMESIS_MIN", unit = "OPTIONS_NEMESIS_MIN_UNIT", field = "nemesisMinGroup" },
+	{ key = "preyMin", label = "OPTIONS_PREY_MIN", unit = "OPTIONS_PREY_MIN_UNIT", field = "preyMinGroup" },
+}
+
 local function BuildAnimations(frame, page)
-	local left, right = Halves(page, L.OPTIONS_TAB_ANIMATIONS, L.OPTIONS_ANIM_SOUNDS, 220)
+	local left, right = Halves(page, L.OPTIONS_TAB_ANIMATIONS, L.OPTIONS_ANIM_SOUNDS, 290)
 	local own = PrefBox(left, "animOwn", L.OPTIONS_ANIM_OWN)
 	local podium = PrefBox(left, "animPodium", L.OPTIONS_ANIM_PODIUM, own)
 	local spree = PrefBox(left, "animSpree", L.OPTIONS_ANIM_SPREE, podium)
@@ -90,6 +117,33 @@ local function BuildAnimations(frame, page)
 	local place = Theme.DarkButton(right, L.OPTIONS_MOVE_ALERTS, 300, 22)
 	place:SetPoint("TOPLEFT", sounds, "BOTTOMLEFT", 4, -14)
 	place:SetScript("OnClick", Place)
+	local rivalsLabel = right:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	rivalsLabel:SetPoint("TOPLEFT", place, "BOTTOMLEFT", 0, -16)
+	rivalsLabel:SetTextColor(Theme.Color("text"))
+	rivalsLabel:SetText(L.OPTIONS_RIVALS)
+	local rivals = Theme.ButtonGroup(right, RivalItems(96), 96, SetRivals)
+	rivals.buttons[1]:SetPoint("TOPLEFT", rivalsLabel, "BOTTOMLEFT", 0, -6)
+	local rivalsHint = right:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	rivalsHint:SetPoint("TOPLEFT", rivals.buttons[1], "BOTTOMLEFT", 0, -6)
+	rivalsHint:SetTextColor(Theme.Color("muted"))
+	rivalsHint:SetText(L.OPTIONS_RIVALS_HINT)
+	frame.rivalGroup = rivals
+	-- The two minima, a row each: the label, the counts, the unit.
+	local above = rivalsHint
+	for _, row in ipairs(MINIMUM_ROWS) do
+		local label = right:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+		label:SetPoint("TOPLEFT", above, "BOTTOMLEFT", 0, -16)
+		label:SetTextColor(Theme.Color("text"))
+		label:SetText(L[row.label])
+		local group = Theme.ButtonGroup(right, MinimumItems(34), 34, function(value) Prefs.Set(row.key, value) end)
+		group.buttons[1]:SetPoint("LEFT", label, "LEFT", 130, 0)
+		local unit = right:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+		unit:SetPoint("LEFT", group.buttons[#group.buttons], "RIGHT", 6, 0)
+		unit:SetTextColor(Theme.Color("text"))
+		unit:SetText(L[row.unit])
+		frame[row.field] = group
+		above = label
+	end
 	frame.prefBoxes = frame.prefBoxes or {}
 	for _, box in ipairs({ own, podium, spree, guild, combat, sounds }) do table.insert(frame.prefBoxes, box) end
 	frame.allOff = allOff
@@ -238,6 +292,9 @@ function UI.RefreshOptionPages(frame)
 	if not frame.pages then return end
 	for _, box in ipairs(frame.prefBoxes or {}) do box:SetChecked(Prefs.Get(box.key) and true or false) end
 	if frame.lookGroup then frame.lookGroup:Select(Prefs.Get("look")) end
+	if frame.rivalGroup and ns.Moments then frame.rivalGroup:Select(ns.Moments.RivalPeriod()) end
+	if frame.nemesisMinGroup and ns.Moments then frame.nemesisMinGroup:Select(ns.Moments.NemesisMin()) end
+	if frame.preyMinGroup and ns.Moments then frame.preyMinGroup:Select(ns.Moments.PreyMin()) end
 	if frame.platesHint then
 		frame.platesHint:SetText(ns.BountyWatch.PlatesOn() and L.OPTIONS_NAMEPLATES_ON or L.OPTIONS_NAMEPLATES_HINT)
 	end
@@ -285,6 +342,26 @@ local function BuildAnimationsSavages(frame, page)
 	PrefCheck(frame, page, "animOwn", L.OPTIONS_ANIM_OWN, nil, 0, -30)
 	PrefCheck(frame, page, "animPodium", L.OPTIONS_ANIM_PODIUM, nil, 0, -60)
 	PrefCheck(frame, page, "animSpree", L.OPTIONS_ANIM_SPREE, nil, 0, -90)
+	Section(page, L.OPTIONS_RIVALS, 0, -128)
+	local rivals = Look.Seg(page, RivalItems(), SetRivals, true)
+	rivals.frame:SetPoint("TOPLEFT", 0, -158)
+	local rivalsHint = Look.Text(page, 10, "muted")
+	rivalsHint:SetPoint("TOPLEFT", 0, -190)
+	rivalsHint:SetText(L.OPTIONS_RIVALS_HINT)
+	frame.rivalGroup = rivals
+	-- The two minima, a row each: the label, the counts, the unit.
+	for index, row in ipairs(MINIMUM_ROWS) do
+		local y = -212 - (index - 1) * 30
+		local label = Look.Text(page, 12, "bone")
+		label:SetPoint("TOPLEFT", 0, y - 4)
+		label:SetText(L[row.label])
+		local group = Look.Seg(page, MinimumItems(), function(value) Prefs.Set(row.key, value) end)
+		group.frame:SetPoint("TOPLEFT", 130, y)
+		local unit = Look.Text(page, 12, "bone")
+		unit:SetPoint("LEFT", group.frame, "RIGHT", 8, 0)
+		unit:SetText(L[row.unit])
+		frame[row.field] = group
+	end
 
 	Section(page, L.LOOK_SEC_GUILD, RIGHT, 0)
 	PrefCheck(frame, page, "animGuild", L.OPTIONS_ANIM_GUILD, L.LOOK_HINT_ANIM_GUILD, RIGHT, -30)

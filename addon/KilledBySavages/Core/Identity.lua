@@ -589,6 +589,18 @@ function Identity.RememberUnit(unit)
 	if guid and Util.GuidKind(guid) == "Pet" then RememberPet(unit, guid) end
 end
 
+-- The GUID of an enemy player read lately whose name is this one: a pet's
+-- tooltip names its owner and nothing else, and names are unique on
+-- Forever (1.0.10). nil when none of them bears it.
+function Identity.GuidOfName(name)
+	if type(name) ~= "string" or name == "" or name == SECRET then return nil end
+	for guid in pairs(seen) do
+		local _, _, _, _, _, seenName = Get(GetPlayerInfoByGUID, guid)
+		if seenName == name then return guid end
+	end
+	return nil
+end
+
 -- What is known of the owner of an enemy pet, by the pet's GUID: { guid,
 -- name, how } with guid when a unit told (its facts then come from
 -- PlayerFacts), name alone when only the tooltip did. Looked at once more
