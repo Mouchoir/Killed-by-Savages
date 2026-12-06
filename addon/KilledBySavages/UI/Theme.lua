@@ -382,10 +382,32 @@ function Theme.Ratio(value)
 	return ("%.1f"):format(value)
 end
 
+-- The next local midnight after an instant: a time written "today" (its
+-- hour alone) is written with its day from then.
+function Theme.NextMidnight(now)
+	local format = Util.Fn(date)
+	local parts = format and format("*t", now)
+	if type(parts) ~= "table" then return nil end
+	if Util.Fn(time) then
+		local at = time({ year = parts.year, month = parts.month, day = parts.day + 1, hour = 0, min = 0, sec = 0 })
+		if type(at) == "number" and at > now then return at end
+	end
+	return now + 86400 - ((parts.hour or 0) * 3600 + (parts.min or 0) * 60 + (parts.sec or 0))
+end
+
+-- A time that reads differently from the next midnight on: the board is
+-- drawn again then (UI.Due).
+function Theme.DueAtMidnight()
+	local UI = ns.UI
+	if UI and Util.Fn(UI.Due) then UI.Due(Theme.NextMidnight(Util.Now())) end
+end
+
+-- The hour alone today, the day and the hour another day.
 function Theme.Time(t)
 	if type(t) ~= "number" then return "" end
 	local format = Util.Fn(date)
 	if not format then return tostring(t) end
+	Theme.DueAtMidnight()
 	local today = format("%Y-%m-%d", Util.Now())
 	if format("%Y-%m-%d", t) == today then return format("%H:%M", t) end
 	return format("%d/%m %H:%M", t)

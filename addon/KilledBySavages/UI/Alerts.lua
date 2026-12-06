@@ -845,12 +845,19 @@ local function EndBand()
 	NextBandSoon()
 end
 
+-- The age of the word a band or a window shows, from when it shows: it may
+-- have waited its turn (a fight, another one shown).
+local function AgeNow(data)
+	if type(data.seenAt) == "number" then data.ago = math.max(0, Now() - data.seenAt) end
+end
+
 local function ShowBand(item)
 	local view = Views().Get(item.kind, Holder("band"))
 	local data = item.data
 	local entry = { kind = item.kind, item = item, data = data, view = view, prio = item.prio }
 	band = entry
 	data.button = nil
+	AgeNow(data)
 	if item.kind == "near" and not data.combat then
 		if data.fake then
 			data.button = "fake"
@@ -986,6 +993,33 @@ local function NextWindowSoon()
 	Util.After(Alerts.GAP, "alerts-window-next", NextWindow)
 end
 
+-- What a claim's window shows: who claims which head, when, and the doubts.
+local function ClaimData(claim, doubts)
+	local lines = {}
+	for _, key in ipairs(doubts or {}) do
+		if type(key) == "string" then lines[#lines + 1] = L[key] end
+	end
+	return {
+		key = claim.key, claim = claim, hunter = NameOfTail(claim.hunterOrFirst or claim.hunter) or "?",
+		name = type(claim.bounty) == "table" and claim.bounty.name or "?", t = claim.t, doubts = lines,
+	}
+end
+
+-- A claim's window lasts while its claim still asks this character's word
+-- (Bounty.Asks, 1.0.11), and shows the claim as it stands: a journal or a
+-- profile come since may have made it witnessed, decided, free, or one that
+-- pays this player, or changed its doubts. False for one that has no reason
+-- to be any more; the Tests panel's are left as they are.
+local function ClaimStands(item)
+	if item.kind ~= "claim" or item.test then return true end
+	local Bounty = ns.Bounty
+	if not (Bounty and Util.Fn(Bounty.Asks) and Util.Fn(Bounty.Current)) then return true end
+	if not Bounty.Asks(item.data.claim) then return false end
+	local claim = Bounty.Current(item.data.claim)
+	item.data = ClaimData(claim, Util.Fn(Bounty.Doubts) and Bounty.Doubts(claim) or nil)
+	return true
+end
+
 local function EndWindow()
 	local entry = window
 	if not entry then return end
@@ -1006,6 +1040,7 @@ local function ShowWindow(item)
 	local entry = { kind = item.kind, item = item, data = data, view = view }
 	window = entry
 	data.button = nil
+	AgeNow(data)
 	if item.kind == "join" then
 		if data.fake then
 			data.button = "fake"
@@ -1034,7 +1069,7 @@ NextWindow = function()
 	local now, world = Clock(), InWorld()
 	for index = #windowQueue, 1, -1 do
 		local item = windowQueue[index]
-		if item.expires and item.expires <= now then table.remove(windowQueue, index) end
+		if (item.expires and item.expires <= now) or not ClaimStands(item) then table.remove(windowQueue, index) end
 	end
 	local best, bestIndex
 	for index, item in ipairs(windowQueue) do
@@ -1279,6 +1314,7 @@ local function SignalData(bounty, signal)
 		target = bounty.target, name = bounty.name, race = bounty.race, sex = bounty.sex, class = bounty.class,
 		how = signal.how, by = signal.byName, byTail = signal.by, byRace = race, bySex = sex, byClass = class,
 		victim = signal.victim, ago = math.max(0, Now() - (type(signal.t) == "number" and signal.t or Now())),
+		seenAt = type(signal.t) == "number" and signal.t or nil,
 		mapID = signal.mapID, x = signal.x, y = signal.y, total = PotTotal(bounty.pot, bounty.copper), mode = bounty.mode,
 	}
 end
@@ -1314,20 +1350,29 @@ function Alerts.OnJoinAsk(p)
 		key = p.fromTail or p.from, from = p.from, fromTail = p.fromTail, race = race, sex = sex, class = p.class,
 		target = bounty.target, name = bounty.name, targetRace = bounty.race, targetSex = bounty.sex, targetClass = bounty.class,
 		ago = signal and type(signal.t) == "number" and math.max(0, Now() - signal.t) or nil,
+		seenAt = signal and type(signal.t) == "number" and signal.t or nil,
 	})
 end
 
 function Alerts.OnClaim(p)
 	if type(p) ~= "table" or type(p.claim) ~= "table" then return end
-	local claim = p.claim
-	local doubts = {}
-	for _, key in ipairs(p.doubts or {}) do
-		if type(key) == "string" then doubts[#doubts + 1] = L[key] end
+	Alerts.Window("claim", ClaimData(p.claim, p.doubts))
+end
+
+-- The bounties changed: a claim's window with no reason to be any more
+-- goes, shown or waiting; the one shown says the claim as it stands now.
+function Alerts.OnBountiesChanged()
+	for index = #windowQueue, 1, -1 do
+		if not ClaimStands(windowQueue[index]) then table.remove(windowQueue, index) end
 	end
-	Alerts.Window("claim", {
-		key = claim.key, claim = claim, hunter = NameOfTail(claim.hunterOrFirst or claim.hunter) or "?",
-		name = type(claim.bounty) == "table" and claim.bounty.name or "?", t = claim.t, doubts = doubts,
-	})
+	local entry = window
+	if not entry or entry.kind ~= "claim" or entry.item.test or entry.closing then return end
+	if not ClaimStands(entry.item) then
+		EndWindow()
+		return
+	end
+	entry.data = entry.item.data
+	entry.view:Fill(entry.data)
 end
 
 --------------------------------------------------------------------------------
@@ -1954,6 +1999,7 @@ ns.Hook("CampProposal", Alerts.OnCamp)
 ns.Hook("BountyJoinAsk", Alerts.OnJoinAsk)
 ns.Hook("BountyPlatesPrompt", function() Alerts.Window("plates", { key = "plates" }) end)
 ns.Hook("ClaimToValidate", Alerts.OnClaim)
+ns.Hook("BountiesChanged", function() Alerts.OnBountiesChanged() end)
 
 -- The protected buttons are made at login, out of combat as a rule.
 ns.Hook("Login", function()

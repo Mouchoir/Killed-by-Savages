@@ -175,28 +175,34 @@ end
 
 -- The score with each enemy over one week, as the all-time one counts
 -- (the world only, a death on its culprit): kills by victim, deaths by
--- culprit, and the highest of each, players only for the culprits.
+-- culprit, and the highest of each, players only for the culprits. From
+-- the week's scores the journal's aggregate keeps (Stats.WeekScores).
 local function WeekScores(agg, week)
+	local scores = Stats.WeekScores(agg, week)
 	local kills, deaths, topKills, topDeaths = {}, {}, 0, 0
-	for _, item in ipairs(agg.killWeeks[week] or {}) do
-		local record = item.record
-		if record.vtail and record.bucket ~= "b" then
-			local count = (kills[record.vtail] or 0) + 1
-			kills[record.vtail] = count
-			if count > topKills then topKills = count end
+	for bucket, byTail in pairs(scores.victims) do
+		if bucket ~= "b" then
+			for tail, entry in pairs(byTail) do
+				local count = (kills[tail] or 0) + entry.count
+				kills[tail] = count
+				if count > topKills then topKills = count end
+			end
 		end
 	end
-	for _, item in ipairs(agg.deathWeeks[week] or {}) do
-		local record = item.record
-		local key, tail = Stats.Culprit(record)
-		if tail and record.bucket ~= "b" then
-			local count = (deaths[key] or 0) + 1
-			deaths[key] = count
-			if count > topDeaths then topDeaths = count end
+	for bucket, byKey in pairs(scores.killers) do
+		if bucket ~= "b" then
+			for key, entry in pairs(byKey) do
+				if entry.tail then
+					local count = (deaths[key] or 0) + entry.count
+					deaths[key] = count
+					if count > topDeaths then topDeaths = count end
+				end
+			end
 		end
 	end
 	return kills, deaths, topKills, topDeaths
 end
+Moments.WeekScores = WeekScores    -- for the tests
 
 -- Whether the victim of my kill is my nemesis, my favourite prey, by the
 -- period chosen: for each, the score that made it so ({ kills, deaths,
@@ -326,6 +332,10 @@ end
 function Moments.LookAtPodium()
 	podiumDue = false
 	if not ns.db or not Identity.me.guid or not Identity.RosterKnown() then return end
+	-- The minute after login tells nothing: the ranking is first looked at
+	-- when it ends (Settle), not made at the first roster read, while the
+	-- journals' aggregates are still being made a slice at a time.
+	if Now() < settleUntil then return end
 	local week = Stats.CurrentWeek()
 	local mine, rows = Moments.Standing()
 	local place = mine and mine.rank or nil

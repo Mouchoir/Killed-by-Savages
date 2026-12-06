@@ -20,9 +20,24 @@ local Filters = ns.Filters
 local Look = ns.Look
 local L = ns.L
 
-local function VictimRows(period, bucket, filter)
+-- A board's rows are made again only when Stats hands another list (it
+-- keeps one until anything it reads changes); the price on each head is
+-- set again at every refresh, from the bounties as they stand.
+local boards = setmetatable({}, { __mode = "k" })   -- the frames that keep rows
+
+local function Rows(frame, field, list, make)
+	boards[frame] = true
+	frame.rowsMade = frame.rowsMade or {}
+	local made = frame.rowsMade[field]
+	if made and made.source == list then return made.rows end
+	local rows = make(list)
+	frame.rowsMade[field] = { source = list, rows = rows }
+	return rows
+end
+
+local function VictimRows(list)
 	local rows = {}
-	for _, victim in ipairs(Stats.Victims(period, bucket, filter)) do
+	for _, victim in ipairs(list) do
 		rows[#rows + 1] = {
 			rank = #rows + 1, name = victim.name or victim.tail, race = victim.race, class = ns.UI.ClassName(victim.class), classFile = victim.class,
 			count = victim.count, kb = victim.kb, by = victim.byCount, tail = victim.tail, level = victim.level,
@@ -31,9 +46,9 @@ local function VictimRows(period, bucket, filter)
 	return rows
 end
 
-local function KillerRows(period, bucket, filter)
+local function KillerRows(list)
 	local rows = {}
-	for _, killer in ipairs(Stats.Killers(period, bucket, filter)) do
+	for _, killer in ipairs(list) do
 		rows[#rows + 1] = {
 			rank = #rows + 1, name = killer.name or killer.key, race = killer.race,
 			class = killer.kind == "e" and L.TOOLTIP_PET or ns.UI.ClassName(killer.class),
@@ -126,8 +141,8 @@ end
 
 local function RefreshBoards(frame, period, bucket)
 	local filter = frame.filterFn and frame.filterFn() or nil
-	frame.victimRows = Priced(VictimRows(period, bucket, filter))
-	frame.killerRows = Priced(KillerRows(period, bucket, filter))
+	frame.victimRows = Priced(Rows(frame, "victims", Stats.Victims(period, bucket, filter), VictimRows))
+	frame.killerRows = Priced(Rows(frame, "killers", Stats.Killers(period, bucket, filter), KillerRows))
 	frame.period = period
 	ShowBoards(frame)
 end
@@ -138,16 +153,21 @@ end
 
 -- The rows of the Savages boards: the same, with the face, the sex, the
 -- line under the name and the price as the list writes it.
-local function SavagesRows(period, bucket, filter)
-	local victims, killers = {}, {}
-	for _, victim in ipairs(Stats.Victims(period, bucket, filter)) do
+local function SavagesVictimRows(list)
+	local victims = {}
+	for _, victim in ipairs(list) do
 		victims[#victims + 1] = {
 			rank = #victims + 1, name = victim.name or victim.tail, race = victim.race, sex = victim.sex, class = ns.UI.ClassName(victim.class),
 			classFile = victim.class, count = victim.count, kb = victim.kb, by = victim.byCount, tail = victim.tail, key = victim.tail,
 			level = victim.level, subText = Look.EnemyLine(victim.race, victim.class, victim.level, victim.sex),
 		}
 	end
-	for _, killer in ipairs(Stats.Killers(period, bucket, filter)) do
+	return victims
+end
+
+local function SavagesKillerRows(list)
+	local killers = {}
+	for _, killer in ipairs(list) do
 		local pet = killer.kind == "e"
 		killers[#killers + 1] = {
 			rank = #killers + 1, name = killer.name or killer.key, race = killer.race, sex = killer.sex,
@@ -156,6 +176,12 @@ local function SavagesRows(period, bucket, filter)
 			subText = pet and L.TOOLTIP_PET or Look.EnemyLine(killer.race, killer.class, nil, killer.sex),
 		}
 	end
+	return killers
+end
+
+local function SavagesRows(frame, period, bucket, filter)
+	local victims = Rows(frame, "victims", Stats.Victims(period, bucket, filter), SavagesVictimRows)
+	local killers = Rows(frame, "killers", Stats.Killers(period, bucket, filter), SavagesKillerRows)
 	for _, rows in ipairs({ victims, killers }) do
 		for _, row in ipairs(rows) do
 			local bounty = row.tail and ns.Bounty.ForTarget(row.tail)
@@ -244,7 +270,7 @@ end
 
 local function RefreshSavages(frame, period, bucket)
 	local filter = frame.filterFn and frame.filterFn() or nil
-	frame.victimRows, frame.killerRows = SavagesRows(period, bucket, filter)
+	frame.victimRows, frame.killerRows = SavagesRows(frame, period, bucket, filter)
 	frame.period = period
 	local list = frame.list or "victims"
 	local rows = list == "killers" and frame.killerRows or frame.victimRows
@@ -318,7 +344,7 @@ end
 
 local function RefreshBoardsSavages(frame, period, bucket)
 	local filter = frame.filterFn and frame.filterFn() or nil
-	frame.victimRows, frame.killerRows = SavagesRows(period, bucket, filter)
+	frame.victimRows, frame.killerRows = SavagesRows(frame, period, bucket, filter)
 	frame.period = period
 	ShowBoards(frame)
 end
@@ -333,6 +359,11 @@ function ns.UI.RefreshBoards(frame, period, bucket)
 	if frame.savages then return RefreshBoardsSavages(frame, period, bucket) end
 	return RefreshBoards(frame, period, bucket)
 end
+
+-- The board closed: the rows kept for it go, with Stats' lists.
+ns.Hook("BoardHidden", function()
+	for frame in pairs(boards) do frame.rowsMade = nil end
+end)
 
 ns.UI.RegisterTab({
 	key = "hunt",

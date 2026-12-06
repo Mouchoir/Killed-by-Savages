@@ -593,6 +593,11 @@ local function Refresh(frame)
 		frame.selected = chosen and chosen.id or nil
 	end
 
+	-- An event that comes to pass is written past, and moves down the list:
+	-- the board is drawn again then (UI.Due).
+	for _, item in ipairs(items) do
+		if item.when > now then ns.UI.Due(item.when) end
+	end
 	for index, row in ipairs(frame.rows) do
 		local item = items[index]
 		if item then
@@ -1111,6 +1116,11 @@ ns.UI.RegisterTab({
 		return Build(frame)
 	end,
 	Refresh = Refresh,
-	-- The announcements still to look at, on the tab's button.
-	Badge = function() return #News.Unseen() end,
+	-- The announcements still to look at, on the tab's button: an event
+	-- that comes to pass leaves the count (UI.Due).
+	Badge = function()
+		local unseen = News.Unseen()
+		if unseen[1] then ns.UI.Due(unseen[1].when) end
+		return #unseen
+	end,
 })

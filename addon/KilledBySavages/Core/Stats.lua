@@ -39,7 +39,11 @@ Stats.BUCKETS = { "w", "b", "all" }
 
 -- authors: each journal's aggregate. distinct: the enemy deaths of each
 -- week, by week index. The others are what the window asks for, by period.
-local cache = { authors = {}, guild = {}, players = {}, feed = {}, credits = nil, distinct = {} }
+-- enemies: the hunting board's lists, by kind, period, bucket, filter and
+-- week, emptied wherever the players' lists are.
+local cache = { authors = {}, guild = {}, players = {}, feed = {}, credits = nil, distinct = {}, enemies = {} }
+local WarmForget                       -- the aggregate being made after login, dropped (below)
+local keepFrom, keepUntil = nil, 0     -- the aggregates keep a week's scores from this week on, until then (KeepFrom)
 
 --------------------------------------------------------------------------------
 -- Weeks
@@ -59,6 +63,9 @@ function Stats.RefreshAnchor()
 		ns.db.weekAnchor = Util.Now() + seconds
 		-- Weeks are counted from the anchor: nothing worked out before holds.
 		cache.authors, cache.guild, cache.players, cache.feed, cache.credits, cache.distinct = {}, {}, {}, {}, nil, {}
+		cache.enemies = {}
+		keepFrom = nil
+		if WarmForget then WarmForget(nil) end
 	end
 end
 
@@ -118,13 +125,44 @@ local function KeepLooks(entry, t, sex, guild)
 	if guild ~= nil and (entry.guildAt == nil or t >= entry.guildAt) then entry.guild, entry.guildAt = guild, t end
 end
 
--- One kill or death of a journal as the lists hold it: the record, whose
--- it is and when, so a list made of many journals sorts without one more
--- table per item. Kept in the journal's order and by week: a period is
--- then read without going through the whole history.
+-- One kill or death of a journal as the lists hold it: whose it is, its seq
+-- and its time, its bucket, and for a kill what the count of enemy deaths
+-- reads (its victim and its place), so a list made of many journals sorts
+-- and counts without one more table per item. The record itself is read
+-- again when asked for (item.record), by what shows a few items (the feed,
+-- the last kills): the history held decoded was most of the addon's memory.
+-- The board's lists of a week read the week's scores instead (WeekScores).
+-- Kept in the journal's order and by week: a period is then read without
+-- going through the whole history.
+local ItemMeta = {
+	__index = function(item, key)
+		if key ~= "record" then return nil end
+		local record = Records.Get(item.author, item.seq)
+		if record then return record end
+		-- Gone since (a purge): what the item knows, until the views made
+		-- from it are made again (the purge drops them).
+		return { seq = item.seq, t = item.t, bucket = item.b, vtail = item.v, mapID = item.m, x = item.x, y = item.y }
+	end,
+}
+
+-- The first week whose scores the aggregates keep: last week's. The board's
+-- lists of this week and of last week, a card's, the rivals of a kill read
+-- them; reading those weeks' records again each time would cost what not
+-- keeping the records saves. An older week is read from its items.
+local function KeepFrom()
+	local now = Util.Now()
+	if not keepFrom or now >= keepUntil then
+		local current = Stats.CurrentWeek()
+		keepFrom, keepUntil = current - 1, Stats.WeekStart(current + 1)
+	end
+	return keepFrom
+end
+
 local function Item(list, byWeek, week, guid, seq, record, provisional)
-	local item = { seq = seq, record = record, author = guid, t = record.t }
+	local item = { seq = seq, author = guid, t = record.t, b = record.bucket }
+	if record.type == "K" then item.v, item.m, item.x, item.y = record.vtail, record.mapID, record.x, record.y end
 	if provisional then item.provisional = true end
+	setmetatable(item, ItemMeta)
 	list[#list + 1] = item
 	local weekly = byWeek[week]
 	if not weekly then
@@ -134,29 +172,19 @@ local function Item(list, byWeek, week, guid, seq, record, provisional)
 	weekly[#weekly + 1] = item
 end
 
--- The lists of one journal that fall in a period: this week's, last
--- week's, or every week's.
-local function PeriodLists(byWeek, period, current)
-	if period == "week" then return { byWeek[current] } end
-	if period == "last" then return { byWeek[current - 1] } end
-	local lists = {}
-	if period == "all" then
-		for _, list in pairs(byWeek) do lists[#lists + 1] = list end
-	end
-	return lists
-end
-
 -- Everything one journal says, by week and bucket, plus the lists the
 -- hunting board and the feed need. victims and killers hold the score
--- between the author and each enemy, in the world; repeats holds the seq
+-- between the author and each enemy, in the world (victimsB and killersB:
+-- the battlegrounds', for the board's lists of all time); weekScores the
+-- same scores for each of the last two weeks (WeekScores); repeats holds the seq
 -- of the death records that only repeat the death before them, notPvp those
 -- of deaths to the character's own blow (Records.NotPvp). The rest is
 -- what folding one more record in needs: the seq the journal was read up
 -- to, the lifetime counts of its kills, its counter records, its last death.
 local function NewAggregate()
 	return {
-		weeks = {}, kills = {}, deaths = {}, victims = {}, killers = {}, repeats = {}, notPvp = {}, met = {},
-		killWeeks = {}, deathWeeks = {}, matches = {},
+		weeks = {}, kills = {}, deaths = {}, victims = {}, killers = {}, victimsB = {}, killersB = {}, repeats = {}, notPvp = {},
+		metAt = {}, metSeq = {}, killWeeks = {}, deathWeeks = {}, matches = {}, weekScores = {},
 		provisional = 0, records = 0, backfilled = 0, repeated = 0, selfDeaths = 0,
 		maxSeq = 0, lifeKs = {}, counters = {}, anchor = Stats.Anchor(),
 	}
@@ -180,10 +208,14 @@ end
 -- The last time the author met an enemy, by its tail: a kill of it, or a
 -- PvP death to it or to its pet, outside the battlegrounds (they hide
 -- whom). Where a bounty's "last seen" comes from when nobody saw it since.
-local function Met(agg, tail, record)
+-- Its time and the record's seq, read again when asked for (Stats.LastMet):
+-- two numbers by tail, no table per enemy.
+local function Met(agg, tail, record, seq)
 	if type(tail) ~= "string" or record.bucket == "b" then return end
-	local known = agg.met[tail]
-	if not known or record.t >= known.t then agg.met[tail] = { t = record.t, record = record } end
+	local at = agg.metAt[tail]
+	if not at or record.t >= at then
+		agg.metAt[tail], agg.metSeq[tail] = record.t, seq
+	end
 end
 
 -- Whom a death is put on: its killer; for a pet's blow, the player behind
@@ -201,6 +233,18 @@ local function Culprit(record)
 end
 Stats.Culprit = Culprit
 
+-- When a culprit's name, class or race was said, if not by its newest death
+-- (that one: nil): a death that does not say it leaves the one said before.
+-- What a list adding up several journals' entries needs to take each as
+-- their deaths read one by one would (AddKiller).
+local function Said(killer, value, field, at, was)
+	if value ~= nil then
+		killer[at] = nil
+	elseif killer[field] ~= nil and killer[at] == nil then
+		killer[at] = was
+	end
+end
+
 -- One more death on a culprit's entry: the count, the deaths its pet dealt
 -- and that pet's name, and its looks from the newest record that says them.
 local function Charge(killer, record, name, class, race, byPet)
@@ -210,14 +254,124 @@ local function Charge(killer, record, name, class, race, byPet)
 		if not killer.petAt or record.t >= killer.petAt then killer.petAt, killer.petName = record.t, record.kname end
 	end
 	if not killer.lastAt or record.t >= killer.lastAt then
+		local was = killer.lastAt
+		Said(killer, name, "name", "nameAt", was)
+		Said(killer, class, "class", "classAt", was)
+		Said(killer, race, "race", "raceAt", was)
 		killer.lastAt = record.t
 		killer.name, killer.class, killer.race = name or killer.name, class or killer.class, race or killer.race
 	end
 	KeepLooks(killer, record.t, record.ksex, record.kguild)
 end
 
--- One more record of the journal, after those the aggregate holds.
-local function Fold(agg, author, guid, record, seq)
+local function NewKiller(key, tail, kind)
+	return { key = key, tail = tail, kind = kind, count = 0 }
+end
+
+local function NewVictim(tail)
+	return { tail = tail, count = 0, kb = 0 }
+end
+
+-- One more kill of an enemy on its entry: the count, the killing blows, and
+-- what it looked like at the newest.
+local function CountKill(victim, record)
+	victim.count = victim.count + 1
+	if IsKillingBlow(record) then victim.kb = victim.kb + 1 end
+	if not victim.lastAt or record.t >= victim.lastAt then
+		victim.lastAt = record.t
+		victim.name, victim.class, victim.race, victim.level = record.vname, record.vclass, record.vrace, record.vlevel
+	end
+	KeepLooks(victim, record.t, record.vsex, record.vguild)
+end
+
+local function Victim(byTail, record)
+	local victim = byTail[record.vtail]
+	if not victim then
+		victim = NewVictim(record.vtail)
+		byTail[record.vtail] = victim
+	end
+	CountKill(victim, record)
+end
+
+--------------------------------------------------------------------------------
+-- The scores of a week
+--
+-- What the board's lists of this week and of last week read (the enemies
+-- killed, the culprits), a card's numbers and the rivals of a kill: for
+-- each of those two weeks (KeepFrom), each journal's score with each enemy,
+-- by bucket (victims, killers) and of every bucket together (allVictims,
+-- allKillers), folded with the rest from the week's records in the
+-- journal's order. A list made of many journals adds the entries up as the
+-- records read one by one would (AddVictim, AddKiller): the same numbers,
+-- names and looks, without the records.
+--------------------------------------------------------------------------------
+
+local function NewWeekScores()
+	return { victims = {}, killers = {}, allVictims = {}, allKillers = {} }
+end
+
+local function Copy(entry)
+	local copy = {}
+	for key, value in pairs(entry) do copy[key] = value end
+	return copy
+end
+
+-- Where one record counts: the entry of its bucket, made the first time
+-- (make(a, b, c)), and the entry of every bucket. While an enemy is met in
+-- one bucket only, both are one table (the second returned nil); from its
+-- first record in another bucket on, every bucket's is a copy of its own,
+-- that record and the next counted on both.
+local function WeekEntries(byBucket, whole, bucket, key, make, a, b, c)
+	local own = byBucket[bucket]
+	if not own then
+		own = {}
+		byBucket[bucket] = own
+	end
+	local entry, all = own[key], whole[key]
+	if not entry then
+		entry = make(a, b, c)
+		own[key] = entry
+		if not all then
+			whole[key] = entry
+			return entry, nil
+		end
+		for _, other in pairs(byBucket) do
+			if other ~= own and other[key] == all then
+				all = Copy(all)
+				whole[key] = all
+				break
+			end
+		end
+	end
+	if all == entry then return entry, nil end
+	return entry, all
+end
+
+local function WeekKill(scores, record)
+	local tail = record.vtail
+	local entry, all = WeekEntries(scores.victims, scores.allVictims, record.bucket or "", tail, NewVictim, tail)
+	CountKill(entry, record)
+	if all then CountKill(all, record) end
+end
+
+local function WeekDeath(scores, record, key, tail, kind, name, class, race, byPet)
+	local entry, all = WeekEntries(scores.killers, scores.allKillers, record.bucket or "", key, NewKiller, key, tail, kind)
+	Charge(entry, record, name, class, race, byPet)
+	if all then Charge(all, record, name, class, race, byPet) end
+end
+
+local function WeekScoresOf(agg, week)
+	local scores = agg.weekScores[week]
+	if not scores then
+		scores = NewWeekScores()
+		agg.weekScores[week] = scores
+	end
+	return scores
+end
+
+-- One more record of the journal, after those the aggregate holds, and its
+-- line when the caller has it.
+local function Fold(agg, author, guid, record, seq, text)
 	agg.records = agg.records + 1
 	if seq > agg.maxSeq then agg.maxSeq = seq end
 	local week = math.floor((record.t - agg.anchor) / WEEK)
@@ -252,23 +406,15 @@ local function Fold(agg, author, guid, record, seq)
 			end
 		end
 		Item(agg.kills, agg.killWeeks, week, guid, seq, record, provisional)
-		Met(agg, record.vtail, record)
+		Met(agg, record.vtail, record, seq)
 		-- The score between a member and an enemy counts the world only:
 		-- a battleground hides whom the member kills there, so the
-		-- deaths there stay out of it too (below).
-		if record.vtail and record.bucket ~= "b" then
-			local victim = agg.victims[record.vtail]
-			if not victim then
-				victim = { tail = record.vtail, count = 0, kb = 0 }
-				agg.victims[record.vtail] = victim
-			end
-			victim.count = victim.count + 1
-			if IsKillingBlow(record) then victim.kb = victim.kb + 1 end
-			if not victim.lastAt or record.t >= victim.lastAt then
-				victim.lastAt = record.t
-				victim.name, victim.class, victim.race, victim.level = record.vname, record.vclass, record.vrace, record.vlevel
-			end
-			KeepLooks(victim, record.t, record.vsex, record.vguild)
+		-- deaths there stay out of it too (below). A battleground kill
+		-- that names its victim all the same is kept apart, for the
+		-- hunting board's lists of all time (Stats.Victims).
+		if record.vtail then
+			Victim(record.bucket ~= "b" and agg.victims or agg.victimsB, record)
+			if week >= KeepFrom() then WeekKill(WeekScoresOf(agg, week), record) end
 		end
 	elseif record.type == "D" and Records.NotPvp(record, guid) then
 		-- The character's own blow: no PvP death, counted nowhere.
@@ -288,15 +434,18 @@ local function Fold(agg, author, guid, record, seq)
 		else
 			if record.bucket ~= "b" then Bump(weekly, record.bucket, "deaths") end
 			Item(agg.deaths, agg.deathWeeks, week, guid, seq, record, provisional)
-			Met(agg, record.ktail, record)
-			if record.otail ~= record.ktail then Met(agg, record.otail, record) end
-			if key and record.bucket ~= "b" then
-				local killer = agg.killers[key]
+			Met(agg, record.ktail, record, seq)
+			if record.otail ~= record.ktail then Met(agg, record.otail, record, seq) end
+			-- The world's in the score, a battleground's apart (as kills).
+			if key then
+				local byKey = record.bucket ~= "b" and agg.killers or agg.killersB
+				local killer = byKey[key]
 				if not killer then
-					killer = { key = key, tail = tail, kind = kind, count = 0 }
-					agg.killers[key] = killer
+					killer = NewKiller(key, tail, kind)
+					byKey[key] = killer
 				end
 				Charge(killer, record, name, class, race, byPet)
+				if week >= KeepFrom() then WeekDeath(WeekScoresOf(agg, week), record, key, tail, kind, name, class, race, byPet) end
 			end
 			agg.lastDeath = { t = record.t, key = key }
 		end
@@ -308,11 +457,14 @@ local function Fold(agg, author, guid, record, seq)
 		agg.counters[#agg.counters + 1] = counter
 		Settle(agg, counter)
 	elseif record.type == "M" then
-		agg.matches[#agg.matches + 1] = record
+		-- Its line, not the record: the scoreboards read it again when they
+		-- are made (MatchCredits). The journal holds the same string.
+		local line = text or Records.Line(guid, seq)
+		if line then agg.matches[#agg.matches + 1] = line end
 		if record.backfill then agg.backfilled = agg.backfilled + (record.hk or 0) end
 	elseif record.type == "W" then
 		-- A bounty target seen dying close by: met too.
-		Met(agg, record.ttail, record)
+		Met(agg, record.ttail, record, seq)
 	end
 end
 
@@ -320,14 +472,143 @@ local function Aggregate(guid)
 	local author = ns.db.authors[guid]
 	local agg = NewAggregate()
 	if not author then return agg end
-	Records.Each(guid, function(record, _, seq) Fold(agg, author, guid, record, seq) end)
+	Records.Each(guid, function(record, text, seq) Fold(agg, author, guid, record, seq, text) end)
 	return agg
+end
+
+local NO_SCORES = NewWeekScores()      -- read only
+
+-- The scores of one week of a journal, from its aggregate: those it keeps,
+-- for this week and last week; for an older week, made from its items,
+-- their records read again, and not kept. Read, never changed.
+function Stats.WeekScores(agg, week)
+	if week >= KeepFrom() then return agg.weekScores[week] or NO_SCORES end
+	local scores = NewWeekScores()
+	for _, item in ipairs(agg.killWeeks[week] or NONE) do
+		local record = item.record
+		if record.vtail then WeekKill(scores, record) end
+	end
+	for _, item in ipairs(agg.deathWeeks[week] or NONE) do
+		local record = item.record
+		local key, tail, name, class, race, kind, byPet = Culprit(record)
+		if key then WeekDeath(scores, record, key, tail, kind, name, class, race, byPet) end
+	end
+	return scores
+end
+
+--------------------------------------------------------------------------------
+-- After login, the aggregates made a slice at a time
+--
+-- The first look at the bounties wants every journal's aggregate: made at
+-- once, that is a third of a second in one frame. Made here instead,
+-- WARM_STEP records a frame, the same records in the same order as
+-- Aggregate. An aggregate is published only whole: whatever asks for one
+-- that is not ready has it finished at once (AuthorAggregate), so no view
+-- ever reads a part of a journal as if it were all of it; a journal that
+-- changes meanwhile is started again from nothing.
+--------------------------------------------------------------------------------
+
+local WARM_STEP = 300               -- records folded a frame
+local WARM_UNPACK = 150             -- a packed page to unpack counts as this many, and starts a slice
+local WARM_DELAY = 1                -- seconds after login before the first slice
+local warm                          -- { queue = { guid, ... }, job = { guid, agg, author, seq, head } }
+
+-- Whether the aggregates are still being made after login. The bounties wait
+-- for the end (StatsWarmed): the packed pages are unpacked by then.
+function Stats.Warming()
+	return warm ~= nil
+end
+
+-- Folds up to budget records of the job's journal; true once it is whole.
+-- A packed page not unpacked yet starts a slice of its own (all: finish it
+-- now, whatever it costs).
+local function Advance(job, budget, all)
+	local author, guid, head = job.author, job.guid, job.head
+	local used = 0
+	while job.seq <= head and used < budget do
+		local seq = job.seq
+		local pages = author.pages
+		if pages and not all then
+			local page = Records.PageOf(seq)
+			if pages[page] and not Records.Unpacked(author, page) then
+				if used > 0 then break end
+				used = used + WARM_UNPACK
+			end
+		end
+		job.seq = seq + 1
+		local text = Records.Line(guid, seq)
+		local record = text and Records.Decode(text)
+		if record then
+			Fold(job.agg, author, guid, record, seq, text)
+			used = used + 1
+		end
+	end
+	return job.seq > head, used
+end
+
+local function WarmStep()
+	if not warm then return end
+	local budget = WARM_STEP
+	while budget > 0 do
+		local job = warm.job
+		if not job then
+			local guid = table.remove(warm.queue)
+			if not guid then
+				warm = nil
+				ns.Count("stats.warmed")
+				ns.Fire("StatsWarmed")
+				return
+			end
+			local author = ns.db.authors[guid]
+			-- A sparse journal is walked by what it holds: made at once.
+			if author and not cache.authors[guid] and not Records.Sparse(author) then
+				job = { guid = guid, author = author, agg = NewAggregate(), seq = 1, head = author.head or 0 }
+				warm.job = job
+			end
+		end
+		if job then
+			local done, used = Advance(job, budget)
+			budget = budget - math.max(1, used)
+			if done then
+				cache.authors[job.guid] = job.agg
+				warm.job = nil
+			end
+		end
+	end
+	Util.After(0, "stats-warm", WarmStep)
+end
+
+local function StartWarm()
+	local queue = {}
+	for guid in pairs(ns.db.authors) do
+		if not cache.authors[guid] then queue[#queue + 1] = guid end
+	end
+	warm = { queue = queue }
+	Util.After(0, "stats-warm", WarmStep)
+end
+
+-- A journal changed while its aggregate was being made: started again.
+WarmForget = function(guid)
+	if not warm then return end
+	local job = warm.job
+	if job and (guid == nil or job.guid == guid) then
+		warm.job = nil
+		warm.queue[#warm.queue + 1] = job.guid
+	end
 end
 
 function Stats.AuthorAggregate(guid)
 	local agg = cache.authors[guid]
 	if not agg then
-		agg = Aggregate(guid)
+		local job = warm and warm.job
+		if job and job.guid == guid then
+			-- Being made: finished now, never read in part.
+			Advance(job, math.huge, true)
+			warm.job = nil
+			agg = job.agg
+		else
+			agg = Aggregate(guid)
+		end
 		cache.authors[guid] = agg
 	end
 	return agg
@@ -359,13 +640,16 @@ end
 -- kill of it, or a death to it or its pet) and its author; nil if never.
 function Stats.LastMet(tail)
 	if type(tail) ~= "string" then return nil end
-	local best, author
+	local best, author, seq
 	for guid in pairs(Records.Scope()) do
-		local met = Stats.AuthorAggregate(guid).met[tail]
-		if met and (not best or met.t > best.t) then best, author = met, guid end
+		local agg = Stats.AuthorAggregate(guid)
+		local at = agg.metAt[tail]
+		if at and (not best or at > best) then best, author, seq = at, guid, agg.metSeq[tail] end
 	end
 	if not best then return nil end
-	return best.record, author
+	local record = Records.Get(author, seq)
+	if not record then return nil end
+	return record, author
 end
 
 --------------------------------------------------------------------------------
@@ -374,8 +658,9 @@ end
 -- Every match record held, from any journal, names the guild members who
 -- were on the board and what they did. The same match seen by several
 -- members counts once; a member's own row beats a teammate's copy of it.
--- The match records come from the journals' aggregates, and a match is
--- looked for among those of its own battleground only.
+-- The match records come from the journals' aggregates, as their lines
+-- (read again here, kept by cache.credits until a journal changes), and a
+-- match is looked for among those of its own battleground only.
 --------------------------------------------------------------------------------
 
 local function MatchCredits()
@@ -407,10 +692,12 @@ local function MatchCredits()
 	local bare = {}
 	for guid in pairs(Records.Scope()) do
 		local authorTail = Util.Tail(guid)
-		for _, record in ipairs(Stats.AuthorAggregate(guid).matches) do
-			if Records.NoScoreboard(record) then
+		for _, text in ipairs(Stats.AuthorAggregate(guid).matches) do
+			-- Folded once, so it reads (nil: nothing to credit).
+			local record = Records.Decode(text)
+			if record and Records.NoScoreboard(record) then
 				if authorTail then bare[#bare + 1] = { record = record, tail = authorTail } end
-			else
+			elseif record then
 				local known = Known(record.instanceID)
 				local match
 				for _, candidate in ipairs(known) do
@@ -770,21 +1057,22 @@ local function WeekKills(week)
 	for guid in pairs(Records.Scope()) do
 		local byWeek = Stats.AuthorAggregate(guid).killWeeks
 		for _, kill in ipairs(byWeek[week] or NONE) do
-			if kill.record.bucket ~= "b" then list[#list + 1] = kill end
+			if kill.b ~= "b" then list[#list + 1] = kill end
 		end
 		for _, kill in ipairs(byWeek[week - 1] or NONE) do
-			if kill.t >= from - DEDUPE_WINDOW and kill.record.bucket ~= "b" then list[#list + 1] = kill end
+			if kill.t >= from - DEDUPE_WINDOW and kill.b ~= "b" then list[#list + 1] = kill end
 		end
 		for _, kill in ipairs(byWeek[week + 1] or NONE) do
-			if kill.t <= to + DEDUPE_WINDOW and kill.record.bucket ~= "b" then list[#list + 1] = kill end
+			if kill.t <= to + DEDUPE_WINDOW and kill.b ~= "b" then list[#list + 1] = kill end
 		end
 	end
 	table.sort(list, Oldest)
 	return list, from, to
 end
 
+-- Two kill items (Item: m, x, y) close enough to be one death.
 local function Near(a, b)
-	if a.mapID == nil or a.mapID ~= b.mapID then return false end
+	if a.m == nil or a.m ~= b.m then return false end
 	if a.x == nil or b.x == nil or a.y == nil or b.y == nil then return true end
 	return math.abs(a.x - b.x) <= DEDUPE_DISTANCE and math.abs(a.y - b.y) <= DEDUPE_DISTANCE
 end
@@ -793,23 +1081,23 @@ end
 -- window by another member; an unnamed kill is absorbed by any named one
 -- near it in time, or by another unnamed one from someone else next to it.
 -- The list is sorted by time; only the kills from `from` up to `to` are
--- counted, the others are there to be compared with.
+-- counted, the others are there to be compared with. Read from the items
+-- alone (victim, place): no record is decoded.
 local function DistinctKills(list, from, to)
 	local distinct = 0
 	local lastSeen = {}
 	for index, item in ipairs(list) do
-		local record = item.record
 		local counted = item.t >= from and item.t < to
-		if record.vtail then
-			local last = lastSeen[record.vtail]
+		if item.v then
+			local last = lastSeen[item.v]
 			if counted and (not last or item.t - last > DEDUPE_WINDOW) then distinct = distinct + 1 end
-			lastSeen[record.vtail] = item.t
+			lastSeen[item.v] = item.t
 		elseif counted then
 			local absorbed = false
 			local j = index - 1
 			while j >= 1 and item.t - list[j].t <= DEDUPE_WINDOW do
 				local other = list[j]
-				if other.record.vtail or (other.author ~= item.author and Near(other.record, record)) then
+				if other.v or (other.author ~= item.author and Near(other, item)) then
 					absorbed = true
 					break
 				end
@@ -817,7 +1105,7 @@ local function DistinctKills(list, from, to)
 			end
 			j = index + 1
 			while not absorbed and j <= #list and list[j].t - item.t <= DEDUPE_WINDOW do
-				if list[j].record.vtail then absorbed = true end
+				if list[j].v then absorbed = true end
 				j = j + 1
 			end
 			if not absorbed then distinct = distinct + 1 end
@@ -939,71 +1227,154 @@ local function Scoped(filter)
 	return guids
 end
 
--- The enemies most killed, by the guild, a player or a character.
-function Stats.Victims(period, bucket, filter, limit)
+-- The lists below are made once per period, bucket, filter and week, and
+-- kept in cache.enemies until anything they read changes (see the wiring).
+-- The whole list is shared: callers read it, never change it; a limit
+-- gives a copy of its head.
+local function FilterKey(filter)
+	if filter and filter.guid then return "g:" .. filter.guid end
+	if filter and filter.playerKey then return "p:" .. filter.playerKey end
+	return "*"
+end
+
+local function Kept(kind, period, bucket, filter, limit, make)
+	local key = ("%s|%s|%s|%s|%d"):format(kind, tostring(period), tostring(bucket), FilterKey(filter), Stats.CurrentWeek())
+	local rows = cache.enemies[key]
+	if not rows then
+		rows = make(period, bucket, filter)
+		cache.enemies[key] = rows
+	end
+	if not limit or #rows <= limit then return rows end
+	local head = {}
+	for index = 1, limit do head[index] = rows[index] end
+	return head
+end
+
+-- The scores of all time each journal keeps (world, battlegrounds), for a
+-- bucket.
+local function AllTime(world, battlegrounds, bucket)
+	if bucket == "w" then return { world } end
+	if bucket == "b" then return { battlegrounds } end
+	return { world, battlegrounds }
+end
+
+-- A journal's score with an enemy, added to the list's entry: the same
+-- numbers as its kills read one by one.
+local function AddVictim(byTail, entry, guid)
+	local victim = byTail[entry.tail]
+	if not victim then
+		victim = { tail = entry.tail, count = 0, kb = 0, by = {}, byCount = 0 }
+		byTail[entry.tail] = victim
+	end
+	victim.count, victim.kb = victim.count + entry.count, victim.kb + entry.kb
+	if not victim.by[guid] then
+		victim.by[guid] = true
+		victim.byCount = victim.byCount + 1
+	end
+	if not victim.lastAt or entry.lastAt >= victim.lastAt then
+		victim.lastAt = entry.lastAt
+		victim.name, victim.class, victim.race, victim.level = entry.name, entry.class, entry.race, entry.level
+	end
+	KeepLooks(victim, entry.sexAt, entry.sex, nil)
+	KeepLooks(victim, entry.guildAt, nil, entry.guild)
+end
+
+-- The week whose scores a period reads: this week's, last week's; none for
+-- all time.
+local function PeriodWeek(period, current)
+	if period == "week" then return current end
+	if period == "last" then return current - 1 end
+	return nil
+end
+
+-- The enemies most killed, by the guild, a player or a character. All time
+-- is read from the scores each journal keeps, a week from its scores of
+-- that week.
+local function MakeVictims(period, bucket, filter)
 	local current = Stats.CurrentWeek()
+	local week = PeriodWeek(period, current)
 	local byTail = {}
 	for _, guid in ipairs(Scoped(filter)) do
 		local agg = Stats.AuthorAggregate(guid)
-		for _, list in ipairs(PeriodLists(agg.killWeeks, period, current)) do
-			for index = 1, #list do
-				local record = list[index].record
-				if record.vtail and (bucket == "all" or record.bucket == bucket) then
-					local victim = byTail[record.vtail]
-					if not victim then
-						victim = { tail = record.vtail, count = 0, kb = 0, by = {}, byCount = 0 }
-						byTail[record.vtail] = victim
-					end
-					victim.count = victim.count + 1
-					if IsKillingBlow(record) then victim.kb = victim.kb + 1 end
-					if not victim.by[guid] then
-						victim.by[guid] = true
-						victim.byCount = victim.byCount + 1
-					end
-					if not victim.lastAt or record.t >= victim.lastAt then
-						victim.lastAt = record.t
-						victim.name, victim.class, victim.race, victim.level = record.vname, record.vclass, record.vrace, record.vlevel
-					end
-					KeepLooks(victim, record.t, record.vsex, record.vguild)
-				end
+		if period == "all" then
+			for _, scores in ipairs(AllTime(agg.victims, agg.victimsB, bucket)) do
+				for _, entry in pairs(scores) do AddVictim(byTail, entry, guid) end
+			end
+		elseif week then
+			local scores = Stats.WeekScores(agg, week)
+			for _, entry in pairs(bucket == "all" and scores.allVictims or scores.victims[bucket] or NONE) do
+				AddVictim(byTail, entry, guid)
 			end
 		end
 	end
 	local rows = {}
-	for _, victim in pairs(byTail) do rows[#rows + 1] = victim end
+	for _, victim in pairs(byTail) do
+		-- Kept in the cache: the members counted, not their set.
+		victim.by = nil
+		rows[#rows + 1] = victim
+	end
 	table.sort(rows, function(a, b)
 		if a.count ~= b.count then return a.count > b.count end
 		if a.lastAt ~= b.lastAt then return (a.lastAt or 0) > (b.lastAt or 0) end
 		return (a.name or "") < (b.name or "")
 	end)
-	if limit then
-		while #rows > limit do table.remove(rows) end
-	end
 	return rows
 end
 
--- Who kills us the most.
-function Stats.Killers(period, bucket, filter, limit)
+function Stats.Victims(period, bucket, filter, limit)
+	return Kept("v", period, bucket, filter, limit, MakeVictims)
+end
+
+-- A journal's score with a culprit, added to the list's entry (as Charge).
+-- exact (a week's lists): a name, a class or a race the journal said before
+-- the list's newest death so far leaves the list's, as the deaths read one
+-- by one would (Said); all time keeps its own way of adding them up.
+local function AddKiller(byKey, entry, guid, exact)
+	local killer = byKey[entry.key]
+	if not killer then
+		killer = { key = entry.key, tail = entry.tail, kind = entry.kind, count = 0, victims = {}, victimCount = 0 }
+		byKey[entry.key] = killer
+	end
+	if not killer.victims[guid] then
+		killer.victims[guid] = true
+		killer.victimCount = killer.victimCount + 1
+	end
+	killer.count = killer.count + entry.count
+	if entry.byPet then
+		killer.byPet = (killer.byPet or 0) + entry.byPet
+		if not killer.petAt or entry.petAt >= killer.petAt then killer.petAt, killer.petName = entry.petAt, entry.petName end
+	end
+	local was = killer.lastAt
+	if not was or entry.lastAt >= was then
+		killer.lastAt = entry.lastAt
+		if exact and was then
+			if entry.name ~= nil and (entry.nameAt or entry.lastAt) >= was then killer.name = entry.name end
+			if entry.class ~= nil and (entry.classAt or entry.lastAt) >= was then killer.class = entry.class end
+			if entry.race ~= nil and (entry.raceAt or entry.lastAt) >= was then killer.race = entry.race end
+		else
+			killer.name, killer.class, killer.race = entry.name or killer.name, entry.class or killer.class, entry.race or killer.race
+		end
+	end
+	KeepLooks(killer, entry.sexAt, entry.sex, nil)
+	KeepLooks(killer, entry.guildAt, nil, entry.guild)
+end
+
+-- Who kills us the most. All time from the scores each journal keeps, a
+-- week from its scores of that week.
+local function MakeKillers(period, bucket, filter)
 	local current = Stats.CurrentWeek()
+	local week = PeriodWeek(period, current)
 	local byKey = {}
 	for _, guid in ipairs(Scoped(filter)) do
 		local agg = Stats.AuthorAggregate(guid)
-		for _, list in ipairs(PeriodLists(agg.deathWeeks, period, current)) do
-			for index = 1, #list do
-				local record = list[index].record
-				local key, tail, name, class, race, kind, byPet = Culprit(record)
-				if key and (bucket == "all" or record.bucket == bucket) then
-					local killer = byKey[key]
-					if not killer then
-						killer = { key = key, tail = tail, kind = kind, count = 0, victims = {}, victimCount = 0 }
-						byKey[key] = killer
-					end
-					if not killer.victims[guid] then
-						killer.victims[guid] = true
-						killer.victimCount = killer.victimCount + 1
-					end
-					Charge(killer, record, name, class, race, byPet)
-				end
+		if period == "all" then
+			for _, scores in ipairs(AllTime(agg.killers, agg.killersB, bucket)) do
+				for _, entry in pairs(scores) do AddKiller(byKey, entry, guid) end
+			end
+		elseif week then
+			local scores = Stats.WeekScores(agg, week)
+			for _, entry in pairs(bucket == "all" and scores.allKillers or scores.killers[bucket] or NONE) do
+				AddKiller(byKey, entry, guid, true)
 			end
 		end
 	end
@@ -1029,15 +1400,20 @@ function Stats.Killers(period, bucket, filter, limit)
 		end
 	end
 	local rows = {}
-	for _, killer in pairs(byKey) do rows[#rows + 1] = killer end
+	for _, killer in pairs(byKey) do
+		-- Kept in the cache: the members counted, not their set.
+		killer.victims = nil
+		rows[#rows + 1] = killer
+	end
 	table.sort(rows, function(a, b)
 		if a.count ~= b.count then return a.count > b.count end
 		return (a.lastAt or 0) > (b.lastAt or 0)
 	end)
-	if limit then
-		while #rows > limit do table.remove(rows) end
-	end
 	return rows
+end
+
+function Stats.Killers(period, bucket, filter, limit)
+	return Kept("k", period, bucket, filter, limit, MakeKillers)
 end
 
 --------------------------------------------------------------------------------
@@ -1077,7 +1453,7 @@ function Stats.Feed(limit, bucket, period)
 	local function Take(items)
 		for index = 1, #items do
 			local item = items[index]
-			if bucket == "all" or item.record.bucket == bucket then list[#list + 1] = item end
+			if bucket == "all" or item.b == bucket then list[#list + 1] = item end
 		end
 	end
 	for _, week in ipairs(weeks) do
@@ -1135,10 +1511,12 @@ function Stats.Invalidate(guid, record, replaced, seq)
 		ns.Count("stats.folded")
 	elseif guid then
 		cache.authors[guid] = nil
+		WarmForget(guid)
 	else
 		cache.authors = {}
+		WarmForget(nil)
 	end
-	cache.guild, cache.players, cache.feed = {}, {}, {}
+	cache.guild, cache.players, cache.feed, cache.enemies = {}, {}, {}, {}
 	if one then
 		if record.type == "K" then DropDistinct(record.t) end
 		if record.type == "M" then cache.credits = nil end
@@ -1148,23 +1526,69 @@ function Stats.Invalidate(guid, record, replaced, seq)
 	ns.Fire("StatsChanged", guid)
 end
 
+-- A page stored, with the seqs it added (none replaced). When every one of
+-- them comes after everything the journal's aggregate was made from, they
+-- are folded into it in the journal's order, as if they had come live one
+-- by one: the aggregate a reading of the whole journal would make, for the
+-- cost of the page. Anything else (a hole filled under what was read, no
+-- aggregate, another anchor) is any change of the journal.
+function Stats.PageStored(guid, seqs)
+	local agg = guid and type(seqs) == "table" and seqs[1] ~= nil and cache.authors[guid] or nil
+	local author = agg and agg.anchor == Stats.Anchor() and ns.db.authors[guid] or nil
+	local sorted
+	if author then
+		sorted = {}
+		for index, seq in ipairs(seqs) do sorted[index] = seq end
+		table.sort(sorted)
+		if sorted[1] <= agg.maxSeq then sorted = nil end
+	end
+	if not sorted then return Stats.Invalidate(guid) end
+	-- Every line read first: one with no time, and the journal is read again.
+	local records = {}
+	for index, seq in ipairs(sorted) do
+		local record = Records.Get(guid, seq)
+		if record and type(record.t) ~= "number" then return Stats.Invalidate(guid) end
+		records[index] = record or false
+	end
+	for index, seq in ipairs(sorted) do
+		local record = records[index]
+		if record then
+			Fold(agg, author, guid, record, seq)
+			if record.type == "K" then DropDistinct(record.t) end
+			if record.type == "M" then cache.credits = nil end
+		end
+	end
+	ns.Count("stats.pageFolded")
+	cache.guild, cache.players, cache.feed, cache.enemies = {}, {}, {}, {}
+	ns.Fire("StatsChanged", guid)
+end
+
 ns.Hook("RecordAdded", function(guid, seq, _, record) Stats.Invalidate(guid, record, nil, seq) end)
 ns.Hook("RecordStored", function(guid, seq, record, _, replaced) Stats.Invalidate(guid, record, replaced, seq) end)
-ns.Hook("JournalChanged", function(guid) Stats.Invalidate(guid) end)
+ns.Hook("JournalChanged", function(guid, seqs)
+	if seqs then
+		Stats.PageStored(guid, seqs)
+	else
+		Stats.Invalidate(guid)
+	end
+end)
 -- Another set of journals is the guild's (a guild joined or left, a member's journal just come): what one journal says stays, what is put together from them is made again.
 ns.Hook("ScopeChanged", function()
 	cache.guild, cache.players, cache.feed, cache.distinct, cache.credits = {}, {}, {}, {}, nil
+	cache.enemies = {}
 	ns.Fire("StatsChanged")
 end)
 -- A profile says who a character is, not what it did: the journals'
 -- aggregates stay, only the lists that show names are made again.
 ns.Hook("ProfileChanged", function(guid)
-	cache.players, cache.feed = {}, {}
+	cache.players, cache.feed, cache.enemies = {}, {}, {}
 	ns.Fire("StatsChanged", guid)
 end)
 -- The roster says who is a member and what they are called: the guild's
 -- totals read neither, and stay.
-ns.Hook("RosterUpdated", function() cache.players, cache.feed = {}, {} end)
+ns.Hook("RosterUpdated", function() cache.players, cache.feed, cache.enemies = {}, {}, {} end)
+-- The hunting board's lists serve the board alone: they go when it closes.
+ns.Hook("BoardHidden", function() cache.enemies = {} end)
 
 -- Old complete pages are packed after login, out of the way and one at a
 -- time: packing is the heaviest thing the addon does, tens of milliseconds
@@ -1179,8 +1603,37 @@ local function CompactStep()
 	if Records.Compact(olderThan, 1) > 0 then Util.After(COMPACT_GAP, "compact", CompactStep) end
 end
 
+-- The weekly reset: what is counted by week starts again, and every view
+-- that shows the week is told, the board open or not. Each list is kept by
+-- its week already; this is what makes an open board show the new one.
+-- The scores of the week before last go: nothing reads them any more
+-- (Stats.WeekScores makes an older week's from its items).
+local function DropOldScores(agg, from)
+	for week in pairs(agg.weekScores) do
+		if week < from then agg.weekScores[week] = nil end
+	end
+end
+
+local weekToken
+local function WatchWeek()
+	local token = {}
+	weekToken = token
+	local next = Stats.WeekStart(Stats.CurrentWeek() + 1)
+	Util.After(math.max(1, next - Util.Now() + 1), "stats-week", function()
+		if weekToken ~= token then return end
+		cache.guild, cache.players, cache.feed, cache.enemies = {}, {}, {}, {}
+		local from = KeepFrom()
+		for _, agg in pairs(cache.authors) do DropOldScores(agg, from) end
+		if warm and warm.job then DropOldScores(warm.job.agg, from) end
+		ns.Fire("StatsChanged")
+		WatchWeek()
+	end)
+end
+
 ns.Hook("Login", function()
 	Stats.RefreshAnchor()
+	WatchWeek()
+	Util.After(WARM_DELAY, "stats-warm-start", StartWarm)
 	Util.After(COMPACT_DELAY, "compact", CompactStep)
 end)
 ns.Hook("Debug", function()

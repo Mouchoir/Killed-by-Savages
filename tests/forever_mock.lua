@@ -479,6 +479,7 @@ function Mock.NewClient(spec)
 		if unit == "player" then return st.guid end
 		if unit == "pet" then return st.pet end
 		if unit == "target" then return st.target end
+		if unit == "mouseover" then return st.mouseover end
 		if st.nameplates and st.nameplates[unit] then return st.nameplates[unit] end
 		local group = st.group
 		if group then
@@ -1057,7 +1058,12 @@ function Mock.NewClient(spec)
 			days = days - months * 30
 			local rank = line.rank or ""
 			if line.kind == "invite" then rank = RANKS[1] elseif line.kind == "join" then rank = "" end
-			return line.kind, line.player1, line.player2, rank, years, months, days, hours
+			-- A name this client has not resolved yet comes empty (st.unresolved:
+			-- name -> true), the right one once it has.
+			local unresolved = st.unresolved or {}
+			local player1 = line.player1 and unresolved[line.player1] and "" or line.player1
+			local player2 = line.player2 and unresolved[line.player2] and "" or line.player2
+			return line.kind, player1, player2, rank, years, months, days, hours
 		end
 
 		-- PvP counters and the scoreboard

@@ -103,8 +103,8 @@ local counter = Records.Decode("X1;10;1794010100;u;19;24")
 check("a counter record decodes", counter.type == "X" and counter.fromHK == 19 and counter.toHK == 24)
 check("an unknown record type is ignored", Records.Decode("Z9;1;2;3") == nil and Records.Decode("K2;1;2") == nil)
 local profile = Records.DecodeProfile(Records.EncodeProfile({ name = "Aldric Stormhand", class = "HUNTER", race = "Human",
-	realm = "Ashbringer", playerKey = "a1bf6c73", alias = "Aldric", level = 60, baselineHK = 500, lifeHK = 512, version = "0.1.0" }))
-check("a profile round-trips", profile.name == "Aldric Stormhand" and profile.playerKey == "a1bf6c73" and profile.baselineHK == 500)
+	realm = "Ashbringer", playerKey = "5e7c1d90", alias = "Aldric", level = 60, baselineHK = 500, lifeHK = 512, version = "0.1.0" }))
+check("a profile round-trips", profile.name == "Aldric Stormhand" and profile.playerKey == "5e7c1d90" and profile.baselineHK == 500)
 
 local now = Mock.Server()
 local plausible = Records.Decode((text:gsub("1794009143", tostring(now - 60))))
@@ -3235,11 +3235,11 @@ local function SearchAndFilters()
 
 	-- The role in the profile: one more field at the end, where versions
 	-- before 1.0.1 never look.
-	local sample = { name = "Aldric Stormhand", class = "HUNTER", race = "Human", realm = "Ashbringer", playerKey = "a1bf6c73",
+	local sample = { name = "Aldric Stormhand", class = "HUNTER", race = "Human", realm = "Ashbringer", playerKey = "5e7c1d90",
 		alias = "Aldric", level = 60, baselineHK = 500, lifeHK = 512, version = "1.0.1", role = "H", main = false }
 	local line = ns.Records.EncodeProfile(sample)
 	check("a profile carries the role, then the player's main, a dash when it names none",
-		line == "P1;Aldric Stormhand;HUNTER;Human;Ashbringer;a1bf6c73;Aldric;60;500;512;1.0.1;H;-", line)
+		line == "P1;Aldric Stormhand;HUNTER;Human;Ashbringer;5e7c1d90;Aldric;60;500;512;1.0.1;H;-", line)
 	-- A profile from a version that says nothing of a main, passed on by a
 	-- holder: it must not come out saying "no main".
 	sample.main = nil
@@ -3248,12 +3248,12 @@ local function SearchAndFilters()
 		and ns.Records.DecodeProfile(silent).main == nil, silent)
 	check("the main reads back as a tail, as none, or as unknown from a version that says nothing of it",
 		ns.Records.DecodeProfile(line).main == false
-		and ns.Records.DecodeProfile("P1;Aldric Stormhand;HUNTER;Human;Ashbringer;a1bf6c73;Aldric;60;500;512;1.0.3;H;1234-0000AB12").main == "1234-0000AB12"
-		and ns.Records.DecodeProfile("P1;Aldric Stormhand;HUNTER;Human;Ashbringer;a1bf6c73;Aldric;60;500;512;1.0.1;H").main == nil
-		and ns.Records.DecodeProfile("P1;Aldric Stormhand;HUNTER;Human;Ashbringer;a1bf6c73;Aldric;60;500;512;1.0.3;H;not a tail").main == nil)
+		and ns.Records.DecodeProfile("P1;Aldric Stormhand;HUNTER;Human;Ashbringer;5e7c1d90;Aldric;60;500;512;1.0.3;H;1234-0000AB12").main == "1234-0000AB12"
+		and ns.Records.DecodeProfile("P1;Aldric Stormhand;HUNTER;Human;Ashbringer;5e7c1d90;Aldric;60;500;512;1.0.1;H").main == nil
+		and ns.Records.DecodeProfile("P1;Aldric Stormhand;HUNTER;Human;Ashbringer;5e7c1d90;Aldric;60;500;512;1.0.3;H;not a tail").main == nil)
 	check("and reads it back, a profile without one or with something else giving none", ns.Records.DecodeProfile(line).role == "H"
-		and ns.Records.DecodeProfile("P1;Aldric Stormhand;HUNTER;Human;Ashbringer;a1bf6c73;Aldric;60;500;512;1.0.0").role == nil
-		and ns.Records.DecodeProfile("P1;Aldric Stormhand;HUNTER;Human;Ashbringer;a1bf6c73;Aldric;60;500;512;1.0.1;Boss").role == nil)
+		and ns.Records.DecodeProfile("P1;Aldric Stormhand;HUNTER;Human;Ashbringer;5e7c1d90;Aldric;60;500;512;1.0.0").role == nil
+		and ns.Records.DecodeProfile("P1;Aldric Stormhand;HUNTER;Human;Ashbringer;5e7c1d90;Aldric;60;500;512;1.0.1;Boss").role == nil)
 
 	-- A member chooses the role of its character in the Me tab.
 	local alt
@@ -6789,9 +6789,9 @@ local function SexAndGuild()
 	check("the profile says the character's sex, after the main", ownSheet.sex == 3 and line:sub(-2) == ";3"
 		and R.DecodeProfile(line).sex == 3 and Board.AuthorInfo(A.guid).sex == 3, line)
 	check("a profile of a version before, or with something else there, says none",
-		R.DecodeProfile("P1;Aldric Stormhand;HUNTER;Human;Ashbringer;a1bf6c73;Aldric;60;500;512;1.0.6;H;-").sex == nil
-		and R.DecodeProfile("P1;Aldric Stormhand;HUNTER;Human;Ashbringer;a1bf6c73;Aldric;60;500;512;1.0.7;H;-;7").sex == nil
-		and R.DecodeProfile("P1;Aldric Stormhand;HUNTER;Human;Ashbringer;a1bf6c73;Aldric;60;500;512;1.0.7;H;-;3").main == false)
+		R.DecodeProfile("P1;Aldric Stormhand;HUNTER;Human;Ashbringer;5e7c1d90;Aldric;60;500;512;1.0.6;H;-").sex == nil
+		and R.DecodeProfile("P1;Aldric Stormhand;HUNTER;Human;Ashbringer;5e7c1d90;Aldric;60;500;512;1.0.7;H;-;7").sex == nil
+		and R.DecodeProfile("P1;Aldric Stormhand;HUNTER;Human;Ashbringer;5e7c1d90;Aldric;60;500;512;1.0.7;H;-;3").main == false)
 	A.state.sex = nil
 	Identity.Refresh()
 	R.OwnProfile()
@@ -6821,6 +6821,120 @@ section("The guild's event log, kept by the officers")
 -- never read, from an officer it never met, through another. Played in a
 -- guild of its own: the first rank, two officers and a member.
 do
+-- The guild log as this version keeps it, whatever changed it last: each
+-- line one string that reads back to itself, once; each number of each line
+-- in the index, each entry of the index a line of the log, each journal's
+-- range its lowest and highest number; every gap mark what the lines say
+-- now (worked out here apart, line after line); nothing left decoded
+-- between two operations. For one guild, on each client given.
+local function LogKeptRight(guild, ...)
+	local function Upvalue(fn, name)
+		for index = 1, 255 do
+			local key, value = debug.getupvalue(fn, index)
+			if not key then return nil end
+			if key == name then return value end
+		end
+	end
+	-- A variable of the file, through any function that holds it, however
+	-- deep: whatever a change to one function leaves of the path to it.
+	local function Find(fn, name, seen)
+		if type(fn) ~= "function" or seen[fn] then return false end
+		seen[fn] = true
+		for index = 1, 255 do
+			local key, value = debug.getupvalue(fn, index)
+			if not key then return false end
+			if key == name then return true, value end
+			local hit, held = Find(value, name, seen)
+			if hit then return true, held end
+		end
+		return false
+	end
+	for _, client in ipairs({ ... }) do
+		local GL = client.ns.GuildLog
+		local who = client.name .. ": "
+		local logs = client.db().guildLog
+		local store = logs and logs[guild]
+		if type(store) ~= "table" then return false, who .. "no log" end
+		if store.events ~= nil then return false, who .. "lines left as tables" end
+		local where, decoded = {}, {}
+		for position, kept in ipairs(store.lines) do
+			local event = type(kept) == "string" and GL.DecodeLine(kept)
+			if not event then return false, who .. "line " .. position .. " does not read" end
+			if GL.EncodeLine(event) ~= kept then return false, who .. "line " .. position .. " is not as it would be written" end
+			if where[kept] then return false, who .. "line " .. position .. " twice" end
+			where[kept], decoded[position] = position, event
+		end
+		local indexes = Upvalue(Upvalue(Upvalue(GL.Say, "Entries"), "Index"), "indexes")
+		if not indexes then return false, who .. "no index table" end
+		local index = indexes[store]
+		if index then
+			local held = 0
+			for position, event in ipairs(decoded) do
+				for acc, seq in pairs(event.ids) do
+					held = held + 1
+					local numbers = index.byId[acc]
+					if not numbers or numbers[seq] ~= store.lines[position] then
+						return false, ("%sline %d: %s=%d not in the index"):format(who, position, acc, seq)
+					end
+				end
+			end
+			local entries = 0
+			for acc, numbers in pairs(index.byId) do
+				local low, head
+				for seq, kept in pairs(numbers) do
+					entries = entries + 1
+					if not where[kept] then return false, who .. "an entry of the index names no line" end
+					low, head = math.min(low or seq, seq), math.max(head or seq, seq)
+				end
+				local range = index.range[acc]
+				if not range or range.low ~= low or range.head ~= head then return false, who .. "a numbers's range is wrong" end
+			end
+			for acc in pairs(index.range) do
+				if not index.byId[acc] then return false, who .. "a range for no numbers" end
+			end
+			if entries ~= held then return false, ("%s%d entries in the index for %d numbers"):format(who, entries, held) end
+		end
+		local merged = store.merged or {}
+		local function RunsOn(runs, from, to)
+			if to == from + 1 then return true end
+			for i = 1, runs and #runs or 0, 2 do
+				if from + 1 >= runs[i] and from + 1 <= runs[i + 1] then return runs[i + 1] >= to - 1 end
+			end
+			return false
+		end
+		for position, event in ipairs(decoded) do
+			local gap
+			if position > 1 then
+				gap = true
+				for acc, seq in pairs(event.ids) do
+					local was = decoded[position - 1].ids[acc]
+					if was and was < seq and RunsOn(merged[acc], was, seq) and not (store.starts[acc] and store.starts[acc][seq]) then
+						gap = nil
+					end
+				end
+			end
+			if (gap == true) ~= (event.gap == true) then return false, ("%sline %d: gap mark %s, the lines say %s"):format(who, position,
+				tostring(event.gap == true), tostring(gap == true)) end
+			-- A number dropped as a copy is held by no line.
+			for acc, seq in pairs(event.ids) do
+				local runs = merged[acc]
+				for i = 1, runs and #runs or 0, 2 do
+					if seq >= runs[i] and seq <= runs[i + 1] then
+						return false, ("%sline %d: %s=%d held, and dropped as a copy"):format(who, position, acc, seq)
+					end
+				end
+			end
+		end
+		local holds, unflushed = Find(GL.Read, "op", {})
+		if not holds then return false, who .. "no operation's cache found" end
+		if unflushed ~= nil then return false, who .. "lines left decoded after an operation" end
+		if store.count ~= nil and store.count ~= #store.lines and store.asOf ~= nil then
+			return false, ("%scount %d for %d lines"):format(who, store.count, #store.lines)
+		end
+	end
+	return true
+end
+
 local function GuildLogs()
 	local guild = "Hollow Crown"
 	local Ys = NewClient({ name = "Ysolde Marrow", guid = Guid(301), class = "PRIEST", guild = guild, lifetime = 10, rank = 0 })
@@ -6843,11 +6957,15 @@ local function GuildLogs()
 	local FIRST = { "Abel", "Bryn", "Cass", "Dara", "Elin", "Faye", "Gil", "Hana", "Ivo", "Jory" }
 	local LAST = { "Ashwood", "Brook", "Colter", "Dunmore", "Ellery", "Fenwick", "Garrow", "Hale", "Ives", "Jarrow", "Kell", "Lorne",
 		"Marsh", "Nash", "Orme", "Pryce" }
+	-- No name comes back: a history that repeats itself, three lines in a row
+	-- alike within the margin, is taken for a read made again past the cap.
 	local made = 0
 	local function Recruits(howMany)
 		for _ = 1, howMany do
 			made = made + 1
+			local round = math.floor(made / (#FIRST * #LAST))
 			local name = FIRST[made % #FIRST + 1] .. " " .. LAST[math.floor(made / #FIRST) % #LAST + 1]
+				.. (round > 0 and " " .. ("I"):rep(round + 1) or "")
 			if made % 2 == 0 then Event("join", name) else Event("invite", "Tobin Ashgrove", name) end
 			advance(30)
 		end
@@ -6858,7 +6976,7 @@ local function GuildLogs()
 	end
 	local function LinesOf(client)
 		local log = LogOf(client)
-		return log and log.events or {}
+		return log and client.ns.GuildLog.Decoded(log) or {}
 	end
 	local function Acc(client) return client.db().accountId end
 	-- The highest line of an officer's journal a client holds.
@@ -6933,20 +7051,22 @@ local function GuildLogs()
 	check("a line is seen when it was first read, and none of the first read is marked as a gap", one.seen == five.seen
 		and one.seen >= truth[5].at and #Gaps(To) == 0 and one.ids and one.ids[Acc(To)] == 1 and five.ids[Acc(To)] == 5)
 	check("a member who is not an officer never reads the log", Il.logAsks == nil and Il.db().guildLog == nil)
+	check("kept as lines: the first read", LogKeptRight(guild, To))
 
-	-- Nothing new: a second read adds nothing. Roster changes ask the server
-	-- again, at most every two minutes.
+	-- Nothing new: a second read adds nothing. Roster reads ask the server
+	-- again, at most every two minutes (every read: RosterRead).
 	advance(200)
 	Read(To)
 	local asks = To.logAsks
 	for _ = 1, 3 do
-		To.ns.Fire("RosterUpdated")
+		To.ns.Fire("RosterRead")
 		advance(20)
 	end
 	local early = To.logAsks
 	advance(120)
 	check("a read with nothing new adds nothing, and roster changes ask the server at most every two minutes",
 		#LinesOf(To) == 5 and early == asks and To.logAsks == asks + 1, ("%d %d %d"):format(asks, early, To.logAsks))
+	check("kept as lines: reads with nothing new", LogKeptRight(guild, To))
 
 	-- The first rank logs in an hour later: the officers hand each other
 	-- their journals, and a line both read is kept once, with the earliest date.
@@ -6966,6 +7086,7 @@ local function GuildLogs()
 		and LinesOf(Ys)[5].at < tobinAt and LinesOf(Ys)[1].seen == LinesOf(To)[1].seen and LinesOf(To)[1].seen < Mock.Server() - 3000)
 	check("a member who is not an officer hears the officers' lists and keeps nothing", Il.counter("sync.in.J") > 0
 		and Il.db().guildLog == nil)
+	check("kept as lines: lines received from another officer, a line both read kept once", LogKeptRight(guild, Ys, To))
 
 	-- Lines only Tobin's client reads: the server forgets them before anyone
 	-- else looks. Two clicks on a promotion leave two lines alike in the
@@ -6985,6 +7106,7 @@ local function GuildLogs()
 	same, why = Matches(To, 1, 125)
 	check("one officer reading often enough keeps the whole history, with no gap", same and #Gaps(To) == 0
 		and #Mock.guildLogs[guild] == 100, why)
+	check("kept as lines: reads that run on", LogKeptRight(guild, To))
 
 	-- Wren logs in while Tobin is on: Wren takes all Tobin read before, and
 	-- the first rank's journal through Tobin.
@@ -7022,6 +7144,7 @@ local function GuildLogs()
 		and heralds[1].ids[Acc(Ys)] and heralds[2].ids[Acc(Ys)] and heralds[1].ids[Acc(Ys)] ~= heralds[2].ids[Acc(Ys)],
 		("%d %d"):format(#scouts, #heralds))
 	check("where the officers' reads join up, no line is marked as a gap", #Gaps(Ys) == 0 and #Gaps(Wr) == 0, table.concat(Gaps(Ys), " "))
+	check("kept as lines: lines relayed through a third officer", LogKeptRight(guild, Ys, Wr))
 	check("the first rank's own journal starts again after its absence", LogOf(Ys).starts[Acc(Ys)] ~= nil
 		and LogOf(Ys).starts[Acc(Ys)][6] == true)
 
@@ -7034,6 +7157,7 @@ local function GuildLogs()
 	same, why = Matches(Ys, 146, 245, 135)
 	check("where no officer read, the first line after the hole is marked, and only it", #LinesOf(Ys) == 235 and same
 		and #gaps == 1 and gaps[1] == 136, why or table.concat(gaps, " "))
+	check("kept as lines: a read after a hole", LogKeptRight(guild, Ys))
 
 	-- Officers only, both ways.
 	local sentBefore = #Mock.network.sent
@@ -7079,21 +7203,28 @@ local function GuildLogs()
 	Read(Ys)
 	check("a log the client withholds is not read", #LinesOf(Ys) == 235 and Ys.counter("glog.secret") >= 1)
 	Ys.state.secretGuildLog = nil
+	-- No copy held (the two pairs of real lines alike in the same hour are
+	-- one read apart): the oldest go, a little under the cap.
+	local cap = Ys.ns.GuildLog.MAX_EVENTS
 	Ys.ns.GuildLog.MAX_EVENTS = 200
 	Read(Ys)
-	local kept = LinesOf(Ys)
-	check("past the cap the oldest lines go, and the newest stays", #kept == 200 and LogOf(Ys).trimmed == 36
-		and kept[200].type == "quit" and kept[200].player == "Garrick Thorn" and LogOf(Ys).heads[Acc(To)] == 125)
-	Ys.ns.GuildLog.MAX_EVENTS = 5000
+	local kept, keep = LinesOf(Ys), math.floor(200 * (1 - Ys.ns.GuildLog.TRIM_ROOM))
+	check("past the cap, no copy held, the oldest lines go down a little under it, and the newest stays", #kept == keep
+		and LogOf(Ys).trimmed == 236 - keep and Ys.counter("glog.trimCopies") == 0 and kept[keep].type == "quit"
+		and kept[keep].player == "Garrick Thorn" and LogOf(Ys).heads[Acc(To)] == 125,
+		("%d lines, %s trimmed, %d copies"):format(#kept, tostring(LogOf(Ys).trimmed), Ys.counter("glog.trimCopies")))
+	check("kept as lines: past the cap", LogKeptRight(guild, Ys))
+	Ys.ns.GuildLog.MAX_EVENTS = cap
 
 	-- What is kept is in the SavedVariables, line by line, each with its fields.
 	Ys.logout()
 	local saved = Ys.saved.guildLog and Ys.saved.guildLog[guild]
-	local line = saved and saved.events[200]
+	local savedLine = saved and saved.lines and saved.lines[keep]
+	local line = type(savedLine) == "string" and Ys.ns.GuildLog.DecodeLine(savedLine) or nil
 	local okSave, message = pcall(Serialize, Ys.saved)
-	check("the merged log is in the SavedVariables, each line with its fields, and saves cleanly", line ~= nil and line.type == "quit"
+	check("the merged log is in the SavedVariables, one string a line with its fields, and saves cleanly", line ~= nil and line.type == "quit"
 		and line.player == "Garrick Thorn" and line.localizedRank == "Herald" and type(line.at) == "number" and type(line.seen) == "number"
-		and saved.count == 200 and okSave, message)
+		and saved.events == nil and saved.count == keep and okSave, message)
 
 	-- A member who joins, leaves and joins again within the hour: the second
 	-- join, the first line of a read after a hole, is not taken for the first
@@ -7132,6 +7263,1657 @@ local function GuildLogs()
 	Il.logout()
 end
 GuildLogs()
+
+--------------------------------------------------------------------------------
+section("The guild's event log: names the client had not resolved, reads kept twice")
+--------------------------------------------------------------------------------
+
+-- The client gives a name empty until it has resolved it, and the right one
+-- at a later read. Up to 1.0.10 such a read looked new: it went in again,
+-- whole, as a new start, on every officer's client. Played in a guild of its
+-- own: the first rank, an officer who has not updated (names must match,
+-- nothing is put back together, a read goes in at once) and another officer.
+local function UnresolvedNames()
+	local guild = "Ember Watch"
+	local Ka = NewClient({ name = "Kestra Vale", guid = Guid(311), class = "PALADIN", guild = guild, lifetime = 10, rank = 0 })
+	local Pe = NewClient({ name = "Perrin Hollis", guid = Guid(312), class = "HUNTER", guild = guild, lifetime = 10, rank = 1 })
+	local Ro = NewClient({ name = "Rowan Tessaly", guid = Guid(313), class = "DRUID", guild = guild, lifetime = 10, rank = 2 })
+	local roster = Mock.GuildRoster()
+	for _, entry in ipairs({ { Ka, 0 }, { Pe, 1 }, { Ro, 2 } }) do
+		roster[#roster + 1] = { guid = entry[1].guid, rank = entry[2] }
+	end
+	Mock.SetGuildRoster(roster)
+	Pe.onBoot = function(ns)
+		ns.GuildLog.LOOSE = false
+		ns.GuildLog.UNNAMED_TRIES = 0
+		ns.GuildLog.Tidy = function() return 0 end
+	end
+
+	local truth = {}
+	local function Event(kind, player1, player2, rank)
+		Mock.GuildEvent(guild, kind, player1, player2, rank)
+		local log = Mock.guildLogs[guild]
+		truth[#truth + 1] = log[#log]
+	end
+	local FIRST = { "Ada", "Bram", "Cora", "Dell", "Esme", "Finn", "Gwen", "Hugo" }
+	local LAST = { "Ashby", "Barrow", "Crane", "Dale", "Ember", "Frost", "Gale", "Holt", "Ivory", "Juniper", "Kerr", "Lusk" }
+	-- No name comes back (see GuildLogs).
+	local made = 0
+	local function Recruits(howMany)
+		for _ = 1, howMany do
+			made = made + 1
+			local round = math.floor(made / (#FIRST * #LAST))
+			local name = FIRST[made % #FIRST + 1] .. " " .. LAST[math.floor(made / #FIRST) % #LAST + 1]
+				.. (round > 0 and " " .. ("I"):rep(round + 1) or "")
+			if made % 2 == 0 then Event("join", name) else Event("invite", "Kestra Vale", name) end
+			advance(30)
+		end
+	end
+	local function LogOf(client)
+		local logs = client.db().guildLog
+		return logs and logs[guild] or nil
+	end
+	local function LinesOf(client)
+		local log = LogOf(client)
+		return log and client.ns.GuildLog.Decoded(log) or {}
+	end
+	local function Acc(client) return client.db().accountId end
+	local function Head(client, of)
+		local log = LogOf(client)
+		return log and log.heads[Acc(of)] or 0
+	end
+	local function Starts(client, of)
+		local log = LogOf(client)
+		return count(log and log.starts[Acc(of)] or {})
+	end
+	local function Read(client)
+		client.env.QueryGuildEventLog()
+		advance(0.5)
+	end
+	local function Whispered(kind, from, since)
+		for index = since + 1, #Mock.network.sent do
+			local sent = Mock.network.sent[index]
+			if sent.channel == "WHISPER" and sent.from == from and sent.text:sub(1, 1) == kind then return true end
+		end
+		return false
+	end
+	-- Whether a client's log is the server's history from one line to another,
+	-- in order, each line once, every name in, dated within the hour after it.
+	local function Matches(client, from, to)
+		local events = LinesOf(client)
+		if #events ~= to - from + 1 then return false, ("%d lines for %d"):format(#events, to - from + 1) end
+		for index = 1, to - from + 1 do
+			local event, line = events[index], truth[from + index - 1]
+			local acts = line.kind == "invite" or line.kind == "promote" or line.kind == "demote" or line.kind == "remove"
+			local by, player = acts and line.player1 or nil, acts and line.player2 or line.player1
+			if event.type ~= line.kind or event.player ~= player or event.by ~= by or event.at < line.at or event.at >= line.at + 3600 then
+				return false, ("line %d: %s %s by %s"):format(index, tostring(event.type), tostring(event.player), tostring(event.by))
+			end
+		end
+		return true
+	end
+
+	Event("invite", "Kestra Vale", "Garrick Thorn")
+	advance(600)
+	Event("join", "Garrick Thorn")
+	advance(1200)
+	Event("promote", "Kestra Vale", "Garrick Thorn", "Blade")
+	advance(1800)
+	Recruits(6)
+	Ka.login()
+	advance(30)
+	local same, why = Matches(Ka, 1, #truth)
+	check("an officer reads the log, every name resolved", same, why)
+
+	-- A name the client gives empty this time: the read still lines up with the
+	-- last one, nothing is added, the line kept keeps its name.
+	Ka.state.unresolved = { ["Garrick Thorn"] = true }
+	local added = Ka.counter("glog.added")
+	advance(150)
+	Read(Ka)
+	same, why = Matches(Ka, 1, #truth)
+	check("a name empty in a read: nothing added, no new start, the line kept keeps the name", same
+		and Ka.counter("glog.added") == added and Starts(Ka, Ka) == 0, why)
+
+	-- A name empty the first time a line is read, resolved at the next read: the
+	-- line kept takes it.
+	Ka.state.unresolved = { ["Nell Vance"] = true }
+	Event("join", "Nell Vance")
+	advance(150)
+	Read(Ka)
+	local unnamed = LinesOf(Ka)[#LinesOf(Ka)]
+	local wasUnnamed = unnamed.type == "join" and unnamed.player == nil and unnamed.ids[Acc(Ka)] ~= nil
+	Ka.state.unresolved = nil
+	local named, asOf = Ka.counter("glog.named"), LogOf(Ka).asOf
+	advance(150)
+	Read(Ka)
+	same, why = Matches(Ka, 1, #truth)
+	local completed = LinesOf(Ka)[#LinesOf(Ka)]
+	check("a name empty in the line kept is completed by the next read, and nothing is added", wasUnnamed
+		and completed.ids[Acc(Ka)] == unnamed.ids[Acc(Ka)] and completed.player == "Nell Vance" and Ka.counter("glog.named") == named + 1
+		and same and Starts(Ka, Ka) == 0, why)
+	check("and the log says it changed, for whoever reads the saved data", LogOf(Ka).asOf > asOf)
+	check("kept as lines: a name completed by a later read", LogKeptRight(guild, Ka))
+
+	-- Two members join, unnamed, five minutes apart: two lines, each its name once resolved.
+	Ka.state.unresolved = { ["Oren Pike"] = true, ["Tamsin Reed"] = true }
+	Event("join", "Oren Pike")
+	advance(300)
+	Event("join", "Tamsin Reed")
+	advance(150)
+	Read(Ka)
+	local events = LinesOf(Ka)
+	local first, second = events[#events - 1], events[#events]
+	local bothUnnamed = first.type == "join" and second.type == "join" and first.player == nil and second.player == nil
+	local firstId, secondId = first.ids[Acc(Ka)], second.ids[Acc(Ka)]
+	Ka.state.unresolved = nil
+	advance(150)
+	Read(Ka)
+	same, why = Matches(Ka, 1, #truth)
+	events = LinesOf(Ka)
+	first, second = events[#events - 1], events[#events]
+	check("two members who join unnamed in the same hour stay two lines, each with its own name", bothUnnamed and same
+		and first.ids[Acc(Ka)] == firstId and second.ids[Acc(Ka)] == secondId and first.player == "Oren Pike"
+		and second.player == "Tamsin Reed", why)
+	check("a read that lines up with the last one goes in at once, unnamed lines and all", Ka.counter("glog.unnamedWait") == 0)
+	local nellSeq = (function()
+		for _, event in ipairs(LinesOf(Ka)) do
+			if event.player == "Nell Vance" then return event.ids[Acc(Ka)] end
+		end
+	end)()
+
+	-- An officer still on 1.0.10: a name empty in its reads makes them look new,
+	-- every line again, twice; the first rank's client takes them as they come.
+	local truthBefore = #truth
+	Pe.login()
+	advance(25)
+	Pe.state.unresolved = { ["Garrick Thorn"] = true }
+	Read(Pe)
+	Pe.state.unresolved = nil
+	Read(Pe)
+	local done = Mock.advanceUntil(function() return Head(Ka, Pe) == Head(Pe, Pe) and Head(Ka, Pe) > 0 end, 600)
+	check("an officer on 1.0.10 keeps each read again, and the first rank's client takes the copies as they come", done
+		and Starts(Pe, Pe) == 2 and Head(Pe, Pe) == 3 * truthBefore and #LinesOf(Ka) > #truth,
+		("%d numbers in Perrin's journal, %d lines at Kestra's, for %d"):format(Head(Pe, Pe), #LinesOf(Ka), #truth))
+	check("kept as lines: copies received as they come", LogKeptRight(guild, Ka, Pe))
+	-- A name completed in this session is what an answer sends: the index
+	-- names the line as it is now.
+	done = Mock.advanceUntil(function() return Head(Pe, Ka) == Head(Ka, Ka) end, 600)
+	local nellThere
+	for _, event in ipairs(LinesOf(Pe)) do
+		if nellSeq and event.ids[Acc(Ka)] == nellSeq then nellThere = event end
+	end
+	check("a name completed in this session goes out with the line it completed", done and nellThere ~= nil
+		and nellThere.player == "Nell Vance", tostring(nellSeq))
+
+	-- At the first rank's next login, the copies are put back together: each line
+	-- once, the officer's journal still at its head, so nothing is asked again.
+	local head = Head(Ka, Pe)
+	Ka.logout()
+	Ka.login()
+	advance(1)
+	same, why = Matches(Ka, 1, #truth)
+	local log = LogOf(Ka)
+	local runs = log.merged and log.merged[Acc(Pe)]
+	check("at login the copies an older version sent are put back together, each line once, every name in", same, why)
+	check("the journal that sent them keeps its head, and runs on across the numbers dropped", Head(Ka, Pe) == head
+		and Starts(Ka, Pe) == 0 and runs ~= nil and runs[1] == 1 and runs[2] == 2 * truthBefore)
+	local gaps = 0
+	for _, event in ipairs(LinesOf(Ka)) do
+		if event.gap then gaps = gaps + 1 end
+	end
+	check("no line is marked as a gap where the reads join up across the numbers dropped", gaps == 0, tostring(gaps))
+	check("kept as lines: put back together at login", LogKeptRight(guild, Ka))
+	local sentBefore = #Mock.network.sent
+	Pe.ns.GuildLog.Say()
+	advance(30)
+	check("an officer who says it holds those lines is not asked for them again", not Whispered("E", "Kestra Vale", sentBefore)
+		and Ka.counter("glog.listHeard") > 0)
+	-- what the log holds, without the time of its last read (each login reads again)
+	local function Contents(client)
+		local copy = {}
+		for key, value in pairs(LogOf(client)) do
+			if key ~= "readAt" then copy[key] = value end
+		end
+		return Serialize(copy)
+	end
+	local snapshot = Contents(Ka)
+	check("a second pass changes nothing", Ka.ns.GuildLog.Tidy() == 0 and Contents(Ka) == snapshot)
+	local tidied = Ka.counter("glog.tidied")
+	Ka.logout()
+	Ka.login()
+	advance(1)
+	check("nor does the next login", Contents(Ka) == snapshot and Ka.counter("glog.tidied") == tidied)
+
+	-- An officer who never held that journal gets it from the first rank's
+	-- client: the lines once, the copies' numbers skipped.
+	Pe.logout()
+	Ro.login()
+	done = Mock.advanceUntil(function() return Head(Ro, Pe) == head and Head(Ro, Ka) == Head(Ka, Ka) end, 900)
+	same, why = Matches(Ro, 1, #truth)
+	check("an officer who logs in later gets that journal without its copies", done and same, why)
+	-- what the first rank asked of this officer in return comes in before it leaves
+	advance(150)
+	Ro.logout()
+
+	-- A real hole: more happens than the server keeps between two reads. The
+	-- read after it starts again, even when its first line, unnamed, is like the
+	-- last line kept, and it stays a start at every login. That name does not
+	-- come: the read waits a few times for it, then goes in as it is.
+	Event("join", "Wynn Hale")
+	advance(60)
+	Read(Ka)
+	local headThen = Head(Ka, Ka)
+	Recruits(10)
+	Event("join", "Yara Stone")
+	Recruits(99)
+	Ka.state.unresolved = { ["Yara Stone"] = true }
+	local waited, kept = Ka.counter("glog.unnamedWait"), Ka.counter("glog.unnamedKept")
+	Read(Ka)
+	local putOff = Head(Ka, Ka) == headThen
+	Mock.advanceUntil(function() return Head(Ka, Ka) > headThen end, 60)
+	Ka.state.unresolved = nil
+	local tries = Ka.ns.GuildLog.UNNAMED_TRIES
+	check("a name that does not come: the read waits three times, then goes in as it is", putOff and tries == 3
+		and Ka.counter("glog.unnamedWait") == waited + tries and Ka.counter("glog.unnamedKept") == kept + 1)
+	local starts = LogOf(Ka).starts[Acc(Ka)]
+	local line
+	for _, event in ipairs(LinesOf(Ka)) do
+		if event.ids[Acc(Ka)] == headThen + 1 then line = event end
+	end
+	check("after a hole the read starts again, its first line unnamed and like the last line kept", Head(Ka, Ka) == headThen + 100
+		and starts ~= nil and starts[headThen + 1] == true and line ~= nil and line.type == "join" and line.player == nil
+		and line.gap == true)
+
+	-- Another hole in the same session, the first line's name resolved a
+	-- moment later: the read waits for it once (the tries start again after a
+	-- read went in), then starts again with it.
+	Recruits(10)
+	Event("join", "Zane Brook")
+	Recruits(99)
+	local headNow = Head(Ka, Ka)
+	waited, kept = Ka.counter("glog.unnamedWait"), Ka.counter("glog.unnamedKept")
+	Ka.state.unresolved = { ["Zane Brook"] = true }
+	Read(Ka)
+	putOff = Head(Ka, Ka) == headNow and Ka.counter("glog.unnamedWait") == waited + 1
+	Ka.state.unresolved = nil
+	advance(10)
+	starts = LogOf(Ka).starts[Acc(Ka)]
+	line = nil
+	for _, event in ipairs(LinesOf(Ka)) do
+		if event.ids[Acc(Ka)] == headNow + 1 then line = event end
+	end
+	check("a name that comes a moment later: the read waits once, then starts again with it", putOff
+		and Head(Ka, Ka) == headNow + 100 and starts ~= nil and starts[headNow + 1] == true and line ~= nil
+		and line.type == "join" and line.player == "Zane Brook" and Ka.counter("glog.unnamedWait") == waited + 1
+		and Ka.counter("glog.unnamedKept") == kept)
+	local lines = #LinesOf(Ka)
+	Ka.logout()
+	Ka.login()
+	advance(1)
+	starts = LogOf(Ka).starts[Acc(Ka)]
+	check("and the starts stay at the next login", starts ~= nil and starts[headThen + 1] == true and starts[headNow + 1] == true
+		and #LinesOf(Ka) == lines)
+	check("kept as lines: reads that start again after holes", LogKeptRight(guild, Ka))
+
+	-- Past the cap, the numbers dropped as copies go with the oldest lines: a
+	-- cap whose trim (no copy held: down a little under it) leaves 5 fewer.
+	local cap, GL = Ka.ns.GuildLog.MAX_EVENTS, Ka.ns.GuildLog
+	GL.MAX_EVENTS = lines - 5
+	while math.floor(GL.MAX_EVENTS * (1 - GL.TRIM_ROOM)) < lines - 5 do GL.MAX_EVENTS = GL.MAX_EVENTS + 1 end
+	Event("join", "Zora Quill")
+	advance(60)
+	Read(Ka)
+	local merged = LogOf(Ka).merged
+	check("past the cap the numbers dropped as copies go with the oldest lines", LogOf(Ka).trimmed == 6
+		and #LinesOf(Ka) == lines - 5 and merged ~= nil and merged[Acc(Pe)] == nil and Ka.counter("glog.trimCopies") == 0,
+		("%s trimmed, %d lines for %d, %d copies"):format(tostring(LogOf(Ka).trimmed), #LinesOf(Ka), lines - 5,
+		Ka.counter("glog.trimCopies")))
+	check("kept as lines: past the cap, with numbers dropped as copies", LogKeptRight(guild, Ka))
+	GL.MAX_EVENTS = cap
+
+	local full, busy, timedOut = 0, 0, 0
+	for _, client in ipairs({ Ka, Pe, Ro }) do
+		full = full + client.counter("sync.queueFull")
+		busy = busy + client.counter("glog.serveBusy")
+		timedOut = timedOut + client.counter("glog.wantTimeout")
+	end
+	check("handing the log over never fills the send queue nor leaves an answer waiting", full == 0 and busy == 0 and timedOut == 0,
+		("%d %d %d"):format(full, busy, timedOut))
+	for _, client in ipairs({ Ka, Pe, Ro }) do
+		local errors = client.db().errors
+		check(client.name .. ": no error recorded", #errors == 0, errors[1] and (tostring(errors[1].where) .. ": " .. tostring(errors[1].message)))
+	end
+	Ka.logout()
+end
+UnresolvedNames()
+
+-- Copies put back together on logs written by hand: each rule of the merge
+-- met once, in states reads only reach with difficulty. Account ids and
+-- dates are made up; the lines are as an older version kept them.
+local function CraftedLogs()
+	local HOUR = 3600
+	local Cr = NewClient({ name = "Corin Ashe", guid = Guid(314), class = "MAGE", guild = "Lantern Rest", lifetime = 10, rank = 0 })
+	Cr.login()
+	advance(5)
+	local clock = Mock.Server()
+	local function Promote(player, at, seen, ids)
+		return { type = "promote", by = "Kestra Vale", player = player, localizedRank = "Blade", at = at, seen = seen, ids = ids }
+	end
+
+	-- One journal read the log twice, the second read slid by one line: its
+	-- first line went out of the server's log, one came in. The first read
+	-- had a name empty and dated two lines later than the second.
+	local X, T0 = "c0ffee01", clock - 10 * HOUR
+	local invited = { type = "invite", by = "Kestra Vale", player = "Wynn Hale", at = T0, seen = T0 + 600, ids = { [X] = 1 } }
+	local joined = { type = "join", at = T0 + 1800, seen = T0 + 3000, ids = { [X] = 2 } }
+	local promoted = Promote("Garrick Thorn", T0 + 1800, T0 + 3000, { [X] = 3 })
+	local joined2 = { type = "join", player = "Oren Pike", at = T0 + 1200, seen = T0 + 9000, ids = { [X] = 4 }, gap = true }
+	local promoted2 = Promote("Garrick Thorn", T0 + 1200, T0 + 9000, { [X] = 5 })
+	local left = { type = "quit", player = "Hugo Holt", at = T0 + 8000, seen = T0 + 9000, ids = { [X] = 6 } }
+	local hall = { events = { invited, joined, promoted, joined2, promoted2, left }, starts = { [X] = { [4] = true } }, heads = { [X] = 6 }, count = 6, trimmed = 0 }
+
+	-- Two lines one journal read once as two (Y), lined up by another
+	-- journal's reads with one line (X2): they stay two. And two journals
+	-- whose second reads name two members at one place (W, V): the copies
+	-- that agree become one, the one that names someone else stays a line.
+	local X2, Y, W, V, T1 = "c0ffee02", "c0ffee03", "c0ffee04", "c0ffee05", clock - 30 * HOUR
+	local P = Promote("Garrick Thorn", T1, T1 + 600, { [X2] = 1 })
+	local E1 = { type = "join", at = T1 + 600, seen = T1 + 700, ids = { [X2] = 2, [Y] = 1 } }
+	local P2 = Promote("Garrick Thorn", T1 + 60, T1 + 4000, { [X2] = 3 })
+	local E2 = { type = "join", at = T1 + 900, seen = T1 + 4000, ids = { [X2] = 4, [Y] = 2 } }
+	local T2 = T1 + 5 * HOUR
+	local Q = Promote("Hugo Holt", T2, T2 + 300, { [W] = 1, [V] = 1 })
+	local Kj = { type = "join", at = T2 + 600, seen = T2 + 700, ids = { [W] = 2, [V] = 2 } }
+	local Q2 = Promote("Hugo Holt", T2 + 60, T2 + 4000, { [W] = 3 })
+	local Kj2 = { type = "join", player = "Oren Pike", at = T2 + 650, seen = T2 + 4000, ids = { [W] = 4 } }
+	local Q3 = Promote("Hugo Holt", T2 + 90, T2 + 4100, { [V] = 3 })
+	local Kj3 = { type = "join", player = "Tamsin Reed", at = T2 + 660, seen = T2 + 4100, ids = { [V] = 4 } }
+	local keep = {
+		events = { P, E1, P2, E2, Q, Kj, Q2, Kj2, Q3, Kj3 },
+		starts = { [X2] = { [3] = true }, [W] = { [3] = true }, [V] = { [3] = true } },
+		heads = { [X2] = 4, [Y] = 2, [W] = 4, [V] = 4 }, count = 10, trimmed = 0,
+	}
+
+	-- Three reads of one journal: the second had a name empty, the third slid
+	-- so far that it shares one line with the second, that empty name. Once
+	-- the first two are one, the line has its name and the third lines up.
+	local Z, T3 = "c0ffee06", clock - 20 * HOUR
+	local A1 = { type = "invite", by = "Kestra Vale", player = "Oren Pike", at = T3, seen = T3 + 600, ids = { [Z] = 1 } }
+	local J1 = { type = "join", player = "Oren Pike", at = T3 + 300, seen = T3 + 600, ids = { [Z] = 2 } }
+	local A2 = { type = "invite", by = "Kestra Vale", player = "Oren Pike", at = T3 + 60, seen = T3 + 4000, ids = { [Z] = 3 } }
+	local J2 = { type = "join", at = T3 + 360, seen = T3 + 4000, ids = { [Z] = 4 } }
+	local J3 = { type = "join", player = "Oren Pike", at = T3 + 320, seen = T3 + 8000, ids = { [Z] = 5 } }
+	local K1 = { type = "quit", player = "Hugo Holt", at = T3 + 7000, seen = T3 + 8000, ids = { [Z] = 6 } }
+	local gate = { events = { A1, J1, A2, J2, J3, K1 }, starts = { [Z] = { [3] = true, [5] = true } }, heads = { [Z] = 6 }, count = 6, trimmed = 0 }
+
+	local logs = Cr.db().guildLog or {}
+	Cr.db().guildLog = logs
+	logs["Crafted Hall"], logs["Crafted Keep"], logs["Crafted Gate"] = hall, keep, gate
+	local tidied, apart = Cr.counter("glog.tidied"), Cr.counter("glog.tidyApart")
+	local went = Cr.ns.GuildLog.Tidy()
+
+	-- The lines a log holds, each as {type, account, number} of one of its numbers.
+	local function Same(store, expected)
+		local list = Cr.ns.GuildLog.Decoded(store)
+		if store.events ~= nil or #list ~= #expected or #store.lines ~= #expected then return false end
+		for index, shape in ipairs(expected) do
+			if list[index].type ~= shape[1] or list[index].ids[shape[2]] ~= shape[3] then return false end
+		end
+		return true
+	end
+	local function Line(store, acc, seq)
+		for _, event in ipairs(Cr.ns.GuildLog.Decoded(store)) do
+			if event.ids[acc] == seq then return event end
+		end
+		return {}
+	end
+	invited, joined, promoted, left = Line(hall, X, 1), Line(hall, X, 4), Line(hall, X, 5), Line(hall, X, 6)
+	check("copies put back together keep each line's earliest dates, every name and each journal's newest number",
+		Same(hall, { { "invite", X, 1 }, { "join", X, 4 }, { "promote", X, 5 }, { "quit", X, 6 } }) and joined.player == "Oren Pike"
+		and joined.at == T0 + 1200 and joined.seen == T0 + 3000 and promoted.at == T0 + 1200 and invited.by == "Kestra Vale"
+		and hall.starts[X] == nil and hall.heads[X] == 6)
+	local runs = hall.merged and hall.merged[X]
+	check("the journal runs on across the numbers dropped, and no line is marked as a gap there", runs ~= nil
+		and #runs == 2 and runs[1] == 2 and runs[2] == 3 and not joined.gap and not promoted.gap and not left.gap)
+	check("and the log says it changed, its count and date", hall.count == 4 and hall.asOf ~= nil)
+	E1, E2, P = Line(keep, Y, 1), Line(keep, Y, 2), Line(keep, X2, 3)
+	check("two lines one read holds stay two, whatever another journal's copies say",
+		Same(keep, { { "promote", X2, 3 }, { "join", Y, 1 }, { "join", Y, 2 }, { "promote", W, 3 }, { "join", W, 4 }, { "join", V, 4 } })
+		and E1.ids[X2] == 2 and E2.ids[X2] == 4 and P.player == "Garrick Thorn")
+	Kj, Kj3 = Line(keep, W, 4), Line(keep, V, 4)
+	check("copies that name two members stay two lines, each with its name", Kj.player == "Oren Pike" and Kj3.player == "Tamsin Reed"
+		and Kj.ids[V] == 2 and Kj3.ids[W] == nil)
+	J1, K1 = Line(gate, Z, 5), Line(gate, Z, 6)
+	check("a name the merge completes lets a later read line up, in the same pass",
+		Same(gate, { { "invite", Z, 3 }, { "join", Z, 5 }, { "quit", Z, 6 } }) and J1.player == "Oren Pike"
+		and gate.starts[Z] == nil and not J1.gap and not K1.gap)
+	check("each line that went is counted, and the copies kept apart", went == 9 and Cr.counter("glog.tidied") == tidied + 9
+		and Cr.counter("glog.tidyApart") == apart + 2, ("%d %d %d"):format(went, Cr.counter("glog.tidied") - tidied,
+		Cr.counter("glog.tidyApart") - apart))
+	local snapshot = Serialize(logs)
+	check("a second pass changes nothing", Cr.ns.GuildLog.Tidy() == 0 and Serialize(logs) == snapshot)
+	check("kept as lines: logs written as 1.0.10 kept them, taken in and put back together",
+		LogKeptRight("Crafted Hall", Cr) and LogKeptRight("Crafted Keep", Cr) and LogKeptRight("Crafted Gate", Cr))
+	local errors = Cr.db().errors
+	check("no error recorded while putting the logs back together", #errors == 0, errors[1] and tostring(errors[1].message))
+	Cr.logout()
+end
+CraftedLogs()
+
+-- Officers read the same lines with names resolved or not: a line another
+-- officer read with its name completes the line kept without it, at its own
+-- place; and the first line of a journal, with no line before it to say
+-- where it goes, is never matched on its date alone.
+local function OtherJournals()
+	local guild = "Ash Vigil"
+	local Kr = NewClient({ name = "Kara Venn", guid = Guid(315), class = "PRIEST", guild = guild, lifetime = 10, rank = 0 })
+	local Rk = NewClient({ name = "Rook Adler", guid = Guid(316), class = "ROGUE", guild = guild, lifetime = 10, rank = 1 })
+	local Ty = NewClient({ name = "Tyra Holm", guid = Guid(317), class = "WARLOCK", guild = guild, lifetime = 10, rank = 1 })
+	local Li = NewClient({ name = "Lio Marsh", guid = Guid(319), class = "MAGE", guild = guild, lifetime = 10, rank = 1 })
+	local roster = Mock.GuildRoster()
+	for _, entry in ipairs({ { Kr, 0 }, { Rk, 1 }, { Ty, 1 }, { Li, 1 } }) do
+		roster[#roster + 1] = { guid = entry[1].guid, rank = entry[2] }
+	end
+	Mock.SetGuildRoster(roster)
+	local function LinesOf(client)
+		local logs = client.db().guildLog
+		return logs and logs[guild] and client.ns.GuildLog.Decoded(logs[guild]) or {}
+	end
+	local function Head(client, of)
+		local logs = client.db().guildLog
+		return logs and logs[guild] and logs[guild].heads[of.db().accountId] or 0
+	end
+	local function Typed(client, kind)
+		local lines = {}
+		for _, event in ipairs(LinesOf(client)) do
+			if event.type == kind then lines[#lines + 1] = event end
+		end
+		return lines
+	end
+
+	Mock.GuildEvent(guild, "invite", "Kara Venn", "Wynn Hale")
+	advance(600)
+	Mock.GuildEvent(guild, "join", "Wynn Hale")
+	advance(600)
+	Mock.GuildEvent(guild, "promote", "Kara Venn", "Wynn Hale", "Blade")
+	advance(600)
+	Mock.GuildEvent(guild, "join", "Nell Vance")
+	advance(600)
+
+	-- The first rank reads with a name empty, and leaves before reading again.
+	Kr.state.unresolved = { ["Nell Vance"] = true }
+	Kr.login()
+	advance(30)
+	local nell = LinesOf(Kr)[4]
+	local unnamed = #LinesOf(Kr) == 4 and nell.type == "join" and nell.player == nil
+	check("a first read whose first line has its names goes in at once, whatever the lines after it lack", unnamed
+		and Kr.counter("glog.unnamedWait") == 0)
+	Kr.logout()
+	Rk.login()
+	advance(30)
+	Kr.login()
+	local done = Mock.advanceUntil(function() return Head(Kr, Rk) == 4 end, 600)
+	-- (the first rank's client still gets the name empty: it came with the other journal)
+	nell = LinesOf(Kr)[4]
+	check("a line another officer read with its name completes the line kept without it, at its own place", unnamed and done
+		and #LinesOf(Kr) == 4 and nell.type == "join" and nell.player == "Nell Vance" and Kr.state.unresolved["Nell Vance"]
+		and nell.ids[Rk.db().accountId] == 4)
+
+	-- An officer whose very first read gives the name of who acted empty in its
+	-- first line, resolved a moment later: the read waits for it (asking the
+	-- server once a wait, whatever else reads the log meanwhile), and every
+	-- officer keeps each line once.
+	Li.state.unresolved = { ["Kara Venn"] = true }
+	Li.login()
+	local putOff = Mock.advanceUntil(function() return Li.counter("glog.unnamedWait") > 0 end, 60) and Head(Li, Li) == 0
+	local asks = Li.logAsks or 0
+	Li.fire("GUILD_EVENT_LOG_UPDATE")
+	Li.state.unresolved = nil
+	local took = Mock.advanceUntil(function() return Head(Li, Li) == 4 end, 30)
+	local asked = (Li.logAsks or 0) - asks
+	done = Mock.advanceUntil(function() return Head(Kr, Li) == 4 end, 600)
+	local invites = Typed(Kr, "invite")
+	check("a first read whose first line comes unnamed waits a moment for the name: every officer keeps each line once",
+		putOff and took and done and #LinesOf(Kr) == 4 and #invites == 1 and invites[1].ids[Li.db().accountId] == 1
+		and Li.counter("glog.unnamedWait") == 2 and Li.counter("glog.unnamedKept") == 0 and asked == 1,
+		("%d lines, %d invites, %d waits, %d asked"):format(#LinesOf(Kr), #invites, Li.counter("glog.unnamedWait"), asked))
+	Li.logout()
+
+	-- An officer whose very first read has a name empty in its first line, a
+	-- name that does not come: the read goes in as it is after three tries.
+	Ty.state.unresolved = { ["Wynn Hale"] = true }
+	Ty.login()
+	done = Mock.advanceUntil(function() return Head(Kr, Ty) == 4 end, 600)
+	invites = Typed(Kr, "invite")
+	check("the first line of a journal, a name empty, is not matched on its date alone: it stays a line of its own", done
+		and #invites == 2 and (invites[1].player == nil) ~= (invites[2].player == nil))
+	check("and it went in as it was after three tries", Ty.counter("glog.unnamedWait") == 3 and Ty.counter("glog.unnamedKept") == 1)
+	check("kept as lines: other journals' names", LogKeptRight(guild, Kr, Ty))
+	for _, client in ipairs({ Kr, Rk, Ty, Li }) do
+		local errors = client.db().errors
+		check(client.name .. ": no error recorded", #errors == 0, errors[1] and (tostring(errors[1].where) .. ": " .. tostring(errors[1].message)))
+	end
+	Ty.logout()
+	Rk.logout()
+	Kr.logout()
+end
+OtherJournals()
+
+-- A guild changed while a read waits for a name: the tries the old guild's
+-- read used are forgotten, and the read put off leaves no log behind.
+local function GuildChangedWhileWaiting()
+	local Mi = NewClient({ name = "Mira Tolland", guid = Guid(320), class = "PRIEST", guild = "Moss Gate", lifetime = 10, rank = 1 })
+	local roster = Mock.GuildRoster()
+	roster[#roster + 1] = { guid = Mi.guid, rank = 1 }
+	Mock.SetGuildRoster(roster)
+	Mock.GuildEvent("Moss Gate", "join", "Odo Brisk")
+	Mock.GuildEvent("Reed Hollow", "join", "Ula Fenn")
+	Mi.state.unresolved = { ["Odo Brisk"] = true, ["Ula Fenn"] = true }
+	Mi.login()
+	Mock.advanceUntil(function() return Mi.counter("glog.unnamedWait") > 0 end, 60)
+	Mi.fire("GUILD_EVENT_LOG_UPDATE")
+	local waitsThen = Mi.counter("glog.unnamedWait")
+	Mi.state.guild = "Reed Hollow"
+	Mi.fire("PLAYER_GUILD_UPDATE", "player")
+	local done = Mock.advanceUntil(function()
+		local logs = Mi.db().guildLog
+		return logs ~= nil and logs["Reed Hollow"] ~= nil and #logs["Reed Hollow"].lines == 1
+	end, 120)
+	local logs = Mi.db().guildLog
+	check("a guild changed while a read waits for a name: the new guild's first read waits its own three times", done
+		and waitsThen == 2 and Mi.counter("glog.unnamedWait") >= waitsThen + 3 and Mi.counter("glog.unnamedKept") == 1,
+		("%d then %d waits"):format(waitsThen, Mi.counter("glog.unnamedWait")))
+	check("and the old guild's read, put off, left no log behind", logs ~= nil and logs["Moss Gate"] == nil)
+	local errors = Mi.db().errors
+	check("Mira Tolland: no error recorded", #errors == 0, errors[1] and (tostring(errors[1].where) .. ": " .. tostring(errors[1].message)))
+	Mi.logout()
+end
+GuildChangedWhileWaiting()
+
+-- Where an empty name may match: only at the first line after the one
+-- before that the journal does not hold yet, and then only a line dated
+-- within the hour. Lines of another journal, written by hand, sit there as
+-- other officers' copies do.
+local function PlacedLines()
+	local guild = "Gray Ford"
+	local Pl = NewClient({ name = "Pia Lorne", guid = Guid(318), class = "SHAMAN", guild = guild, lifetime = 10, rank = 0 })
+	local roster = Mock.GuildRoster()
+	roster[#roster + 1] = { guid = Pl.guid, rank = 0 }
+	Mock.SetGuildRoster(roster)
+	local other = "c0ffee07"
+	local function LinesOf() return Pl.ns.GuildLog.Decoded(Pl.db().guildLog[guild]) end
+	local function Read()
+		Pl.env.QueryGuildEventLog()
+		advance(0.5)
+	end
+	local function Find(kind, player)
+		for _, event in ipairs(LinesOf()) do
+			if event.type == kind and event.player == player and event.ids[other] then return event end
+		end
+		return nil
+	end
+	local function Ours(number)
+		for _, event in ipairs(LinesOf()) do
+			if event.ids[Pl.db().accountId] == number then return event end
+		end
+		return nil
+	end
+	-- Lines of another journal go in the saved data, after the line at `after`.
+	local function Insert(after, lines)
+		Pl.logout()
+		local kept = Pl.saved.guildLog[guild].lines
+		for offset, line in ipairs(lines) do table.insert(kept, after + offset, Pl.ns.GuildLog.EncodeLine(line)) end
+		Pl.login()
+		advance(30)
+	end
+
+	Mock.GuildEvent(guild, "invite", "Pia Lorne", "Bram Ashby")
+	advance(600)
+	Mock.GuildEvent(guild, "join", "Bram Ashby")
+	advance(600)
+	Pl.state.unresolved = { ["Tamsin Reed"] = true, ["Zed Morrow"] = true }
+	Pl.login()
+	advance(30)
+	local held = #LinesOf()
+
+	-- A promotion, then a join named within the hour, after our last line.
+	local stamp = Mock.Server()
+	Insert(held, {
+		{ type = "promote", by = "Pia Lorne", player = "Cora Dale", localizedRank = "Blade", at = stamp, seen = stamp, ids = { [other] = 1 } },
+		{ type = "join", player = "Oren Pike", at = stamp, seen = stamp, ids = { [other] = 2 } },
+	})
+	Mock.GuildEvent(guild, "join", "Tamsin Reed")
+	advance(150)
+	Read()
+	local oren, tamsin = Find("join", "Oren Pike"), Ours(held + 1)
+	check("an empty name matches only at the first line the journal does not hold yet: a join further on is someone else",
+		oren ~= nil and oren.ids[Pl.db().accountId] == nil and tamsin ~= nil and tamsin.type == "join" and tamsin.player == nil
+		and #LinesOf() == held + 3)
+
+	-- A join named, an hour and a half before the one read unnamed, right
+	-- after our last line: young lines read twice are less than an hour apart.
+	stamp = Mock.Server()
+	local position
+	for index, event in ipairs(LinesOf()) do
+		if event.ids[Pl.db().accountId] == held + 1 then position = index end
+	end
+	Insert(position, { { type = "join", player = "Hugo Holt", at = stamp + 180 - 5400, seen = stamp + 240 - 5400, ids = { [other] = 3 } } })
+	Mock.GuildEvent(guild, "join", "Zed Morrow")
+	advance(150)
+	Read()
+	local hugo, zed = Find("join", "Hugo Holt"), Ours(held + 2)
+	check("and only a line dated within the hour of it, for a line under a day old", hugo ~= nil
+		and hugo.ids[Pl.db().accountId] == nil and zed ~= nil and zed.type == "join" and zed.player == nil)
+	check("kept as lines: lines written in by hand between two sessions", LogKeptRight(guild, Pl))
+	local errors = Pl.db().errors
+	check("Pia Lorne: no error recorded", #errors == 0, errors[1] and (tostring(errors[1].where) .. ": " .. tostring(errors[1].message)))
+	Pl.logout()
+end
+PlacedLines()
+
+-- The log kept as strings: taken in from the tables 1.0.10 kept, each line
+-- as it was; what 1.0.10 adds beside the strings after a return to it,
+-- taken in at the next login, its copies put back together; a string that
+-- is no line, or a second copy of one, left out; a guild changed, each
+-- guild its own log.
+local function CompactLines()
+	local guild, annex = "Lamp Row", "Lamp Annex"
+	local Ma = NewClient({ name = "Maren Holt", guid = Guid(321), class = "PRIEST", guild = guild, lifetime = 10, rank = 0 })
+	local roster = Mock.GuildRoster()
+	roster[#roster + 1] = { guid = Ma.guid, rank = 0 }
+	Mock.SetGuildRoster(roster)
+	local truth = {}
+	local function Event(kind, player1, player2, rank)
+		Mock.GuildEvent(guild, kind, player1, player2, rank)
+		local log = Mock.guildLogs[guild]
+		truth[#truth + 1] = log[#log]
+	end
+	local FIRST = { "Ada", "Bram", "Cora", "Dell", "Esme", "Finn", "Gwen", "Hugo" }
+	local LAST = { "Ashby", "Barrow", "Crane", "Dale", "Ember", "Frost", "Gale", "Holt", "Ivory", "Juniper", "Kerr", "Lusk" }
+	local made = 0
+	local function Recruits(howMany)
+		for _ = 1, howMany do
+			made = made + 1
+			local name = FIRST[made % #FIRST + 1] .. " " .. LAST[math.floor(made / #FIRST) % #LAST + 1]
+			if made % 2 == 0 then Event("join", name) else Event("invite", "Maren Holt", name) end
+			advance(30)
+		end
+	end
+	local function Read()
+		Ma.env.QueryGuildEventLog()
+		advance(0.5)
+	end
+	local function Acc() return Ma.db().accountId end
+	local function Saved() return Ma.saved.guildLog[guild] end
+	local function Decoded() return Ma.ns.GuildLog.Decoded(Ma.db().guildLog[guild]) end
+	-- Whether the log is these lines of the server's history, each once, in
+	-- order, dated within the hour after it.
+	local function Matches(indexes)
+		local events = Decoded()
+		if #events ~= #indexes then return false, ("%d lines for %d"):format(#events, #indexes) end
+		for position, event in ipairs(events) do
+			local line = truth[indexes[position]]
+			local acts = line.kind == "invite"
+			local by, player = acts and line.player1 or nil, acts and line.player2 or line.player1
+			if event.type ~= line.kind or event.player ~= player or event.by ~= by or event.at < line.at or event.at >= line.at + 3600 then
+				return false, ("line %d: %s %s"):format(position, tostring(event.type), tostring(event.player))
+			end
+		end
+		return true
+	end
+	local function Gaps()
+		local list = {}
+		for index, event in ipairs(Decoded()) do
+			if event.gap then list[#list + 1] = index end
+		end
+		return table.concat(list, " ")
+	end
+
+	-- Two reads, then a hole: the server forgets lines 51 to 60 before the
+	-- next read, whose first line is marked.
+	Recruits(30)
+	Ma.login()
+	advance(30)
+	Recruits(20)
+	Read()
+	Recruits(110)
+	Read()
+	local held = {}
+	for index = 1, 50 do held[#held + 1] = index end
+	for index = 61, #truth do held[#held + 1] = index end
+	local same, why = Matches(held)
+	local gapsThen = Gaps()
+	check("a log read twice, then after a hole", same and gapsThen == "51", why or gapsThen)
+	Ma.logout()
+
+	-- The same log as 1.0.10 kept it, tables in `events`: taken in at login,
+	-- each line as it was, the marks too.
+	local saved = Saved()
+	local texts = {}
+	for index, one in ipairs(saved.lines) do texts[index] = one end
+	saved.events, saved.lines = Ma.ns.GuildLog.Decoded(saved), nil
+	local migrated = Ma.counter("glog.migrated")
+	Ma.login()
+	advance(1)
+	local store = Ma.db().guildLog[guild]
+	local asWas = store.events == nil and #store.lines == #texts
+	for index, one in ipairs(texts) do
+		if store.lines[index] ~= one then asWas = false end
+	end
+	check("a log kept as tables (1.0.10) is taken in at login, each line as it was, its gap marks too", asWas
+		and Gaps() == gapsThen and Ma.counter("glog.migrated") == migrated + #texts, Gaps())
+	check("kept as lines: taken in from tables", LogKeptRight(guild, Ma))
+
+	-- A return to 1.0.10: it keeps its own reads in `events` beside the lines,
+	-- its journal going on from the head, its first read a new start that
+	-- holds the server's hundred lines, ours among them, dated as a read
+	-- dates them. Back on this version, they are taken in and the copies put
+	-- back together.
+	Ma.logout()
+	saved = Saved()
+	local head = saved.heads[Acc()]
+	Recruits(6)
+	local stamp = Mock.Server()
+	local fromOld = {}
+	for index = #truth - 99, #truth do
+		local line = truth[index]
+		local at = stamp - math.floor((stamp - line.at) / 3600) * 3600
+		local event = { type = line.kind, at = at, seen = stamp, ids = { [Acc()] = head + #fromOld + 1 } }
+		if line.kind == "invite" then event.by, event.player = line.player1, line.player2 else event.player = line.player1 end
+		fromOld[#fromOld + 1] = event
+	end
+	saved.events = fromOld
+	saved.starts[Acc()] = saved.starts[Acc()] or {}
+	saved.starts[Acc()][head + 1] = true
+	saved.heads[Acc()] = head + #fromOld
+	Ma.login()
+	advance(1)
+	store = Ma.db().guildLog[guild]
+	for index = #truth - 5, #truth do held[#held + 1] = index end
+	same, why = Matches(held)
+	local starts = store.starts[Acc()]
+	check("after a return to 1.0.10, its lines are taken in at login and its copies put back together, each line once",
+		same and store.events == nil and not (starts and starts[head + 1]) and store.heads[Acc()] == head + #fromOld, why)
+	check("kept as lines: 1.0.10's lines taken in beside ours", LogKeptRight(guild, Ma))
+
+	-- 1.0.10 also takes other officers' lines: here a journal this version
+	-- never held, dated among ours. Taken in by date at login, with no new
+	-- start to put back together: every gap mark is looked at again.
+	Ma.logout()
+	saved = Saved()
+	local foreign = "c0ffee11"
+	local middle = Ma.ns.GuildLog.DecodeLine(saved.lines[40])
+	saved.events = {
+		{ type = "join", player = "Ula Fenn", at = middle.at, seen = middle.seen, ids = { [foreign] = 1 } },
+		{ type = "quit", player = "Ula Fenn", localizedRank = "Sc;o~u^t", at = middle.at, seen = middle.seen, ids = { [foreign] = 2 } },
+		-- A line whose every number a kept line holds already.
+		{ type = middle.type, player = middle.player, by = middle.by, at = middle.at, seen = middle.seen, ids = middle.ids },
+	}
+	saved.heads[foreign] = 2
+	local linesThen, refused = #saved.lines, Ma.counter("glog.migrateDropped")
+	Ma.login()
+	advance(1)
+	store = Ma.db().guildLog[guild]
+	local where = {}
+	for position, event in ipairs(Decoded()) do
+		if event.ids[foreign] then where[#where + 1] = position end
+	end
+	check("lines 1.0.10 took from another officer are taken in among ours, by date", #where == 2 and where[2] == where[1] + 1
+		and where[2] < #store.lines and store.events == nil, table.concat(where, " "))
+	check("a rank with ; ~ and ^ in it is kept as it was", #where == 2 and Decoded()[where[2]].localizedRank == "Sc;o~u^t")
+	check("a line 1.0.10 kept whose numbers a kept line holds already is not taken twice",
+		#store.lines == linesThen + 2 and Ma.counter("glog.migrateDropped") == refused + 1, #store.lines - linesThen)
+	check("kept as lines: another journal's lines taken in among ours", LogKeptRight(guild, Ma))
+
+	-- Strings that are no line, and a second copy of one, are left out at
+	-- login; the rest is kept as it was, the gap marks looked at again.
+	local snapshot = {}
+	for index, one in ipairs(store.lines) do snapshot[index] = one end
+	Ma.logout()
+	saved = Saved()
+	table.insert(saved.lines, 3, "nonsense")
+	table.insert(saved.lines, 5, 42)
+	table.insert(saved.lines, 11, saved.lines[10])
+	table.insert(saved.lines, 20, "j;Odd;;;;notadate;1;;" .. Acc() .. "=999999")
+	table.insert(saved.lines, 25, "j;Odd;;;;1;1;;" .. Acc() .. "=7,")
+	local newest = Ma.ns.GuildLog.DecodeLine(saved.lines[#saved.lines])
+	local bare = ("j;Bare Ash;;;;%d;%d;x;"):format(newest.at, newest.seen)
+	saved.lines[#saved.lines + 1] = bare
+	saved.lines[#saved.lines + 1] = bare
+	snapshot[#snapshot + 1] = bare
+	local dropped = Ma.counter("glog.dropped")
+	Ma.login()
+	advance(1)
+	store = Ma.db().guildLog[guild]
+	local kept = #store.lines == #snapshot
+	for index, one in ipairs(snapshot) do
+		if store.lines[index] ~= one then kept = false end
+	end
+	check("strings that are no line, and a second copy of one, are left out at login, the rest kept as it was", kept
+		and Ma.counter("glog.dropped") == dropped + 6, ("%d lines for %d"):format(#store.lines, #snapshot))
+	check("kept as lines: lines left out at login", LogKeptRight(guild, Ma))
+
+	-- Another guild: its own log, the first one's left as it was.
+	local beforeAnnex = {}
+	for index, one in ipairs(store.lines) do beforeAnnex[index] = one end
+	Mock.GuildEvent(annex, "join", "Pell Varn")
+	Mock.GuildEvent(annex, "invite", "Maren Holt", "Quin Sorrel")
+	Ma.state.guild = annex
+	Ma.fire("PLAYER_GUILD_UPDATE", "player")
+	local done = Mock.advanceUntil(function()
+		local logs = Ma.db().guildLog
+		return logs[annex] ~= nil and #logs[annex].lines == 2
+	end, 300)
+	local untouched = #Ma.db().guildLog[guild].lines == #beforeAnnex
+	for index, one in ipairs(beforeAnnex) do
+		if Ma.db().guildLog[guild].lines[index] ~= one then untouched = false end
+	end
+	check("a guild changed: the new guild's log kept apart, the old one's left as it was", done and untouched)
+	check("kept as lines: two guilds' logs", LogKeptRight(annex, Ma) and LogKeptRight(guild, Ma))
+	local errors = Ma.db().errors
+	check("Maren Holt: no error recorded", #errors == 0, errors[1] and (tostring(errors[1].where) .. ": " .. tostring(errors[1].message)))
+	Ma.logout()
+end
+CompactLines()
+
+-- Old lines and trims. Two reads of a line over a day old may be a day
+-- apart (seen: 25 hours), and a read past a month gives a rough date, days
+-- off: a line first placed by date alone still finds its other copy. And a
+-- trim that leaves the line after a hole first takes its gap mark off: no
+-- line is before it.
+do
+local function OldLines()
+	local DAY = 86400
+	-- A join written to a guild's log, dated `at` when given.
+	local function Join(guild, name, at)
+		Mock.GuildEvent(guild, "join", name)
+		local log = Mock.guildLogs[guild]
+		if at then log[#log].at = at end
+		return log[#log]
+	end
+
+	-- A trim to the line after a hole.
+	do
+		local guild = "Lamp Attic"
+		local Ro = NewClient({ name = "Rook Danner", guid = Guid(322), class = "WARLOCK", guild = guild, lifetime = 10, rank = 0 })
+		local roster = Mock.GuildRoster()
+		roster[#roster + 1] = { guid = Ro.guid, rank = 0 }
+		Mock.SetGuildRoster(roster)
+		local FIRST = { "Arlo", "Bess", "Cato", "Dina", "Ezra", "Fern", "Gus", "Hilde" }
+		local LAST = { "Ames", "Birch", "Cole", "Drake", "Eld", "Fisk", "Grey", "Hart", "Isles", "Jope", "Kemp", "Lyle" }
+		local made = 0
+		local function Recruits(howMany)
+			for _ = 1, howMany do
+				made = made + 1
+				Join(guild, FIRST[made % #FIRST + 1] .. " " .. LAST[math.floor(made / #FIRST) % #LAST + 1])
+				advance(30)
+			end
+		end
+		local function Read()
+			Ro.env.QueryGuildEventLog()
+			advance(0.5)
+		end
+		-- Two reads, then a hole: the line after it, 51st, is marked.
+		Recruits(30)
+		Ro.login()
+		advance(30)
+		Recruits(20)
+		Read()
+		Recruits(110)
+		Read()
+		local GL = Ro.ns.GuildLog
+		local store = Ro.db().guildLog[guild]
+		local linesBefore = #store.lines
+		local marked = store.lines[51] and GL.DecodeLine(store.lines[51])
+		-- The next read goes past the cap: its trim (no copy held: down a
+		-- little under it) takes the 50 lines before the hole.
+		local cap = GL.MAX_EVENTS
+		GL.MAX_EVENTS = linesBefore + 2 - 50
+		while math.floor(GL.MAX_EVENTS * (1 - GL.TRIM_ROOM)) < linesBefore + 2 - 50 do GL.MAX_EVENTS = GL.MAX_EVENTS + 1 end
+		Recruits(2)
+		Read()
+		GL.MAX_EVENTS = cap
+		store = Ro.db().guildLog[guild]
+		local first = store.lines[1] and GL.DecodeLine(store.lines[1])
+		check("a trim that leaves the line after a hole first takes its gap mark off: no line is before it", linesBefore == 150
+			and marked and marked.gap and first and first.player == marked.player and not first.gap and #store.lines == linesBefore + 2 - 50
+			and Ro.counter("glog.trimCopies") == 0,
+			("%d lines, then %d, first marked %s, %d copies"):format(linesBefore, #store.lines, tostring(first and first.gap),
+			Ro.counter("glog.trimCopies")))
+		check("kept as lines: trimmed to the line after a hole", LogKeptRight(guild, Ro))
+		Ro.logout()
+	end
+
+	-- A line over a day old, held from another officer's journal, that our
+	-- first read dates 25 hours apart: one line.
+	do
+		local guild = "Lamp Cellar"
+		local Ne = NewClient({ name = "Nell Ostry", guid = Guid(323), class = "MAGE", guild = guild, lifetime = 10, rank = 0 })
+		local roster = Mock.GuildRoster()
+		roster[#roster + 1] = { guid = Ne.guid, rank = 0 }
+		Mock.SetGuildRoster(roster)
+		-- A first session while the guild's log is still empty: nothing kept.
+		Ne.login()
+		advance(30)
+		Ne.logout()
+		local names = { "Sela Brin", "Tam Orrin", "Ute Vale", "Wyn Carrow" }
+		local stamp = Mock.Server()
+		for index, name in ipairs(names) do Join(guild, name, stamp - 2 * DAY + index * 60) end
+		-- Another officer read them an hour ago, and its client dated the
+		-- first one a day and an hour before ours does.
+		local foreign = "c0ffee22"
+		local seen, lines = stamp - 3600, {}
+		for index, line in ipairs(Mock.guildLogs[guild]) do
+			local at = seen - math.floor((seen - line.at) / 3600) * 3600 - (index == 1 and 25 * 3600 or 0)
+			lines[index] = Ne.ns.GuildLog.EncodeLine({ type = "join", player = line.player1, at = at, seen = seen, ids = { [foreign] = index } })
+		end
+		Ne.saved.guildLog = Ne.saved.guildLog or {}
+		Ne.saved.guildLog[guild] = { lines = lines, starts = {}, heads = { [foreign] = #lines } }
+		Ne.login()
+		advance(30)
+		local events = Ne.ns.GuildLog.Decoded(Ne.db().guildLog[guild])
+		local acc, once = Ne.db().accountId, #events == #names
+		for index, event in ipairs(events) do
+			if event.player ~= names[index] or event.ids[foreign] ~= index or event.ids[acc] ~= index then once = false end
+		end
+		check("a line over a day old, held from another officer's journal and read by us dated 25 hours apart, is kept once", once,
+			("%d lines for %d"):format(#events, #names))
+		check("kept as lines: an old line read a day apart", LogKeptRight(guild, Ne))
+		Ne.logout()
+	end
+
+	-- An officer who read a line early holds it to the hour; one who read it
+	-- past a month holds a rough date, days off (the client counts months
+	-- past a month, whatever their length). The early read, placed by date
+	-- alone, finds the rough copy: one line, dated to the hour.
+	do
+		local guild = "Lamp Loft"
+		local Od = NewClient({ name = "Odile Brand", guid = Guid(324), class = "DRUID", guild = guild, lifetime = 10, rank = 0 })
+		local Pi = NewClient({ name = "Piet Marl", guid = Guid(325), class = "HUNTER", guild = guild, lifetime = 10, rank = 1 })
+		local roster = Mock.GuildRoster()
+		roster[#roster + 1] = { guid = Od.guid, rank = 0 }
+		roster[#roster + 1] = { guid = Pi.guid, rank = 1 }
+		Mock.SetGuildRoster(roster)
+		local stamp = Mock.Server()
+		local oldest = Join(guild, "Ansel Rook", stamp - 29 * DAY)
+		Join(guild, "Bea Corran", stamp - 2 * DAY)
+		Join(guild, "Cyr Hollis", stamp - 2 * DAY + 60)
+		local function Lines(client) return client.ns.GuildLog.Decoded(client.db().guildLog[guild]) end
+		local function Head(client, of)
+			local logs = client.db().guildLog
+			local log = logs and logs[guild]
+			return log and log.heads[of.db().accountId] or 0
+		end
+		-- Piet reads the log while its first line is under a month old.
+		Pi.login()
+		advance(30)
+		Pi.logout()
+		local exact = Pi.ns.GuildLog.Decoded(Pi.saved.guildLog[guild])[1]
+		-- Odile reads it once that line is past a month: a rough date, two
+		-- days off here.
+		oldest.at = oldest.at - 2 * DAY
+		Od.login()
+		advance(30)
+		local rough = Lines(Od)[1]
+		Pi.login()
+		local done = Mock.advanceUntil(function() return Head(Od, Pi) == 3 and Head(Pi, Od) == 3 end, 300)
+		local both = true
+		for _, client in ipairs({ Od, Pi }) do
+			local lines = Lines(client)
+			if #lines ~= 3 then both = false end
+			for _, event in ipairs(lines) do
+				if not (event.ids[Od.db().accountId] and event.ids[Pi.db().accountId]) then both = false end
+			end
+		end
+		check("a line read to the hour, placed by date alone, finds its copy read past a month with a rough date: one line", exact
+			and not exact.approximate and rough and rough.approximate and exact.at - rough.at > 26 * 3600 and done and both,
+			("%d and %d lines"):format(#Lines(Od), #Lines(Pi)))
+		local kept = Lines(Od)[1]
+		check("of a rough date and one to the hour, the one to the hour is kept", exact and kept and not kept.approximate
+			and kept.at == exact.at and Lines(Pi)[1].at == exact.at)
+		check("kept as lines: a rough date and one to the hour, kept once", LogKeptRight(guild, Od, Pi))
+		Od.logout()
+		Pi.logout()
+	end
+end
+OldLines()
+end
+
+--------------------------------------------------------------------------------
+section("The guild's event log past the cap: copies first, a few lines a frame")
+--------------------------------------------------------------------------------
+
+-- Past the cap the copies go before any line of the guild's history: here
+-- those an officer still on 1.0.10 sends, each of its reads again, whole, a
+-- new start. A line with a name left empty goes only where every line it
+-- could be part of has the same names. In doubt both stay: two lines alike
+-- in one read; two real lines alike on either side of a hole, read by one
+-- officer or by two; a history that repeats itself with no new start
+-- between, or less than a read apart. Lines alike dated further apart than
+-- one line read twice are two, whatever stands next to them. The oldest go
+-- only once no copy is left, a little under the cap. The work goes a few
+-- lines a frame: a line changed meanwhile (by a read, or an officer's
+-- answer) stays as it is. Played in a guild of its own: the first rank, an
+-- officer on 1.0.10 and three officers more.
+local function CapTrim()
+	local guild = "Bell Tower"
+	local Ka = NewClient({ name = "Kaia Fenmore", guid = Guid(331), class = "PALADIN", guild = guild, lifetime = 10, rank = 0 })
+	local Pe = NewClient({ name = "Pell Dunrow", guid = Guid(332), class = "HUNTER", guild = guild, lifetime = 10, rank = 1 })
+	local Ro = NewClient({ name = "Roswin Tell", guid = Guid(333), class = "DRUID", guild = guild, lifetime = 10, rank = 2 })
+	local roster = Mock.GuildRoster()
+	for _, entry in ipairs({ { Ka, 0 }, { Pe, 1 }, { Ro, 2 } }) do
+		roster[#roster + 1] = { guid = entry[1].guid, rank = entry[2] }
+	end
+	Mock.SetGuildRoster(roster)
+	-- Pell has not updated: names must match, nothing is put back together.
+	Pe.onBoot = function(ns)
+		ns.GuildLog.LOOSE = false
+		ns.GuildLog.UNNAMED_TRIES = 0
+		ns.GuildLog.Tidy = function() return 0 end
+	end
+
+	local truth, lost = {}, {}
+	local function Event(kind, player1, player2, rank)
+		Mock.GuildEvent(guild, kind, player1, player2, rank)
+		local log = Mock.guildLogs[guild]
+		truth[#truth + 1] = log[#log]
+	end
+	local FIRST = { "Aldo", "Brin", "Cela", "Dov", "Eira", "Fitz", "Gale", "Hesk" }
+	local LAST = { "Amber", "Brack", "Crest", "Dorne", "Elder", "Flint", "Grove", "Heath", "Isen", "Jade", "Knoll", "Lark" }
+	local made = 0
+	-- Recruits, never the same name twice, every 30 seconds unless told; an
+	-- officer given reads every 50.
+	local function Recruits(howMany, reader, pace)
+		for step = 1, howMany do
+			made = made + 1
+			local round = math.floor(made / (#FIRST * #LAST))
+			local name = FIRST[made % #FIRST + 1] .. " " .. LAST[math.floor(made / #FIRST) % #LAST + 1]
+				.. (round > 0 and " " .. ("I"):rep(round + 1) or "")
+			if made % 2 == 0 then Event("join", name) else Event("invite", "Kaia Fenmore", name) end
+			advance(pace or 30)
+			if reader and step % 50 == 0 then
+				reader.env.QueryGuildEventLog()
+				advance(0.5)
+			end
+		end
+	end
+	local function Invites(...)
+		for _, name in ipairs({ ... }) do
+			Event("invite", "Kaia Fenmore", name)
+			advance(30)
+		end
+	end
+	local function Join(name)
+		Event("join", name)
+		advance(30)
+	end
+	local function LogOf(client)
+		local logs = client.db().guildLog
+		return logs and logs[guild] or nil
+	end
+	local function LinesOf(client)
+		local log = LogOf(client)
+		return log and client.ns.GuildLog.Decoded(log) or {}
+	end
+	local function Acc(client) return client.db().accountId end
+	local function Head(client, of)
+		local log = LogOf(client)
+		return log and log.heads[Acc(of)] or 0
+	end
+	local function Read(client)
+		client.env.QueryGuildEventLog()
+		advance(0.5)
+	end
+	-- A read at once, in the middle of a frame's work.
+	local function ReadNow(client)
+		local held = {}
+		for index, line in ipairs(Mock.guildLogs[guild]) do held[index] = line end
+		client.heldGuildLog, client.heldGuildLogAt = held, Mock.Server()
+		client.ns.GuildLog.Read()
+	end
+	-- The server's history against a client's log, each line of history
+	-- matched to a line kept of its own (same type, names and rank, dated
+	-- within the hour after it), the newest first: the first line not matched
+	-- though a line before it is (nil: only the oldest went, and lines nobody
+	-- read), and how many lines kept are matched to none.
+	local function Against(client)
+		local kept, total = {}, 0
+		for _, event in ipairs(LinesOf(client)) do
+			local key = table.concat({ event.type, event.player or "", event.by or "", event.localizedRank or "" }, ";")
+			kept[key] = kept[key] or {}
+			table.insert(kept[key], { at = event.at })
+			total = total + 1
+		end
+		for _, list in pairs(kept) do table.sort(list, function(x, y) return x.at > y.at end) end
+		local matched, lowest, hits = {}, nil, 0
+		for index = #truth, 1, -1 do
+			local line = truth[index]
+			if not lost[index] then
+				local acts = line.kind == "invite" or line.kind == "promote"
+				local by, player = acts and line.player1 or nil, acts and line.player2 or line.player1
+				local rank = line.kind == "promote" and line.rank or nil
+				for _, one in ipairs(kept[table.concat({ line.kind, player or "", by or "", rank or "" }, ";")] or {}) do
+					if not one.used and one.at >= line.at and one.at < line.at + 3600 then
+						one.used, matched[index], hits = true, true, hits + 1
+						lowest = index
+						break
+					end
+				end
+			end
+		end
+		for index = lowest or 1, #truth do
+			if not lost[index] and not matched[index] then return index, total - hits end
+		end
+		return nil, total - hits
+	end
+	-- How many lines a client keeps of one type, names and rank (nil: empty).
+	local function Count(client, kind, player, by, rank)
+		local many = 0
+		for _, event in ipairs(LinesOf(client)) do
+			if event.type == kind and event.player == player and event.by == by and event.localizedRank == rank then many = many + 1 end
+		end
+		return many
+	end
+	-- The trim under way on a client's log, through the module's variables.
+	local function Upvalue(fn, name, seen)
+		if type(fn) ~= "function" or seen[fn] then return nil end
+		seen[fn] = true
+		for index = 1, 255 do
+			local key, value = debug.getupvalue(fn, index)
+			if not key then return nil end
+			if key == name then return value end
+			local deeper = Upvalue(value, name, seen)
+			if deeper ~= nil then return deeper end
+		end
+	end
+	local function Job(client)
+		local trims = Upvalue(client.ns.GuildLog.Tidy, "trims", {})
+		return trims and trims[LogOf(client)]
+	end
+	local function Keep(client) return math.floor(client.ns.GuildLog.MAX_EVENTS * (1 - client.ns.GuildLog.TRIM_ROOM)) end
+
+	-- The guild's history, read by the first rank as it comes; two clicks on
+	-- a promotion leave two real lines alike in one read.
+	Ka.login()
+	advance(30)
+	local cap = Ka.ns.GuildLog.MAX_EVENTS
+	Recruits(60, Ka)
+	Invites("Tamsin Orle")
+	Join("Tamsin Orle")
+	Event("promote", "Kaia Fenmore", "Tamsin Orle", "Blade")
+	advance(30)
+	Event("promote", "Kaia Fenmore", "Bram Kettle", "Scout")
+	Event("promote", "Kaia Fenmore", "Bram Kettle", "Scout")
+	advance(30)
+	Invites("Odo Varn")
+	Recruits(40, Ka)
+	Read(Ka)
+	local missing, extra = Against(Ka)
+	check("past the cap: the first rank holds the guild's history, each line once", missing == nil and extra == 0,
+		("%s missing, %d more"):format(tostring(missing), extra))
+
+	-- An officer on 1.0.10 reads the log five times, a name empty every
+	-- other time: each read again, whole, a new start, 500 numbers for the
+	-- server's 100 lines; the first rank's client takes them as they come.
+	Pe.login()
+	advance(25)
+	for round = 1, 4 do
+		Pe.state.unresolved = round % 2 == 1 and { ["Tamsin Orle"] = true } or nil
+		Read(Pe)
+	end
+	local done = Mock.advanceUntil(function() return Head(Ka, Pe) == Head(Pe, Pe) and Head(Pe, Pe) == 500 end, 900)
+	Pe.logout()
+	local received = #LinesOf(Ka)
+	check("past the cap: an officer on 1.0.10 sends each read again, and they come in as they are", done and received > #truth + 300,
+		("%d numbers, %d at the first rank's, %d lines for %d"):format(Head(Pe, Pe), Head(Ka, Pe), received, #truth))
+
+	-- Past the cap, the copies go first: each event once, with every
+	-- journal's latest number; the two real lines of one read stay two; a
+	-- name left empty goes with the only line it could be part of, and stays
+	-- where it could be part of several. Nothing of the history goes.
+	Join("Uma Spree")
+	Ka.ns.GuildLog.MAX_EVENTS = #truth + 5
+	Read(Ka)
+	missing, extra = Against(Ka)
+	local blade
+	for _, event in ipairs(LinesOf(Ka)) do
+		if event.type == "promote" and event.localizedRank == "Blade" then blade = event end
+	end
+	check("past the cap the copies go first, and no line of the history goes while one is left", missing == nil
+		and LogOf(Ka).trimmed == nil and Ka.counter("glog.trimCopies") > 300 and #LinesOf(Ka) <= Ka.ns.GuildLog.MAX_EVENTS
+		and Head(Ka, Pe) == 500 and blade ~= nil and blade.ids[Acc(Pe)] > 400 and blade.ids[Acc(Ka)] ~= nil,
+		("%s missing, %d more, %d lines, %d copies, %s trimmed"):format(tostring(missing), extra, #LinesOf(Ka),
+		Ka.counter("glog.trimCopies"), tostring(LogOf(Ka).trimmed)))
+	check("two real lines alike in one read stay two past the cap", Count(Ka, "promote", "Bram Kettle", "Kaia Fenmore", "Scout") == 2)
+	check("a name left empty goes with the only line it could be part of", Count(Ka, "promote", nil, "Kaia Fenmore", "Blade") == 0
+		and Count(Ka, "promote", "Tamsin Orle", "Kaia Fenmore", "Blade") == 1)
+	check("and stays where it could be part of several, once", extra == 2 and Count(Ka, "invite", nil, "Kaia Fenmore") == 1
+		and Count(Ka, "join", nil) == 1, ("%d more"):format(extra))
+	check("kept as lines: copies gone past the cap", LogKeptRight(guild, Ka))
+	Ka.ns.GuildLog.MAX_EVENTS = cap
+
+	-- Three hours on (the lines left with a name empty are dated far enough
+	-- that no new line is taken for them), a history that repeats itself:
+	-- three invites again a hundred lines later, read without a break (no
+	-- new start between them).
+	advance(3 * 3600)
+	Invites("Quen Aske", "Rafe Dorn", "Sela Wynn")
+	Recruits(100, Ka)
+	Invites("Quen Aske", "Rafe Dorn", "Sela Wynn")
+	Read(Ka)
+	-- Two real lines alike on either side of a hole: a member who joins again
+	-- an hour later, read by the first rank both times (a new start between
+	-- them, the lines next to them not alike); three invites again just after
+	-- the hole, less than a read apart.
+	Join("Vel Orrin")
+	Recruits(20)
+	Invites("Tova Lenn", "Ulf Berrow", "Vida Kesk")
+	Join("Wil Harrow")
+	Read(Ka)
+	Ka.logout()
+	-- (lines nobody reads: lost)
+	for _ = 1, 10 do
+		lost[#truth + 1] = true
+		Recruits(1)
+	end
+	Invites("Tova Lenn", "Ulf Berrow", "Vida Kesk")
+	Recruits(86)
+	Join("Vel Orrin")
+	Recruits(10)
+	Ka.login()
+	advance(30)
+	-- A member who joins, read by another officer alone, whose journal the
+	-- first rank takes; who joins again, the first line of the first rank's
+	-- read after a hole: two lines that no journal holds both.
+	Recruits(100, Ka)
+	Ka.logout()
+	Ro.login()
+	advance(30)
+	Join("Nia Brask")
+	Read(Ro)
+	Recruits(50, nil, 10)
+	Read(Ro)
+	Recruits(50, nil, 10)
+	Read(Ro)
+	Ka.login()
+	done = Mock.advanceUntil(function() return Head(Ka, Ro) == Head(Ro, Ro) and Head(Ro, Ka) == Head(Ka, Ka) end, 1200)
+	Ro.logout()
+	Join("Nia Brask")
+	Recruits(99, nil, 10)
+	Read(Ka)
+	local nia = {}
+	for _, event in ipairs(LinesOf(Ka)) do
+		if event.type == "join" and event.player == "Nia Brask" then nia[#nia + 1] = event end
+	end
+	check("past the cap: real lines alike, read by one officer each, come in as two lines", done and #nia == 2
+		and nia[1].ids[Acc(Ro)] ~= nil and nia[1].ids[Acc(Ka)] == nil and nia[2].ids[Acc(Ka)] ~= nil and nia[2].ids[Acc(Ro)] == nil,
+		("%d"):format(#nia))
+	local lines = #LinesOf(Ka)
+	Join("Xan Pell")
+	Ka.ns.GuildLog.MAX_EVENTS = lines
+	Read(Ka)
+	missing, extra = Against(Ka)
+	check("past the cap, in doubt both stay: real lines alike on either side of a hole, read by one officer or by two",
+		Count(Ka, "join", "Vel Orrin") == 2 and Count(Ka, "join", "Nia Brask") == 2,
+		("%d %d"):format(Count(Ka, "join", "Vel Orrin"), Count(Ka, "join", "Nia Brask")))
+	check("and a history that repeats itself, with no new start between or less than a read apart",
+		Count(Ka, "invite", "Rafe Dorn", "Kaia Fenmore") == 2 and Count(Ka, "invite", "Ulf Berrow", "Kaia Fenmore") == 2
+		and Count(Ka, "invite", "Tova Lenn", "Kaia Fenmore") == 2 and Count(Ka, "invite", "Vida Kesk", "Kaia Fenmore") == 2,
+		("%d %d %d %d"):format(Count(Ka, "invite", "Rafe Dorn", "Kaia Fenmore"), Count(Ka, "invite", "Ulf Berrow", "Kaia Fenmore"),
+		Count(Ka, "invite", "Tova Lenn", "Kaia Fenmore"), Count(Ka, "invite", "Vida Kesk", "Kaia Fenmore")))
+	check("no copy held: the oldest go, down a little under the cap", #LinesOf(Ka) == Keep(Ka) and missing == nil and extra == 2
+		and LogOf(Ka).trimmed == lines + 1 - Keep(Ka),
+		("%d lines for %d, %s missing, %d more, %s trimmed"):format(#LinesOf(Ka), Keep(Ka), tostring(missing), extra,
+		tostring(LogOf(Ka).trimmed)))
+	check("kept as lines: the oldest gone past the cap, real lines alike kept", LogKeptRight(guild, Ka))
+	Ka.ns.GuildLog.MAX_EVENTS = cap
+
+	-- The officer on 1.0.10 is back for two reads more, again whole; past
+	-- the cap again, its copies go first, then the oldest, a little under the
+	-- cap: no copy is left.
+	local held = #LinesOf(Ka)
+	Pe.state.unresolved = nil
+	Pe.login()
+	advance(25)
+	Pe.state.unresolved = { ["Xan Pell"] = true }
+	Read(Pe)
+	Pe.state.unresolved = nil
+	Read(Pe)
+	done = Mock.advanceUntil(function() return Head(Ka, Pe) == Head(Pe, Pe) end, 900)
+	Pe.logout()
+	local copies = Ka.counter("glog.trimCopies")
+	Join("Yori Vant")
+	Ka.ns.GuildLog.MAX_EVENTS = held + 1 - 20
+	Read(Ka)
+	copies = Ka.counter("glog.trimCopies") - copies
+	missing, extra = Against(Ka)
+	check("past the cap with copies held, they go first, then the oldest, a little under the cap: no copy is left", done
+		and copies >= 199 and #LinesOf(Ka) == Keep(Ka) and missing == nil and extra == 3,
+		("%d copies, %d lines for %d, %s missing, %d more"):format(copies, #LinesOf(Ka), Keep(Ka), tostring(missing), extra))
+	check("kept as lines: copies then the oldest gone past the cap", LogKeptRight(guild, Ka))
+	Ka.ns.GuildLog.MAX_EVENTS = cap
+
+	-- A return to 1.0.10 after trims: the log saved holds nothing it does not
+	-- leave as it is beside the lines. Its own reads go in `events`, its
+	-- journal on from the head, a new start holding the server's hundred
+	-- lines; back on this version, they are taken in and put back together.
+	Ka.logout()
+	local saved = Ka.saved.guildLog[guild]
+	local KNOWN = { lines = true, starts = true, heads = true, merged = true, trimmed = true, count = true, asOf = true, readAt = true }
+	local unknown
+	for key in pairs(saved) do
+		if not KNOWN[key] then unknown = key end
+	end
+	check("a log trimmed past the cap keeps only what 1.0.10 leaves as it is beside the lines", unknown == nil
+		and type(saved.merged) == "table" and saved.count == #saved.lines, tostring(unknown))
+	local head = saved.heads[Acc(Ka)]
+	Recruits(6)
+	local stamp = Mock.Server()
+	local fromOld = {}
+	for index = #truth - 99, #truth do
+		local line = truth[index]
+		local at = stamp - math.floor((stamp - line.at) / 3600) * 3600
+		local event = { type = line.kind, at = at, seen = stamp, ids = { [Acc(Ka)] = head + #fromOld + 1 } }
+		if line.kind == "invite" or line.kind == "promote" then event.by, event.player = line.player1, line.player2 else event.player = line.player1 end
+		event.localizedRank = line.kind == "promote" and line.rank or nil
+		fromOld[#fromOld + 1] = event
+	end
+	saved.events = fromOld
+	saved.starts[Acc(Ka)] = saved.starts[Acc(Ka)] or {}
+	saved.starts[Acc(Ka)][head + 1] = true
+	saved.heads[Acc(Ka)] = head + #fromOld
+	Ka.login()
+	advance(1)
+	missing, extra = Against(Ka)
+	check("after a return to 1.0.10, its reads are taken in beside lines trimmed and put back together, each line once",
+		missing == nil and extra == 3 and LogOf(Ka).events == nil, ("%s missing, %d more"):format(tostring(missing), extra))
+	check("kept as lines: 1.0.10's reads taken in after trims", LogKeptRight(guild, Ka))
+
+	-- A log saved past the cap (a session that ended before its trim did):
+	-- the trim starts at login, once the tidying is done.
+	Ka.logout()
+	local savedLines = #Ka.saved.guildLog[guild].lines
+	Ka.onBoot = function(ns) ns.GuildLog.MAX_EVENTS = savedLines - 20 end
+	Ka.login()
+	advance(1)
+	missing, extra = Against(Ka)
+	check("a log saved past the cap is trimmed at login", #LinesOf(Ka) == Keep(Ka) and missing == nil and extra == 3,
+		("%d lines for %d, %s missing, %d more"):format(#LinesOf(Ka), Keep(Ka), tostring(missing), extra))
+	check("kept as lines: trimmed at login", LogKeptRight(guild, Ka))
+	Ka.onBoot = nil
+	Ka.ns.GuildLog.MAX_EVENTS = cap
+
+	-- The work a few lines a frame, the log kept right after each. A read
+	-- meanwhile completes a name on a line about to be kept, and adds lines:
+	-- that line stays as the read left it, its copies wait, and so do the
+	-- oldest; a new look follows, past the cap still.
+	local function NameOf(line) return line.kind == "join" and line.player1 or line.player2 end
+	Ka.state.unresolved = { ["Zed Quarry"] = true }
+	Join("Zed Quarry")
+	Recruits(6)
+	Read(Ka)
+	local toggled
+	for index = #truth, #truth - 5, -1 do
+		if truth[index].kind == "invite" and not toggled then toggled = NameOf(truth[index]) end
+	end
+	Pe.state.unresolved = { ["Zed Quarry"] = true }
+	Pe.login()
+	advance(25)
+	Pe.state.unresolved = { ["Zed Quarry"] = true, [toggled] = true }
+	Read(Pe)
+	Pe.state.unresolved = { ["Zed Quarry"] = true }
+	Read(Pe)
+	done = Mock.advanceUntil(function() return Head(Ka, Pe) == Head(Pe, Pe) end, 900)
+	Pe.logout()
+	Pe.state.unresolved = nil
+	local zed = 0
+	for _, event in ipairs(LinesOf(Ka)) do
+		if event.type == "join" and event.player == nil and event.ids[Acc(Ka)] and event.ids[Acc(Pe)] then zed = zed + 1 end
+	end
+	local GL = Ka.ns.GuildLog
+	local skipped, again, step = Ka.counter("glog.trimSkipped"), Ka.counter("glog.trimAgain"), GL.TRIM_STEP
+	GL.TRIM_STEP = 5
+	GL.MAX_EVENTS = #LinesOf(Ka) - 250
+	Join("Ari Moss")
+	ReadNow(Ka)
+	local frames, right, why, meanwhile = 0, true, nil, false
+	while frames < 20000 do
+		Mock.advance(0.01)
+		frames = frames + 1
+		local ok, problem = LogKeptRight(guild, Ka)
+		if not ok and right then right, why = false, ("frame %d: %s"):format(frames, tostring(problem)) end
+		local job = Job(Ka)
+		if not meanwhile and job and job.phase == "apply" then
+			Ka.state.unresolved = nil
+			Event("join", "Bo Lantry")
+			ReadNow(Ka)
+			meanwhile = true
+		elseif meanwhile and not job then
+			break
+		end
+	end
+	missing = Against(Ka)
+	check("a trim goes a few lines a frame, the log kept right after each", done and zed == 1 and meanwhile and right
+		and frames > 50, why or ("%d frames, %d unnamed"):format(frames, zed))
+	check("a line a read changed meanwhile stays as the read left it, and a new look follows past the cap",
+		Ka.counter("glog.trimSkipped") > skipped and Ka.counter("glog.trimAgain") > again and Count(Ka, "join", "Zed Quarry") == 1
+		and #LinesOf(Ka) == Keep(Ka) and missing == nil,
+		("%d skipped, %d again, %d lines for %d, %s missing"):format(Ka.counter("glog.trimSkipped") - skipped,
+		Ka.counter("glog.trimAgain") - again, #LinesOf(Ka), Keep(Ka), tostring(missing)))
+	GL.TRIM_STEP, GL.MAX_EVENTS = step, cap
+
+	-- A logout in the middle of the work: what is saved is a log kept right,
+	-- each frame's work whole; the next session's trim takes it from there.
+	Pe.login()
+	advance(25)
+	Pe.state.unresolved = { ["Bo Lantry"] = true }
+	Read(Pe)
+	Pe.state.unresolved = nil
+	Read(Pe)
+	done = Mock.advanceUntil(function() return Head(Ka, Pe) == Head(Pe, Pe) end, 900)
+	Pe.logout()
+	-- (three hours on: no line left with a name empty is taken for the next one)
+	advance(3 * 3600)
+	local copiesThen = Ka.counter("glog.trimCopies")
+	GL.TRIM_STEP = 5
+	GL.MAX_EVENTS = #LinesOf(Ka) - 230
+	Join("Cy Vorne")
+	ReadNow(Ka)
+	frames = 0
+	while frames < 20000 do
+		Mock.advance(0.01)
+		frames = frames + 1
+		local job = Job(Ka)
+		if job and job.phase == "apply" and Ka.counter("glog.trimCopies") > copiesThen then break end
+	end
+	local midway = Job(Ka) ~= nil and Ka.counter("glog.trimCopies") > copiesThen
+	local capThen = GL.MAX_EVENTS
+	Ka.logout()
+	Ka.onBoot = function(ns) ns.GuildLog.MAX_EVENTS = capThen end
+	Ka.login()
+	advance(1)
+	missing, extra = Against(Ka)
+	check("a logout in the middle of a trim saves a log kept right, and the next session's trim takes it from there", done and midway
+		and #LinesOf(Ka) == Keep(Ka) and missing == nil and LogKeptRight(guild, Ka),
+		("%d lines for %d, %s missing, %d more"):format(#LinesOf(Ka), Keep(Ka), tostring(missing), extra))
+	Ka.onBoot = nil
+	Ka.logout()
+
+	-- An officer's answer lands on a copy the trim has not taken yet: that
+	-- copy stays as the answer left it, its numbers its own, the log kept
+	-- right after each frame.
+	do
+		local NEW = "5eed0001"
+		local PREFIX = "^([^;]*;[^;]*;[^;]*;[^;]*;[^;]*;)([^;]*);([^;]*);([ax]*);"
+		local FIRST_ID = "^[^;]*;[^;]*;[^;]*;[^;]*;[^;]*;[^;]*;[^;]*;[ax]*;([^;,=]+)=(%d+)"
+		Pe.login()
+		advance(25)
+		Read(Pe)
+		Read(Pe)
+		Ka.login()
+		done = Mock.advanceUntil(function() return Head(Ka, Pe) == Head(Pe, Pe) end, 900)
+		Pe.logout()
+		GL = Ka.ns.GuildLog
+		GL.TRIM_STEP = 5
+		GL.MAX_EVENTS = #LinesOf(Ka) - 150
+		skipped = Ka.counter("glog.trimSkipped")
+		Join("Dax Mere")
+		ReadNow(Ka)
+		-- A copy not taken yet whose line kept is as it was looked at: the one
+		-- nearest the end that a line of a new journal, dated the same, lands on
+		-- (no line after it alike and dated the same).
+		local function Pending(job)
+			local list, where = LogOf(Ka).lines, {}
+			for place, line in ipairs(list) do where[line] = place end
+			local function Resolved(line)
+				while job.alias[line] do line = job.alias[line] end
+				return line
+			end
+			local best, bestPlace
+			for serial = job.next, #job.order do
+				local group = job.order[serial]
+				if not group.absorbed and #group.members > 1 and where[Resolved(job.lines[group.keep])] then
+					for _, position in ipairs(group.members) do
+						local line = Resolved(job.lines[position])
+						local place = where[line]
+						if position ~= group.keep and place and (not best or place > bestPlace) then
+							local kind, dated = line:match(PREFIX)
+							local alone = true
+							for later = place + 1, #list do
+								local laterKind, laterDated = list[later]:match(PREFIX)
+								if laterKind == kind and laterDated == dated then
+									alone = false
+									break
+								end
+							end
+							if alone then best, bestPlace = line, place end
+						end
+					end
+				end
+			end
+			return best
+		end
+		local copy, onCopy
+		right, why, frames = true, nil, 0
+		while frames < 20000 do
+			Mock.advance(0.01)
+			frames = frames + 1
+			local ok, problem = LogKeptRight(guild, Ka)
+			if not ok and right then right, why = false, ("frame %d: %s"):format(frames, tostring(problem)) end
+			local job = Job(Ka)
+			if copy == nil and job and job.phase == "apply" then
+				copy = Pending(job) or false
+				if copy then
+					local kind, dated, read, marks = copy:match(PREFIX)
+					local firstAcc, firstSeq = copy:match(FIRST_ID)
+					Ka.fire("CHAT_MSG_ADDON", "KBS", ("J^%s^1^1^%s=1.1"):format(Acc(Pe), NEW), "GUILD", Pe.name)
+					Ka.fire("CHAT_MSG_ADDON", "KBS", ("F^%s^1^e^%s%s;%s;%s"):format(NEW, kind, dated, read, (marks:gsub("x", ""))),
+						"WHISPER", Pe.name)
+					for _, event in ipairs(LinesOf(Ka)) do
+						if event.ids[NEW] == 1 and event.ids[firstAcc] == tonumber(firstSeq) then onCopy = true end
+					end
+				end
+			elseif copy ~= nil and not job then
+				break
+			end
+		end
+		missing = Against(Ka)
+		check("a copy an officer's answer changes meanwhile stays as the answer left it, its numbers its own, the log kept"
+			.. " right after each frame", done and onCopy and right and Ka.counter("glog.trimSkipped") > skipped and missing == nil,
+			why or ("%s landed, %d skipped, %s missing"):format(tostring(onCopy), Ka.counter("glog.trimSkipped") - skipped,
+			tostring(missing)))
+		GL.TRIM_STEP, GL.MAX_EVENTS = step, cap
+		Ka.logout()
+	end
+
+	-- Two officers more, logged in now. A promotion one reads with its name
+	-- empty, the only named one it could be part of read by the other an hour
+	-- later: no journal holds both, the lines next to them are not alike, so
+	-- both stay. Two real lines alike at the two ends of a journal, the first
+	-- of its first read and the last read, a hole between: no line next to
+	-- them to compare, so both stay too.
+	local Mav = NewClient({ name = "Mav Sorrel", guid = Guid(334), class = "MAGE", guild = guild, lifetime = 10, rank = 1 })
+	local Lio = NewClient({ name = "Lio Brandt", guid = Guid(335), class = "ROGUE", guild = guild, lifetime = 10, rank = 1 })
+	roster[#roster + 1] = { guid = Mav.guid, rank = 1 }
+	roster[#roster + 1] = { guid = Lio.guid, rank = 1 }
+	Mock.SetGuildRoster(roster)
+	Mav.login()
+	advance(25)
+	-- (a name that does not come back on this officer's client as long as it plays)
+	Mav.state.unresolved = { ["Orla Venn"] = true }
+	Event("promote", "Kaia Fenmore", "Orla Venn", "Blade")
+	advance(30)
+	Read(Mav)
+	Recruits(5, nil, 10)
+	Event("join", "Lune Dace")
+	advance(10)
+	Recruits(98, nil, 10)
+	advance(50 * 60)
+	Event("promote", "Kaia Fenmore", "Joss Harl", "Blade")
+	advance(10)
+	Lio.login()
+	done = Mock.advanceUntil(function() return Head(Lio, Lio) > 0 and Head(Lio, Mav) == Head(Mav, Mav) end, 1200)
+	Lio.logout()
+	Recruits(101, nil, 10)
+	Lio.login()
+	advance(25)
+	Lio.ns.GuildLog.MAX_EVENTS = #LinesOf(Lio)
+	Event("join", "Lune Dace")
+	advance(10)
+	Read(Lio)
+	advance(5)
+	check("past the cap, a name left empty that no journal holds with the only line it could be part of, nor two journals line up,"
+		.. " stays", done and Count(Lio, "promote", nil, "Kaia Fenmore", "Blade") == 1
+		and Count(Lio, "promote", "Joss Harl", "Kaia Fenmore", "Blade") == 1,
+		("%d and %d"):format(Count(Lio, "promote", nil, "Kaia Fenmore", "Blade"), Count(Lio, "promote", "Joss Harl", "Kaia Fenmore", "Blade")))
+	check("and two real lines alike at the two ends of a journal, no line next to them to compare, stay two",
+		Count(Lio, "join", "Lune Dace") == 2 and Lio.counter("glog.trimCopies") == 0 and #LinesOf(Lio) == Keep(Lio),
+		("%d, %d copies, %d lines for %d"):format(Count(Lio, "join", "Lune Dace"), Lio.counter("glog.trimCopies"), #LinesOf(Lio), Keep(Lio)))
+	check("kept as lines: lines no journal holds both, and lines with nothing next to them, kept past the cap", LogKeptRight(guild, Lio))
+	Lio.logout()
+	Mav.logout()
+	Mav.state.unresolved = nil
+
+	-- The same promotion again more than a day later, the invite before it
+	-- again too, read by one officer on either side of a hole: the lines
+	-- before them alike, none after them to compare (the next read starts
+	-- there), but dated further apart than one line read twice: both stay.
+	do
+		Lio.login()
+		advance(25)
+		local since = Mock.Server()
+		Event("invite", "Kaia Fenmore", "Mira Toll")
+		advance(60)
+		Event("promote", "Kaia Fenmore", "Mira Toll", "Blade")
+		advance(30)
+		Read(Lio)
+		Lio.logout()
+		Recruits(110)
+		advance(since + 20 * 3600 - Mock.Server())
+		Event("invite", "Kaia Fenmore", "Mira Toll")
+		advance(12 * 3600)
+		Event("promote", "Kaia Fenmore", "Mira Toll", "Blade")
+		advance(86400 + 600)
+		Lio.login()
+		advance(25)
+		Lio.ns.GuildLog.MAX_EVENTS = #LinesOf(Lio)
+		Join("Nell Arden")
+		Read(Lio)
+		advance(5)
+		local promoted, invited = Count(Lio, "promote", "Mira Toll", "Kaia Fenmore", "Blade"), Count(Lio, "invite", "Mira Toll", "Kaia Fenmore")
+		check("past the cap, real lines alike with lines alike before them, dated further apart than one line read twice, stay two",
+			promoted == 2 and invited == 2 and #LinesOf(Lio) == Keep(Lio) and LogKeptRight(guild, Lio),
+			("%d and %d, %d lines for %d"):format(promoted, invited, #LinesOf(Lio), Keep(Lio)))
+		Lio.logout()
+	end
+
+	for _, client in ipairs({ Ka, Mav, Lio }) do
+		local errors = client.db().errors
+		check(client.name .. ": no error recorded", #errors == 0, errors[1] and (tostring(errors[1].where) .. ": " .. tostring(errors[1].message)))
+	end
+end
+CapTrim()
 end
 
 --------------------------------------------------------------------------------
@@ -7398,6 +9180,129 @@ local function Bounties()
 	check("a witness's line makes a death one journal holds a witnessed claim", witnessed
 		and Od.ns.Bounty.Get(wid).claims[1].witness == Tail(Rh.guid))
 
+	-- 1.0.11: who is asked about a claim, and only what came after the post.
+	-- In a scope of its own (Lua's 200 locals); the board's checks below
+	-- read three of its bounties.
+	local claimIds = {}
+	do
+	local function NewTarget(number, name, class, race)
+		Mock.AddPlayer(Guid(number), { name = name, class = class, race = race, faction = "Horde" })
+		return { tail = Tail(Guid(number)), name = name, class = class, race = race, level = 60 }
+	end
+	local tOwn, tShared = NewTarget(131, "Murgash Tallow", "SHAMAN", "Orc"), NewTarget(132, "Velka Ironhoof", "DRUID", "Tauren")
+	local tHonour, tHerald = NewTarget(133, "Sorn Ashwind", "MAGE", "Scourge"), NewTarget(134, "Dravik Coldvein", "ROGUE", "Troll")
+	local tEarly = NewTarget(135, "Kesh Grimtusk", "HUNTER", "Orc")
+	local claimAsks = {}
+	for _, client in ipairs(everyone) do
+		claimAsks[client] = 0
+		client.ns.Hook("ClaimToValidate", function() claimAsks[client] = claimAsks[client] + 1 end)
+	end
+	local function RawDecision(client, bountyId, forClaim, decision, t)
+		client.ns.Records.AppendOwn({ type = "V", t = t or Mock.Server(), id = bountyId, ctail = forClaim.ctail, cseq = forClaim.cseq, v = decision,
+			lifeHK = client.state.lifetime })
+	end
+	local function Level(bountyId) return function(Bn) local b = Bn.Get(bountyId) return b and b.claims[1] and b.claims[1].level end end
+	local function LevelIs(bountyId, level) return function(Bn) return Level(bountyId)(Bn) == level end end
+
+	-- Edric prices a head with his gold alone and kills it alone: nothing
+	-- happens, the bounty stays and nobody is asked; Brom's kill after it
+	-- fills it.
+	local heraldWaits = Rh.ns.Bounty.Attention().toValidate
+	local ownId = Ed.ns.Bounty.Post(tOwn, 2 * GOLD, 30, "1")
+	Settled(function(Bn) return Bn.ForTarget(tOwn.tail) ~= nil end)
+	Kill(Ed, tOwn, "kb")
+	advance(10)
+	check("the poster's own kill, on a bounty of his gold alone, does nothing: the bounty stays open and nobody is asked",
+		AllSee(function(Bn) local b = Bn.Get(ownId) return b and b.status == "open" and #b.claims == 0 end)
+		and claimAsks[Rh] == 0 and claimAsks[Od] == 0 and Rh.ns.Bounty.Attention().toValidate == heraldWaits)
+	Kill(Br, tOwn, "kb")
+	local ownTaken = Settled(function(Bn) local b = Bn.Get(ownId) return b and b.status == "filled" and LevelIs(ownId, "alone")(Bn) end)
+	check("another member's kill after it fills it, and the herald is asked", ownTaken and claimAsks[Rh] == 1
+		and Od.ns.Bounty.Get(ownId).claims[1].hunter == Tail(Br.guid))
+
+	-- Odo's bounty, Brom gives too, Odo kills alone: Brom owes Odo once a
+	-- herald validates; Odo, paid by it, is never asked and decides nothing,
+	-- even writing the line by hand.
+	local sharedId = Od.ns.Bounty.Post(tShared, 4 * GOLD, 30, "1")
+	Settled(function(Bn) return Bn.ForTarget(tShared.tail) ~= nil end)
+	Br.ns.Bounty.Share(sharedId, 2 * GOLD)
+	Settled(function(Bn) local b = Bn.Get(sharedId) return b and select(2, Bn.Pot(b)) == 2 end)
+	local posterWaits = Od.ns.Bounty.Attention().toValidate
+	Kill(Od, tShared, "kb")
+	local sharedAlone = Settled(LevelIs(sharedId, "alone"))
+	local sharedClaim = Od.ns.Bounty.Get(sharedId).claims[1]
+	local selfDecided = Od.ns.Bounty.Decide(sharedClaim, "v")
+	RawDecision(Od, sharedId, sharedClaim, "v")
+	advance(10)
+	check("with another giver, the poster's own kill alone waits for a herald: the herald is asked, never the poster", sharedAlone
+		and claimAsks[Rh] == 2 and claimAsks[Od] == 0 and selfDecided == nil and not Od.ns.Bounty.MayDecideClaim(sharedClaim)
+		and Od.ns.Bounty.Attention().toValidate == posterWaits and AllSee(LevelIs(sharedId, "alone"))
+		and Od.ns.Bounty.DebtStatus(Debt(Od, Br, Od, sharedClaim)) == "pending")
+	Rh.ns.Bounty.Decide(Rh.ns.Bounty.Get(sharedId).claims[1], "v")
+	local sharedValid = Settled(LevelIs(sharedId, "validated"))
+	check("a herald validates it: the other giver owes the poster", sharedValid
+		and Od.ns.Bounty.DebtStatus(Debt(Od, Br, Od, Od.ns.Bounty.Get(sharedId).claims[1])) == "owed")
+
+	-- A herald paid by a kill decides nothing on it either.
+	local heraldId = Od.ns.Bounty.Post(tHerald, 3 * GOLD, 30, "1")
+	Settled(function(Bn) return Bn.ForTarget(tHerald.tail) ~= nil end)
+	Kill(Rh, tHerald, "kb")
+	Settled(LevelIs(heraldId, "alone"))
+	local heraldClaim = Rh.ns.Bounty.Get(heraldId).claims[1]
+	local heraldSelf = Rh.ns.Bounty.Decide(heraldClaim, "v")
+	RawDecision(Rh, heraldId, heraldClaim, "v")
+	advance(10)
+	check("a herald paid by a kill is not asked and cannot validate it, even by hand", heraldSelf == nil and claimAsks[Rh] == 2
+		and not Rh.ns.Bounty.MayDecideClaim(heraldClaim) and AllSee(LevelIs(heraldId, "alone"))
+		and Od.ns.Bounty.MayDecideClaim(Od.ns.Bounty.Get(heraldId).claims[1]))
+	-- Its poster, not paid by it, decides; a decision naming another bounty,
+	-- or written before the death, is no decision on it.
+	RawDecision(Od, sharedId, heraldClaim, "x")
+	RawDecision(Od, heraldId, heraldClaim, "x", heraldClaim.t - 5)
+	advance(10)
+	check("a decision naming another bounty, or written before the death, counts for nothing", AllSee(LevelIs(heraldId, "alone")))
+	Od.ns.Bounty.Decide(Od.ns.Bounty.Get(heraldId).claims[1], "v")
+	check("the poster's decision on another member's kill counts", Settled(LevelIs(heraldId, "validated")))
+
+	-- A bounty for honour: its poster's kill does nothing either; taken by
+	-- another member, nothing is at stake: nobody is asked, no decision
+	-- changes it.
+	local honourId = Od.ns.Bounty.Post(tHonour, 0, 30, "1")
+	Settled(function(Bn) return Bn.ForTarget(tHonour.tail) ~= nil end)
+	Kill(Od, tHonour, "kb")
+	advance(10)
+	local honourStays = AllSee(function(Bn) local b = Bn.Get(honourId) return b and b.status == "open" and #b.claims == 0 end)
+	local waits = Rh.ns.Bounty.Attention().toValidate
+	Kill(Br, tHonour, "kb")
+	local honourTaken = Settled(function(Bn) local b = Bn.Get(honourId) return b and b.status == "filled" and LevelIs(honourId, "free")(Bn) end)
+	local honourClaim = Rh.ns.Bounty.Get(honourId).claims[1]
+	RawDecision(Rh, honourId, honourClaim, "x")
+	advance(10)
+	check("a bounty for honour: its poster's kill does nothing, another's fills it with nothing at stake, nobody asked, no decision changes it",
+		honourStays and honourTaken and claimAsks[Rh] == 2 and Rh.ns.Bounty.Attention().toValidate == waits
+		and not Rh.ns.Bounty.MayDecideClaim(honourClaim) and Rh.ns.Bounty.Decide(honourClaim, "v") == nil
+		and AllSee(function(Bn) return Bn.Get(honourId).status == "filled" and LevelIs(honourId, "free")(Bn) end))
+
+	-- Only after the post: a death before it fills nothing; a witness's line
+	-- written before it backs nothing, one written after it does.
+	Kill(Ed, tEarly, "kb")
+	advance(5)
+	Rh.ns.Records.AppendOwn({ type = "W", t = Mock.Server(), ttail = tEarly.tail, mapID = 1424, x = 0.45, y = 0.62, lifeHK = Rh.state.lifetime })
+	advance(5)
+	local earlyId = Od.ns.Bounty.Post(tEarly, 2 * GOLD, 30, "1")
+	advance(5)
+	Kill(Ed, tEarly, "kb")
+	local early = Settled(function(Bn) local b = Bn.Get(earlyId) return b and #b.claims == 1 and LevelIs(earlyId, "alone")(Bn) end)
+	local earlyClaim = Od.ns.Bounty.Get(earlyId).claims[1]
+	check("only what comes after the post counts: the death before it fills nothing, the witness before it backs nothing", early
+		and earlyClaim.t >= Od.ns.Bounty.Get(earlyId).posted and earlyClaim.witness == nil)
+	advance(2)
+	Rh.ns.Bounty.Witness(tEarly.tail, 1424, 0.45, 0.62)
+	check("a witness after the post backs it", Settled(LevelIs(earlyId, "witnessed"))
+		and Od.ns.Bounty.Get(earlyId).claims[1].witness == Tail(Rh.guid))
+	claimIds.shared, claimIds.herald, claimIds.honour = sharedId, heraldId, honourId
+	end
+
 	-- What the watch sees: a target on a plate, the guild's "seen", the zone,
 	-- the deaths to it, being camped, joining the member who saw it.
 	Mock.AddPlayer(Guid(120), { name = "Grokmar Sangfroid", class = "WARRIOR", race = "Orc", faction = "Horde", guild = "Blood Pact" })
@@ -7576,6 +9481,28 @@ local function Bounties()
 	check("a bounty chosen shows who put it, how it pays, its pot and its kills", detail.title:GetText():find("Gruk Bonecrusher", 1, true) ~= nil
 		and detail.claims[1].line:GetText():find("Brom Ferrecuir", 1, true) ~= nil and detail.givers[1]:GetText():find("Odo Farrow", 1, true) ~= nil
 		and detail.add:IsShown() == false)
+	-- 1.0.11: a claim's buttons, never on a kill that pays the player nor on
+	-- one with nothing at stake, which says it is for honour.
+	Od.ns.UI.SelectBounty(claimIds.shared)
+	local paidHidden = not detail.claims[1].validate:IsShown() and not detail.claims[1].contest:IsShown()
+	Od.ns.UI.SelectBounty(claimIds.herald)
+	local othersShown = not detail.claims[1].validate:IsShown() and detail.claims[1].contest:IsShown()
+	Od.ns.UI.SelectBounty(claimIds.honour)
+	check("a claim's buttons: none on a kill that pays the poster, a contest on another's validated kill, none for honour, which says so",
+		paidHidden and othersShown and detail.claims[1].line:GetText():find(Od.ns.L.CLAIM_FREE, 1, true) ~= nil
+		and not detail.claims[1].validate:IsShown() and not detail.claims[1].contest:IsShown())
+	-- The same on the Savages look's card, filled into a card of the test's own.
+	local function CardLines(bountyId)
+		local card = { y = 0, lines = {} }
+		for _, name in ipairs({ "Begin", "Section", "Portrait", "Para", "Big", "Check", "Buttons", "Row", "Finish" }) do card[name] = function() end end
+		function card.Line(self, cardLine, buttons) self.lines[#self.lines + 1] = { text = cardLine, buttons = buttons or {} } end
+		Od.ns.UI.BountyCard(card, Od.ns.Bounty.Get(bountyId))
+		return card.lines
+	end
+	local sharedCard, heraldCard, honourCard = CardLines(claimIds.shared), CardLines(claimIds.herald), CardLines(claimIds.honour)
+	check("and on the Savages card: none on a kill that pays the poster, a contest on another's validated kill, none for honour",
+		sharedCard[1] and #sharedCard[1].buttons == 0 and heraldCard[1] and #heraldCard[1].buttons == 1 and honourCard[1]
+		and #honourCard[1].buttons == 0 and honourCard[1].text:find(Od.ns.L.CLAIM_FREE, 1, true) ~= nil)
 	local formTarget = Target(6)
 	formTarget.name = "Vexa Cinderhorn"
 	Rh.ns.UI.OpenBountyForm(formTarget, { copper = 12 * GOLD, days = 3, mode = "k", max = 10, note = "Form test" })
@@ -7783,6 +9710,443 @@ local function Bounties()
 	for _, client in ipairs({ Od, Br, Ga, Rh, Ta, Ed, Pe }) do client.logout() end
 end
 Bounties()
+end
+
+--------------------------------------------------------------------------------
+section("Bounties: one player's characters, and a bounty's life")
+--------------------------------------------------------------------------------
+
+-- 1.0.11: the characters of one player are one player for the bounties, a
+-- reroll of the same account as a second account of the same BattleTag:
+-- the poster's own kill, who is asked, who decides, what backs a kill, who
+-- owes whom, and who changes a price. Then a share given after the
+-- poster's kill, a kill after the bounty closed, a price put again, and
+-- what the watch hears while the bounties wait at login. In a guild of its
+-- own: a poster with a reroll and a second account, a member with a second
+-- account, a member, a herald with a second account.
+do
+local function BountyPlayers()
+	local guild = "Ash Wardens"
+	local tagP, tagK, tagH = "Pallas#4411", "Kerrin#4414", "Hester#4417"
+	local Pa = NewClient({ name = "Pallas Merrow", guid = Guid(411), class = "PRIEST", guild = guild, lifetime = 10, rank = 3, battleTag = tagP })
+	local Pa2 = NewClient({ name = "Perrin Merrow", guid = Guid(412), class = "MAGE", guild = guild, lifetime = 10, rank = 3, battleTag = tagP })
+	local Pb = NewClient({ name = "Petra Vane", guid = Guid(413), class = "ROGUE", guild = guild, lifetime = 10, rank = 3, battleTag = tagP })
+	local Ke = NewClient({ name = "Kerrin Dale", guid = Guid(414), class = "WARRIOR", guild = guild, lifetime = 10, rank = 3, battleTag = tagK })
+	local Kb = NewClient({ name = "Kellan Dale", guid = Guid(415), class = "HUNTER", guild = guild, lifetime = 10, rank = 3, battleTag = tagK })
+	local Wi = NewClient({ name = "Wilma Thorne", guid = Guid(416), class = "DRUID", guild = guild, lifetime = 10, rank = 3,
+		battleTag = "Wilma#4416" })
+	local Hr = NewClient({ name = "Hester Crane", guid = Guid(417), class = "PALADIN", guild = guild, lifetime = 10, rank = 1, battleTag = tagH })
+	local Hb = NewClient({ name = "Hollis Crane", guid = Guid(418), class = "WARLOCK", guild = guild, lifetime = 10, rank = 3, battleTag = tagH })
+	-- The poster's account once more, on a character whose client gives no BattleTag: another player by its key.
+	local Pa3 = NewClient({ name = "Pell Merrow", guid = Guid(419), class = "HUNTER", guild = guild, lifetime = 10, rank = 3 })
+	-- Who is online: the reroll takes the poster's place while it plays.
+	local everyone = { Pa, Pb, Ke, Kb, Wi, Hr, Hb }
+	local roster = Mock.GuildRoster()
+	for _, entry in ipairs({ { Pa, 3 }, { Pa2, 3 }, { Pa3, 3 }, { Pb, 3 }, { Ke, 3 }, { Kb, 3 }, { Wi, 3 }, { Hr, 1 }, { Hb, 3 } }) do
+		roster[#roster + 1] = { guid = entry[1].guid, rank = entry[2] }
+	end
+	Mock.SetGuildRoster(roster)
+	local asks = {}
+	local function Listen(client)
+		asks[client] = asks[client] or 0
+		client.ns.Hook("ClaimToValidate", function() asks[client] = asks[client] + 1 end)
+	end
+	for _, client in ipairs(everyone) do
+		client.login()
+		Listen(client)
+	end
+	advance(120)
+	local Tail = Pa.ns.Util.Tail
+	local GOLD = 10000
+	local function Target(number, name, class, race)
+		Mock.AddPlayer(Guid(number), { name = name, class = class, race = race, faction = "Horde" })
+		return { tail = Tail(Guid(number)), name = name, class = class, race = race, level = 60 }
+	end
+	local function Kill(client, target, how)
+		client.state.lifetime = client.state.lifetime + 1
+		client.ns.Records.AppendOwn({ type = "K", t = Mock.Server(), bucket = "w", how = how or "kb", vtail = target.tail,
+			vname = target.name, vclass = target.class, vrace = target.race, vlevel = 60, mapID = 1424, x = 0.45, y = 0.62,
+			guild = guild, lifeHK = client.state.lifetime })
+	end
+	local function AllSee(fn)
+		for _, client in ipairs(everyone) do
+			if not fn(client.ns.Bounty, client) then return false end
+		end
+		return true
+	end
+	local function Settled(fn, limit) return (Mock.advanceUntil(function() return AllSee(fn) end, limit or 120)) end
+	local function Open(tail) return function(Bn) return Bn.ForTarget(tail) ~= nil end end
+	local function Givers(id, n) return function(Bn) local b = Bn.Get(id) return b ~= nil and select(2, Bn.Pot(b)) == n end end
+	local function LevelIs(id, level) return function(Bn) local b = Bn.Get(id) return b ~= nil and b.claims[1] ~= nil and b.claims[1].level == level end end
+	local function Untouched(id) return function(Bn) local b = Bn.Get(id) return b ~= nil and b.status == "open" and #b.claims == 0 end end
+	local function Debt(client, from, to, claim)
+		for _, debt in ipairs((client.ns.Bounty.Debts(Tail(from.guid)))) do
+			if debt.to == Tail(to.guid) and (not claim or debt.claim.key == claim.key) then return debt end
+		end
+		return nil
+	end
+	local function Asked()
+		local copy = {}
+		for client, n in pairs(asks) do copy[client] = n end
+		return copy
+	end
+	local function Since(tally, client) return (asks[client] or 0) - (tally[client] or 0) end
+	-- A client asks a moment after it sees a claim alone, not with it: the
+	-- asks expected are waited for, then a few seconds more, so that one
+	-- that should not come has the time to.
+	local function AskedOnly(tally, expected)
+		local came = Mock.advanceUntil(function()
+			for client, n in pairs(expected) do
+				if Since(tally, client) < n then return false end
+			end
+			return true
+		end, 60)
+		advance(5)
+		return came
+	end
+	local function RawDecision(client, id, claim, decision)
+		client.ns.Records.AppendOwn({ type = "V", t = Mock.Server(), id = id, ctail = claim.ctail, cseq = claim.cseq, v = decision,
+			lifeHK = client.state.lifetime })
+	end
+	local function Head(client) return (client.db().authors[client.guid] or {}).head or 0 end
+	-- The texts of the buttons of a bounty's Savages card, filled into a card of the test's own.
+	local function CardButtons(client, id)
+		local card, texts = { y = 0 }, {}
+		for _, name in ipairs({ "Begin", "Section", "Portrait", "Para", "Big", "Check", "Row", "Line", "Finish" }) do card[name] = function() end end
+		function card.Buttons(_, list)
+			for _, button in ipairs(list) do texts[#texts + 1] = button.text end
+		end
+		client.ns.UI.BountyCard(card, client.ns.Bounty.Get(id))
+		return "," .. table.concat(texts, ",") .. ","
+	end
+	local EDIT = "," .. Pa.ns.L.LOOK_EDIT_BOUNTY .. ","
+	check("the characters of one BattleTag are one player for every member's client", AllSee(function(_, client)
+		local authors = client.db().authors
+		local function Key(c) return authors[c.guid] and authors[c.guid].profile and authors[c.guid].profile.playerKey end
+		return Key(Pa) ~= nil and Key(Pa) == Key(Pb) and Key(Ke) == Key(Kb) and Key(Hr) == Key(Hb) and Key(Ke) ~= Key(Pa) and Key(Wi) ~= Key(Pa)
+	end))
+
+	-- The poster's own kill by its second account, on its player's gold
+	-- alone (the second account's share is that player's gold too): nothing
+	-- happens, nobody is asked.
+	local tOwn = Target(421, "Grashk Vul", "SHAMAN", "Orc")
+	local ownId = Pa.ns.Bounty.Post(tOwn, 5 * GOLD, 30, "1")
+	Settled(Open(tOwn.tail))
+	Pb.ns.Bounty.Share(ownId, 3 * GOLD)
+	Settled(Givers(ownId, 2))
+	local tally = Asked()
+	Kill(Pb, tOwn, "kb")
+	advance(10)
+	check("a kill by the poster's second account, on its player's gold alone, does nothing: the bounty stays, nobody is asked",
+		AllSee(Untouched(ownId)) and Since(tally, Hr) == 0 and Since(tally, Pa) == 0)
+
+	-- With another member's gold in it: the kill alone waits for a herald,
+	-- never for the poster, whose player it pays; the other giver owes the
+	-- killer, the poster owes nothing.
+	local tShared = Target(422, "Morza Tuskfell", "WARRIOR", "Orc")
+	local sharedId = Pa.ns.Bounty.Post(tShared, 6 * GOLD, 30, "1")
+	Settled(Open(tShared.tail))
+	Ke.ns.Bounty.Share(sharedId, 4 * GOLD)
+	Settled(Givers(sharedId, 2))
+	tally = Asked()
+	Kill(Pb, tShared, "kb")
+	local sharedAlone = Settled(LevelIs(sharedId, "alone"))
+	local sharedAsked = AskedOnly(tally, { [Hr] = 1 })
+	local sharedClaim = Pa.ns.Bounty.Get(sharedId).claims[1]
+	check("with another giver, that kill alone asks the herald, never the poster, who cannot decide it", sharedAlone and sharedAsked
+		and Since(tally, Hr) == 1 and Since(tally, Pa) == 0 and Since(tally, Pb) == 0 and not Pa.ns.Bounty.MayDecideClaim(sharedClaim)
+		and Pa.ns.Bounty.Decide(sharedClaim, "v") == nil)
+	RawDecision(Pa, sharedId, sharedClaim, "v")
+	advance(10)
+	local stillAlone = AllSee(LevelIs(sharedId, "alone"))
+	Hr.ns.Bounty.Decide(Hr.ns.Bounty.Get(sharedId).claims[1], "v")
+	local sharedValid = Settled(LevelIs(sharedId, "validated"))
+	local sharedNow = Pa.ns.Bounty.Get(sharedId).claims[1]
+	local keOwes = Debt(Pa, Ke, Pb, sharedNow)
+	check("the poster's word written by hand counts for nothing, the herald's does: the other giver owes the killer, the poster nothing",
+		stillAlone and sharedValid and keOwes ~= nil and keOwes.copper == 4 * GOLD and Pa.ns.Bounty.DebtStatus(keOwes) == "owed"
+		and Debt(Pa, Pa, Pb, sharedNow) == nil and #(Pa.ns.Bounty.Debts(Tail(Pa.guid))) == 0)
+
+	-- A herald whose second account made the kill is not asked and cannot
+	-- decide it, even by hand; the poster, whom it does not pay, decides.
+	local tHerald = Target(423, "Vashka Emberhide", "MAGE", "Troll")
+	local heraldId = Pa.ns.Bounty.Post(tHerald, 3 * GOLD, 30, "1")
+	Settled(Open(tHerald.tail))
+	tally = Asked()
+	Kill(Hb, tHerald, "kb")
+	Settled(LevelIs(heraldId, "alone"))
+	local heraldClaim = Hr.ns.Bounty.Get(heraldId).claims[1]
+	local heraldSelf = Hr.ns.Bounty.Decide(heraldClaim, "v")
+	RawDecision(Hr, heraldId, heraldClaim, "v")
+	advance(10)
+	check("a herald whose second account holds the kill is not asked and cannot validate it, even by hand; the poster is asked",
+		heraldSelf == nil and Since(tally, Hr) == 0 and Since(tally, Pa) == 1 and not Hr.ns.Bounty.MayDecideClaim(heraldClaim)
+		and AllSee(LevelIs(heraldId, "alone")))
+	Pa.ns.Bounty.Decide(Pa.ns.Bounty.Get(heraldId).claims[1], "v")
+	check("the poster's word on it counts", Settled(LevelIs(heraldId, "validated")))
+
+	-- Two journals of one player are one word: a kill and an assist by the
+	-- two accounts of one player make a claim alone, asked about.
+	local tTwo = Target(424, "Durok Ashgrin", "ROGUE", "Orc")
+	local twoId = Pa.ns.Bounty.Post(tTwo, 4 * GOLD, 30, "1")
+	Settled(Open(tTwo.tail))
+	tally = Asked()
+	Kill(Ke, tTwo, "kb")
+	Kill(Kb, tTwo, "ast")
+	local twoAlone = Settled(function(Bn)
+		local b = Bn.Get(twoId)
+		return b ~= nil and b.claims[1] ~= nil and #b.claims[1].beneficiaries == 2 and b.claims[1].level == "alone"
+	end)
+	local twoAsked = AskedOnly(tally, { [Hr] = 1, [Pa] = 1 })
+	check("a kill and an assist by two accounts of one player: one word, a claim alone, the herald and the poster asked", twoAlone
+		and twoAsked and Since(tally, Hr) == 1 and Since(tally, Pa) == 1)
+
+	-- A witness of the killer's own player backs nothing; another player's does.
+	local tSeen = Target(425, "Zulgra Hexmaw", "PRIEST", "Troll")
+	local seenId = Pa.ns.Bounty.Post(tSeen, 4 * GOLD, 30, "1")
+	Settled(Open(tSeen.tail))
+	Kill(Ke, tSeen, "kb")
+	Settled(LevelIs(seenId, "alone"))
+	advance(1)
+	Kb.ns.Bounty.Witness(tSeen.tail, 1424, 0.45, 0.62)
+	advance(5)
+	local ownWitness = AllSee(LevelIs(seenId, "alone"))
+	Wi.ns.Bounty.Witness(tSeen.tail, 1424, 0.45, 0.62)
+	local otherWitness = Settled(LevelIs(seenId, "witnessed"))
+	check("a witness written by the killer's second account backs nothing; another player's makes it witnessed", ownWitness and otherWitness
+		and Pa.ns.Bounty.Get(seenId).claims[1].witness == Tail(Wi.guid))
+	-- That witness's profile then says the killer's player: the claim is alone
+	-- again, and asks again; its own profile again, and it is witnessed.
+	tally = Asked()
+	Wi.ns.Identity.me.playerKey = Ke.ns.Identity.me.playerKey
+	Wi.ns.Fire("AliasChanged")
+	local aloneAgain = Settled(LevelIs(seenId, "alone"))
+	advance(5)
+	local askedAgain = Since(tally, Hr) == 1 and Since(tally, Pa) == 1
+	Wi.ns.Identity.Refresh()
+	Wi.ns.Fire("AliasChanged")
+	check("a witness whose profile turns out to say the killer's player: the claim alone again, asked again; its own profile, witnessed",
+		aloneAgain and askedAgain and Settled(LevelIs(seenId, "witnessed")), ("%s %d %d"):format(tostring(aloneAgain), Since(tally, Hr),
+		Since(tally, Pa)))
+
+	-- A price is changed from the character that put it only: from another
+	-- character of its player it would be a share of the whole price. From
+	-- a second account, from a reroll of the same account, by the form too,
+	-- whose error names the character to use; the card offers "Modifier" to
+	-- the poster's character alone.
+	local tEdit = Target(426, "Rakka Bloodmane", "HUNTER", "Tauren")
+	local editId = Pa.ns.Bounty.Post(tEdit, 5 * GOLD, 7, "1", nil, "First")
+	Settled(Open(tEdit.tail))
+	local function AsPut(Bn)
+		local b = Bn.Get(editId)
+		return b ~= nil and b.copper == 5 * GOLD and b.note == "First" and b.days == 7 and b.mode == "1" and Bn.Pot(b) == 5 * GOLD
+			and select(2, Bn.Pot(b)) == 1
+	end
+	local pbHead = Head(Pb)
+	local fromSecond, whySecond = Pb.ns.Bounty.Post(tEdit, 20 * GOLD, 30, "k", 3, "Second")
+	advance(10)
+	check("a price changed from a second account of the poster's player is refused: nothing written, the bounty as it was",
+		fromSecond == nil and whySecond == "poster" and Head(Pb) == pbHead and AllSee(AsPut))
+	local pbCard = CardButtons(Pb, editId)
+	Pa.logout()
+	Pa2.saved = Pa.saved
+	Pa2.login()
+	Listen(Pa2)
+	everyone[1] = Pa2
+	advance(30)
+	local pa2Head = Head(Pa2)
+	local fromReroll, whyReroll = Pa2.ns.Bounty.Post(tEdit, 20 * GOLD, 30, "k", 3, "Second")
+	Pa2.ns.UI.OpenBountyForm(tEdit, { copper = 20 * GOLD, days = 30, mode = "k", max = 3, note = "Second" })
+	local formId = Pa2.ns.UI.SubmitBountyForm()
+	local formError = Pa2.env.KilledBySavagesBountyDialog.error:GetText() or ""
+	local pa2Card = CardButtons(Pa2, editId)
+	advance(10)
+	check("from a reroll of the same account too, and by the form, whose error names the character that put it", fromReroll == nil
+		and whyReroll == "poster" and formId == nil and formError:find("Pallas Merrow", 1, true) ~= nil and Head(Pa2) == pa2Head
+		and AllSee(AsPut), formError)
+	-- The reroll's own kill on the poster's gold alone: nothing either.
+	tally = Asked()
+	Kill(Pa2, tOwn, "kb")
+	advance(10)
+	check("a reroll of the poster's account kills its target: nothing either", AllSee(Untouched(ownId)) and Since(tally, Hr) == 0)
+	Pa2.logout()
+	-- Its key says another player; the account says the poster's.
+	Pa3.saved = Pa2.saved
+	Pa3.login()
+	everyone[1] = Pa3
+	advance(30)
+	local pa3Head = Head(Pa3)
+	local bareKey = tostring(Pa3.ns.Identity.me.playerKey)
+	local fromBare, whyBare = Pa3.ns.Bounty.Post(tEdit, 20 * GOLD, 30, "k", 3, "Second")
+	advance(10)
+	check("from a reroll of the same account whose client gives no BattleTag: refused all the same", bareKey:sub(1, 4) == "acc:"
+		and fromBare == nil and whyBare == "poster" and Head(Pa3) == pa3Head and AllSee(AsPut), ("%s %s"):format(bareKey:sub(1, 4),
+		tostring(whyBare)))
+	Pa3.logout()
+	Pa.saved = Pa3.saved
+	Pa.login()
+	Listen(Pa)
+	everyone[1] = Pa
+	advance(30)
+	check("the card offers Modifier to the poster's character alone", CardButtons(Pa, editId):find(EDIT, 1, true) ~= nil
+		and pa2Card:find(EDIT, 1, true) == nil and pbCard:find(EDIT, 1, true) == nil, pa2Card)
+
+	-- A share given after the poster's own kill: that kill stays nothing,
+	-- the share counts for the kills after it.
+	local tLate = Target(427, "Thokk Grimjaw", "WARRIOR", "Orc")
+	local lateId = Pa.ns.Bounty.Post(tLate, 5 * GOLD, 30, "1")
+	Settled(Open(tLate.tail))
+	Kill(Pa, tLate, "kb")
+	advance(10)
+	Wi.ns.Bounty.Share(lateId, 2 * GOLD)
+	local lateShared = Settled(function(Bn) return Untouched(lateId)(Bn) and Givers(lateId, 2)(Bn) end)
+	check("a share given after the poster's own kill leaves that kill as nothing: the bounty open, no claim", lateShared)
+	advance(60)
+	tally = Asked()
+	local secondAt = Mock.Server()
+	Kill(Pa, tLate, "kb")
+	local lateAlone = Settled(LevelIs(lateId, "alone"))
+	local lateAsked = AskedOnly(tally, { [Hr] = 1 })
+	local lateClaim = Pa.ns.Bounty.Get(lateId).claims[1]
+	local wiOwes = Debt(Pa, Wi, Pa, lateClaim)
+	check("the poster's next kill, with that share in the pot, is a claim alone: the herald asked, never the poster; the share waits",
+		lateAlone and lateAsked and lateClaim.t >= secondAt and Since(tally, Hr) == 1 and Since(tally, Pa) == 0 and wiOwes ~= nil
+		and wiOwes.copper == 2 * GOLD and Pa.ns.Bounty.DebtStatus(wiOwes) == "pending")
+
+	-- A kill after the bounty was withdrawn fills nothing.
+	local tGone = Target(428, "Mokra Sunspear", "DRUID", "Tauren")
+	local goneId = Pa.ns.Bounty.Post(tGone, 3 * GOLD, 30, "1")
+	Settled(Open(tGone.tail))
+	Pa.ns.Bounty.Withdraw(goneId)
+	Settled(function(Bn) local b = Bn.Get(goneId) return b ~= nil and b.status == "withdrawn" end)
+	advance(5)
+	tally = Asked()
+	Kill(Ke, tGone, "kb")
+	advance(10)
+	check("a kill after its withdrawal fills nothing: still withdrawn, no claim, nobody asked", AllSee(function(Bn)
+		local b = Bn.Get(goneId)
+		return b ~= nil and b.status == "withdrawn" and #b.claims == 0 and Bn.ForTarget(tGone.tail) == nil
+	end) and Since(tally, Hr) == 0 and Since(tally, Pa) == 0)
+
+	-- The poster puts its price again: the same bounty, changed, its time
+	-- from then on, its pot with the new price alone; with a kill paid
+	-- already, how it pays stays and the kill keeps its pot.
+	local tAgain = Target(429, "Brakka Stonehoof", "PALADIN", "Tauren")
+	local againId = Pa.ns.Bounty.Post(tAgain, 5 * GOLD, 7, "1", nil, "First")
+	Settled(Open(tAgain.tail))
+	advance(30)
+	local againAt = Mock.Server()
+	local sameId = Pa.ns.Bounty.Post(tAgain, 8 * GOLD, 30, "k", 3, "Second")
+	local changed = Settled(function(Bn) local b = Bn.Get(againId) return b ~= nil and b.copper == 8 * GOLD and b.note == "Second" end)
+	local again = Pa.ns.Bounty.Get(againId)
+	check("its poster puts the price again: the same bounty, the new price, note, time from then and how it pays; the pot holds the new price",
+		changed and sameId == againId and again.days == 30 and again.changed >= againAt and again.ends == again.changed + 30 * 86400
+		and again.mode == "k" and again.max == 3 and Pa.ns.Bounty.Pot(again) == 8 * GOLD and select(2, Pa.ns.Bounty.Pot(again)) == 1
+		and AllSee(function(Bn) local b = Bn.ForTarget(tAgain.tail) return b ~= nil and b.id == againId end))
+	Kill(Ke, tAgain, "kb")
+	Kill(Wi, tAgain, "ast")
+	Settled(function(Bn) local b = Bn.Get(againId) return b ~= nil and #b.claims == 1 and b.claims[1].level == "witnessed" end)
+	Pa.ns.Bounty.Post(tAgain, 3 * GOLD, 30, "1", nil, "Third")
+	local kept = Settled(function(Bn) local b = Bn.Get(againId) return b ~= nil and b.copper == 3 * GOLD and b.note == "Third" end)
+	again = Pa.ns.Bounty.Get(againId)
+	check("put again after a kill was paid: how it pays stays, and the kill paid keeps its pot", kept and again.mode == "k" and again.max == 3
+		and again.status == "open" and again.claims[1].pot[Tail(Pa.guid)] == 8 * GOLD and again.pot[Tail(Pa.guid)] == 3 * GOLD)
+
+	-- A death between a bounty's end and its poster's next price on the
+	-- head fills nothing: neither the closed bounty nor the new one.
+	local tNext = Target(430, "Garrok Ironhide", "WARRIOR", "Orc")
+	local firstId = Pa.ns.Bounty.Post(tNext, 2 * GOLD, 30, "1")
+	Settled(Open(tNext.tail))
+	Kill(Ke, tNext, "kb")
+	Kill(Wi, tNext, "ast")
+	Settled(function(Bn) local b = Bn.Get(firstId) return b ~= nil and b.status == "filled" end)
+	advance(30)
+	Kill(Ke, tNext, "kb")
+	Kill(Wi, tNext, "ast")
+	advance(30)
+	local nextId = Pa.ns.Bounty.Post(tNext, 4 * GOLD, 30, "1")
+	local fresh = Settled(function(Bn) local b = Bn.ForTarget(tNext.tail) return b ~= nil and b.id == nextId and #b.claims == 0 end)
+	check("a death between a filled bounty and its poster's next price fills neither: one claim on the first, the new one untouched",
+		nextId ~= nil and nextId ~= firstId and fresh and AllSee(function(Bn) local b = Bn.Get(firstId) return b.status == "filled" and #b.claims == 1 end))
+	advance(30)
+	Kill(Ke, tNext, "kb")
+	Kill(Wi, tNext, "ast")
+	check("the next death fills the new one", Settled(function(Bn) local b = Bn.Get(nextId) return b ~= nil and b.status == "filled" and #b.claims == 1 end))
+
+	-- A kill after the bounty ran out of time fills nothing. (A day lasts a
+	-- minute for a moment, on every client.)
+	for _, client in ipairs(everyone) do client.ns.Bounty.DAY = 60 end
+	local tOld = Target(431, "Ulgra Deadeye", "HUNTER", "Orc")
+	local oldId = Pa.ns.Bounty.Post(tOld, 2 * GOLD, 1, "1")
+	Settled(Open(tOld.tail))
+	advance(70)
+	local expired = Settled(function(Bn) local b = Bn.Get(oldId) return b ~= nil and b.status == "expired" end)
+	tally = Asked()
+	Kill(Ke, tOld, "kb")
+	Kill(Wi, tOld, "ast")
+	advance(10)
+	local stillExpired = AllSee(function(Bn)
+		local b = Bn.Get(oldId)
+		return b.status == "expired" and #b.claims == 0 and Bn.ForTarget(tOld.tail) == nil
+	end)
+	for _, client in ipairs(everyone) do client.ns.Bounty.DAY = 86400 end
+	check("a kill after its time ran out fills nothing: still expired, no claim, nobody asked", expired and stillExpired
+		and Since(tally, Hr) == 0 and Since(tally, Pa) == 0)
+
+	-- What the guild says while the bounties wait after login keeps the time
+	-- it came; once they are ready, the target and the mouseover are looked
+	-- at again, not only the plates. (The journals' aggregates start late
+	-- here: the bounties wait about ten seconds.)
+	local tWatch = Target(432, "Krosh Bloodfang", "ROGUE", "Orc")
+	local tHover = Target(433, "Nazra Venomtongue", "WARLOCK", "Scourge")
+	local watchId = Pa.ns.Bounty.Post(tWatch, 2 * GOLD, 30, "1")
+	local hoverId = Pa.ns.Bounty.Post(tHover, 2 * GOLD, 30, "1")
+	Settled(function(Bn) return Bn.ForTarget(tWatch.tail) ~= nil and Bn.ForTarget(tHover.tail) ~= nil end)
+	Wi.logout()
+	Wi.onBoot = function(wns)
+		local after = wns.Util.After
+		wns.Util.After = function(delay, where, ...)
+			if where == "stats-warm-start" then delay = 10 end
+			return after(delay, where, ...)
+		end
+	end
+	Wi.login()
+	Wi.ns.Prefs.Set("bountyNear", true)
+	local near = {}
+	Wi.ns.Hook("BountyNear", function(payload) near[#near + 1] = payload end)
+	advance(2)
+	local waitedFirst = Wi.ns.Bounty.Waiting()
+	local saidAt = Mock.Server()
+	Wi.fire("CHAT_MSG_ADDON", "KBS", ("S^%s^1424^450^620"):format(tWatch.tail), "GUILD", Ke.name)
+	advance(3)
+	Wi.state.target = Guid(432)
+	Wi.fire("PLAYER_TARGET_CHANGED")
+	Wi.state.mouseover = Guid(433)
+	Wi.fire("UPDATE_MOUSEOVER_UNIT")
+	local quiet = #near == 0 and Wi.ns.BountyWatch.Heard(tWatch.tail) == nil
+	local ready, waited = Mock.advanceUntil(function() return not Wi.ns.Bounty.Waiting() end, 30)
+	advance(1)
+	local heard = Wi.ns.BountyWatch.Heard(tWatch.tail) or {}
+	local looked = {}
+	for _, payload in ipairs(near) do looked[payload.how] = payload.bounty.id end
+	check("a target the guild saw while the bounties wait at login keeps the time it was said, not the time it is done", waitedFirst
+		and quiet and ready and heard.t == saidAt and heard.byName == "Kerrin Dale",
+		("%s %s %s %s %s"):format(tostring(waitedFirst), tostring(quiet), tostring(waited), tostring(heard.t and heard.t - saidAt),
+		tostring(heard.byName)))
+	check("once they are ready, the target and the mouseover are looked at again", looked.target == watchId and looked.mouseover == hoverId,
+		("%s %s"):format(tostring(looked.target), tostring(looked.mouseover)))
+	Wi.onBoot = nil
+	Wi.state.target, Wi.state.mouseover = nil, nil
+
+	local errors = 0
+	for _, client in ipairs(everyone) do
+		errors = errors + #client.db().errors
+		if not pcall(Serialize, client.db()) then errors = errors + 1 end
+	end
+	check("this guild saved cleanly, with no error", errors == 0)
+	for _, client in ipairs(everyone) do client.logout() end
+end
+BountyPlayers()
 end
 
 --------------------------------------------------------------------------------

@@ -160,9 +160,23 @@ local function NoteSighting(tail, bounty, now)
 	if not again then ns.Fire("BountyPresenceChanged", bounty) end
 end
 
+-- Right after login the bounties wait for the journals (Bounty.Waiting). A
+-- unit is not looked at meanwhile (its token may name another one later:
+-- the scan of the plates takes them up once the bounties are ready); what
+-- the journals and the guild say is kept and done then, in its order.
+local deferred = {}
+local function Waiting()
+	return Bounty.Waiting ~= nil and Bounty.Waiting()
+end
+
+local function WhenReady(fn, ...)
+	if not Waiting() then return fn(...) end
+	deferred[#deferred + 1] = { fn = fn, args = { ... }, n = select("#", ...) }
+end
+
 -- An enemy unit to look at: a plate, the target, the mouseover.
 function Watch.Look(unit, how)
-	if not InWorld() or type(unit) ~= "string" then return nil end
+	if not InWorld() or type(unit) ~= "string" or Waiting() then return nil end
 	if Get(UnitExists, unit) ~= true then return nil end
 	if Get(UnitIsDead, unit) == true or Get(UnitIsGhost, unit) == true then return nil end
 	local bounty, tail = Watch.BountyOfUnit(unit)
@@ -194,6 +208,11 @@ end
 local function Scan()
 	scanning = false
 	if not InWorld() then return end
+	if Waiting() then
+		scanning = true
+		Util.After(Watch.SCAN_EVERY, "watch-scan", Scan)
+		return
+	end
 	local list = Bounty.List("open")
 	if #list == 0 and not Watch.testTail then return end
 	for index = 1, 40 do
@@ -251,15 +270,18 @@ end
 
 -- Where a bounty stands: "near" (on a plate here lately), "zone" (its last
 -- word, under ten minutes, from my zone), "elsewhere", or nil when nothing
--- was heard lately; and its last word.
+-- was heard lately; its last word; and when the answer changes with no new
+-- word (nil: not before one comes), for what shows it.
 function Watch.Presence(bounty)
 	local tail = bounty.target
 	local now = Now()
 	local signal = Watch.LastSignal(tail)
-	if (nearAt[tail] or 0) > now - Watch.NEAR_LIFE then return "near", signal end
-	if not signal or now - signal.t > Watch.SIGNAL_LIFE then return nil, signal end
-	if signal.mapID and signal.mapID == MyMap() then return "zone", signal end
-	return "elsewhere", signal
+	local near = nearAt[tail] or 0
+	if near > now - Watch.NEAR_LIFE then return "near", signal, near + Watch.NEAR_LIFE end
+	if not signal or now - signal.t > Watch.SIGNAL_LIFE then return nil, signal, nil end
+	local untilAt = signal.t + Watch.SIGNAL_LIFE + 1
+	if signal.mapID and signal.mapID == MyMap() then return "zone", signal, untilAt end
+	return "elsewhere", signal, untilAt
 end
 
 local function Alert(bounty, signal)
@@ -296,7 +318,8 @@ local function Signal(tail, signal, quiet)
 	if not quiet and Now() - signal.t <= Watch.SIGNAL_LIFE then Alert(bounty, signal) end
 end
 
-local function OnSeen(sender, text)
+-- at: when the word came (it may be done later, once the bounties are ready).
+local function OnSeen(sender, text, at)
 	local member = Identity.Member(sender)
 	if not member then return end
 	local tail, mapID, x, y = text:match("^S%^([%d%-%x]+)%^(%d+)%^(%d+)%^(%d+)$")
@@ -304,10 +327,11 @@ local function OnSeen(sender, text)
 		ns.Count("watch.seenBad")
 		return
 	end
+	at = at or Now()
 	mapID, x, y = tonumber(mapID), tonumber(x), tonumber(y)
-	quietUntil[tail] = Now() + Watch.SAY_GAP
+	quietUntil[tail] = at + Watch.SAY_GAP
 	Signal(tail, {
-		how = "seen", by = member.tail, byName = member.name, t = Now(),
+		how = "seen", by = member.tail, byName = member.name, t = at,
 		mapID = mapID ~= 0 and mapID or nil, x = x <= 1000 and x / 1000 or nil, y = y <= 1000 and y / 1000 or nil,
 	})
 end
@@ -341,6 +365,8 @@ local function OnZone()
 		if bounty and signal.mapID == map and now - signal.t <= Watch.SIGNAL_LIFE then Alert(bounty, signal) end
 	end
 	KeepScanning()
+	-- "In your zone" or not: what shows it reads it again.
+	ns.Fire("BountyPresenceChanged")
 end
 
 --------------------------------------------------------------------------------
@@ -400,12 +426,8 @@ end
 -- A target dying close by
 --------------------------------------------------------------------------------
 
-local function OnUnitDied(guid)
-	if not InWorld() or Util.IsSecret(guid) or Util.GuidKind(guid) ~= "Player" then return end
-	local tail = Util.Tail(guid)
-	if not tail or not Bounty.IsTarget(tail) then return end
-	local position = Util.Position()
-	local died = Now()
+local function Witnessed(tail, position, died)
+	if not Bounty.IsTarget(tail) then return end
 	Util.After(Watch.WITNESS_WAIT, "watch-witness", function()
 		-- Our own kill of it says more than a witness: nothing to add.
 		local author = ns.db.authors[Identity.me.guid]
@@ -415,6 +437,15 @@ local function OnUnitDied(guid)
 		end
 		if Bounty.Witness(tail, position.mapID, position.x, position.y) then ns.Count("watch.witness") end
 	end)
+end
+
+-- Where and when it died are taken now; whether it was a target, once the
+-- bounties are ready.
+local function OnUnitDied(guid)
+	if not InWorld() or Util.IsSecret(guid) or Util.GuidKind(guid) ~= "Player" then return end
+	local tail = Util.Tail(guid)
+	if not tail then return end
+	WhenReady(Witnessed, tail, Util.Position(), Now())
 end
 
 --------------------------------------------------------------------------------
@@ -466,9 +497,9 @@ end
 -- Every message of the watch, from Sync.
 function Watch.OnMessage(kind, sender, text)
 	if kind == "S" then
-		OnSeen(sender, text)
+		WhenReady(OnSeen, sender, text, Now())
 	elseif kind == "Z" then
-		OnJoinAsk(sender, text)
+		WhenReady(OnJoinAsk, sender, text)
 	end
 end
 
@@ -509,7 +540,7 @@ end
 -- The question, asked once, at the first open bounty, out of combat.
 local function MaybeAskPlates()
 	local store = Store()
-	if store.platesAsked or not Prefs.Get("platesPrompt") or Watch.PlatesOn() then return end
+	if Waiting() or store.platesAsked or not Prefs.Get("platesPrompt") or Watch.PlatesOn() then return end
 	if #Bounty.List("open") == 0 or not InWorld() then return end
 	if Get(InCombatLockdown) == true then return end
 	store.platesAsked = Now()
@@ -528,10 +559,20 @@ ns.On("UNIT_DIED", OnUnitDied)
 ns.On("ZONE_CHANGED_NEW_AREA", OnZone)
 ns.On("PLAYER_REGEN_ENABLED", MaybeAskPlates)
 
-ns.Hook("RecordStored", function(guid, _, record) OnRecord(guid, record) end)
+ns.Hook("RecordStored", function(guid, _, record) WhenReady(OnRecord, guid, record) end)
 ns.Hook("RecordAdded", function(guid, _, _, record)
-	OnRecord(guid, record)
+	WhenReady(OnRecord, guid, record)
 	if record and record.type == "D" and guid == Identity.me.guid then OnOwnDeath(record) end
+end)
+-- The bounties ready after login: what waited is done, in its order, and
+-- the plates, the target and the mouseover are looked at (none was meanwhile).
+ns.Hook("BountiesReady", function()
+	local list = deferred
+	deferred = {}
+	for _, item in ipairs(list) do Util.Guard("watch-deferred", item.fn, unpack(item.args, 1, item.n)) end
+	KeepScanning()
+	Watch.Look("target", "target")
+	Watch.Look("mouseover", "mouseover")
 end)
 ns.Hook("BountiesChanged", function()
 	KeepScanning()

@@ -453,7 +453,12 @@ do
 	for index = 10, 14 do Kill(P, fodder[index], "kb") end
 	advance(2)
 	check("what changes the minute after login is only noted", #Since(pheard, 0, "PodiumEnter") == 0 and #Since(pheard, 0, "PodiumLeave") == 0)
-	check("the podium was looked at", pns.Moments.Podium() ~= nil and pns.Moments.Podium().place == 1, pns.Moments.Podium() and pns.Moments.Podium().place)
+	-- Looked at when the minute is over, not before: the journals'
+	-- aggregates are made a slice at a time meanwhile.
+	local early = pns.Moments.Podium()
+	advance(62)
+	check("the podium is looked at once that minute is over, and only then", early == nil and pns.Moments.Podium() ~= nil
+		and pns.Moments.Podium().place == 1 and #Since(pheard, 0, "PodiumEnter") == 0, pns.Moments.Podium() and pns.Moments.Podium().place)
 	P.logout()
 end
 Me.login()
@@ -849,6 +854,20 @@ check("and the next band comes", Kind("band") == "zone" and Texts("band").title 
 	and Texts("band").line == "Tamsin Corvel l'a vue il y a 1 min, en 45, 62. Prime de 50 po.", Texts("band").line)
 Drain()
 
+-- A word that waits its turn says its age when it shows (1.0.11): 1 min
+-- when it came, 2 min when it shows.
+ns.Fire("BountyNear", { bounty = bounty, unit = "target", how = "target", level = 58, name = E[1].name, race = "Orc" })
+Fight(true)
+advance(1)
+ns.Fire("BountyInZone", { bounty = other, signal = { how = "seen", by = Tail(MEMBERS[1].guid), byName = MEMBERS[1].name,
+	t = Mock.Server() - 110, mapID = 1424, x = 0.45, y = 0.62 } })
+advance(12)
+Fight(false)
+advance(0.5)
+check("a word that waited out a fight says its age when it shows, not when it came", Kind("band") == "zone"
+	and Texts("band").line == "Tamsin Corvel l'a vue il y a 2 min, en 45, 62. Prime de 50 po.", Texts("band").line)
+Drain()
+
 -- Clicked out of combat, Cibler closes its band on the release.
 ns.Fire("BountyNear", { bounty = bounty, unit = "target", how = "target", level = 58, name = E[1].name, race = "Orc" })
 press(target.frame, "LeftButton", false)
@@ -1019,21 +1038,139 @@ ns.Fire("BountyPlatesPrompt")
 Click("plates", "no")
 check("Non merci closes it", Kind("window") == nil)
 
--- A claim to validate.
-local decided
-local realDecide = ns.Bounty.Decide
-ns.Bounty.Decide = function(claim, decision) decided = { claim = claim, decision = decision } end
-local alone = Claim({ level = "alone", hunterOrFirst = Tail(MEMBERS[4].guid) })
-ns.Fire("ClaimToValidate", { claim = alone, doubts = { "DOUBT_NO_WITNESS", "DOUBT_LOW_TARGET" } })
-check("a claim to validate: who claims which head, and the doubts", Kind("window") == "claim"
-	and Texts("window").title == "Réclamation à valider" and Texts("window").text == "Corentin Daumal réclame la prime sur Durgash Vellmaw."
-	and Texts("window").doubts == "Personne d'autre n'a vu cette mort.\nLa cible était verte pour le chasseur.", Texts("window").text)
+-- A claim to validate: a member's kill, alone, on a bounty of mine. The
+-- window asks from the bounties as they stand, and Valider or Contester
+-- decides the claim of now (1.0.11).
+local Bn = ns.Bounty
+-- A record of another member's, come in by the sync (as StoreKill does).
+local function StoreRecord(member, record)
+	stored[Me] = stored[Me] or {}
+	local seq = (stored[Me][member.guid] or 0) + 1
+	stored[Me][member.guid] = seq
+	record.seq, record.guild = seq, GUILD
+	if record.type == "K" then record.lifeHK = 100 + seq end
+	local text = ns.Records.Encode(record)
+	ns.Records.Store(member.guid, seq, text, "author")
+	ns.Fire("RecordStored", member.guid, seq, ns.Records.Decode(text), text, false)
+	return seq
+end
+local function KillBy(member, enemy, how, t, extra)
+	local record = { type = "K", t = t or Mock.Server(), bucket = "w", how = how or "kb", vtail = Tail(enemy.guid), vname = enemy.name,
+		vclass = enemy.class, vrace = enemy.race, vlevel = 58, mapID = 1424, x = 0.3, y = 0.4 }
+	for key, value in pairs(extra or {}) do record[key] = value end
+	return StoreRecord(member, record)
+end
+local function Head(enemy)
+	return { tail = Tail(enemy.guid), name = enemy.name, class = enemy.class, race = enemy.race, sex = enemy.sex, level = 58 }
+end
+local asked = 0
+ns.Hook("ClaimToValidate", function() asked = asked + 1 end)
+
+local first = Bn.Post(Head(E[5]), 20 * GOLD, 7, "1")
+advance(2)
+KillBy(MEMBERS[4], E[5], "kb", nil, { vcon = "E" })
+advance(1)
+check("a member's kill alone on a bounty of mine: asked once, who claims which head, and the doubts", asked == 1
+	and Kind("window") == "claim" and Texts("window").title == "Réclamation à valider"
+	and Texts("window").text == "Corentin Daumal réclame la prime sur Ozruk Stonefang."
+	and (Texts("window").doubts or ""):find("Personne d'autre n'a vu cette mort.", 1, true) ~= nil
+	and (Texts("window").doubts or ""):find("La cible était verte pour le chasseur.", 1, true) ~= nil, Texts("window").text)
 Click("claim", "validate")
-check("Valider decides it", decided and decided.claim == alone and decided.decision == "v" and Kind("window") == nil)
-ns.Fire("ClaimToValidate", { claim = alone, doubts = {} })
+advance(1)
+check("Valider writes the decision: the claim validated, the window gone", (Bn.Get(first).claims[1] or {}).level == "validated"
+	and Kind("window") == nil)
+
+local second = Bn.Post(Head(E[6]), 20 * GOLD, 7, "1")
+advance(2)
+KillBy(MEMBERS[4], E[6])
+advance(1)
+local contestShown = Kind("window") == "claim"
 Click("claim", "contest")
-check("Contester too", decided.decision == "x")
-ns.Bounty.Decide = realDecide
+advance(1)
+check("Contester writes it too: the kill no longer counts, the bounty is open again", contestShown
+	and Bn.Get(second).status == "open" and #Bn.Get(second).claims == 0 and Kind("window") == nil)
+
+-- A second player's journal holds the death while its window is up: there
+-- is nothing to ask any more, the window closes.
+local third = Bn.Post(Head(E[7]), 20 * GOLD, 7, "1")
+advance(2)
+local t3 = Mock.Server()
+KillBy(MEMBERS[4], E[7], "kb", t3)
+advance(1)
+local asking = Kind("window") == "claim"
+KillBy(MEMBERS[1], E[7], "ast", t3 + 1)
+advance(1)
+check("the death held by a second player while its window is up: witnessed, the window closes", asking
+	and (Bn.Get(third).claims[1] or {}).level == "witnessed" and Kind("window") == nil)
+
+-- The same while the window waits out a fight: dropped, never shown.
+local fourth = Bn.Post(Head(E[3]), 20 * GOLD, 7, "1")
+advance(2)
+Fight(true)
+local t4 = Mock.Server()
+KillBy(MEMBERS[4], E[3], "kb", t4)
+advance(1)
+local waits = Kind("window") == nil and Waiting("window"):find("claim", 1, true) ~= nil
+KillBy(MEMBERS[2], E[3], "ast", t4 + 1)
+advance(1)
+local droppedInFight = Waiting("window") == ""
+Fight(false)
+advance(1)
+check("a claim window waiting out a fight while a second player came to hold the death: dropped, the fight still on", waits
+	and droppedInFight and (Bn.Get(fourth).claims[1] or {}).level == "witnessed" and Kind("window") == nil and Waiting("window") == "",
+	("%s %s"):format(tostring(droppedInFight), Waiting("window")))
+
+-- The second journal comes in as the fight ends: the window is picked before
+-- the bounties say they changed, and dropped all the same.
+local lastFight = Bn.Post(Head(E[4]), 20 * GOLD, 7, "1")
+advance(2)
+Fight(true)
+local tLastFight = Mock.Server()
+KillBy(MEMBERS[4], E[4], "kb", tLastFight)
+advance(1)
+local queued = Kind("window") == nil and Waiting("window"):find("claim", 1, true) ~= nil
+KillBy(MEMBERS[2], E[4], "ast", tLastFight + 1)
+Fight(false)
+advance(0.35)
+local pickedNone = Kind("window") == nil
+advance(1)
+check("a claim window waiting out a fight while a second player holds the death as it ends: never shown", queued and pickedNone
+	and (Bn.Get(lastFight).claims[1] or {}).level == "witnessed" and Kind("window") == nil and Waiting("window") == "",
+	("%s %s %s"):format(tostring(queued), tostring(pickedNone), Waiting("window")))
+
+-- A decision on a claim that pays me now (my own kill of that death came
+-- in): refused, nothing written, its window gone.
+local fifth = Bn.Post(Head(E[2]), 20 * GOLD, 7, "1")
+advance(2)
+local t5 = Mock.Server()
+KillBy(MEMBERS[4], E[2], "kb", t5)
+advance(1)
+local fifthClaim = Bn.Get(fifth).claims[1]
+local shownFifth = Kind("window") == "claim"
+Kill(Me, E[2], "ast", t5 + 1)
+advance(1)
+local refused, why = Bn.Decide(fifthClaim, "v")
+advance(1)
+check("a decision on a claim that pays me now: refused, nothing written, its window gone", shownFifth and refused == nil
+	and why == "right" and (Bn.Get(fifth).claims[1] or {}).level ~= "validated" and Kind("window") == nil, tostring(why))
+Drain()
+
+-- For honour, then gold given before the kill comes in after it: the claim,
+-- alone now, is asked about (1.0.11).
+local sixth = Bn.Post(Head(E[1]), 0, 7, "1")
+advance(2)
+local t6 = Mock.Server()
+local askedBefore = asked
+KillBy(MEMBERS[4], E[1], "kb", t6)
+advance(1)
+local free = (Bn.Get(sixth).claims[1] or {}).level == "free" and asked == askedBefore and Kind("window") == nil
+StoreRecord(MEMBERS[2], { type = "O", t = t6 - 1, ttail = Tail(E[1].guid), tname = E[1].name, tclass = E[1].class, trace = E[1].race,
+	copper = 10 * GOLD, days = 7, mode = "1" })
+advance(1)
+check("a bounty for honour given gold before its kill: the claim, alone now, is asked about", free
+	and (Bn.Get(sixth).claims[1] or {}).level == "alone" and asked == askedBefore + 1 and Kind("window") == "claim",
+	("%s %s %s"):format(tostring(free), tostring((Bn.Get(sixth).claims[1] or {}).level), tostring(asked - askedBefore)))
+Drain()
 
 --------------------------------------------------------------------------------
 section("A head taken: the banner, the stamp, the screenshot")

@@ -302,7 +302,16 @@ pays too while no kill has filled it.
   should make one doubt it: nobody else saw the death, its hunter never had
   a witness, the target was green or grey for the hunter. Gold is due from
   a witnessed or validated kill; a kill alone fills the bounty but its gold
-  waits. A contested kill fills nothing: the bounty is open again.
+  waits. A contested kill fills nothing: the bounty is open again. Since
+  1.0.11 nobody validates or contests a kill that pays them (the window,
+  the buttons and the addon itself ignore their word). The poster's own
+  kill on a bounty that only the poster put gold in (or none) does
+  nothing: the bounty stays open. A kill on which nobody owes anything (a
+  bounty for honour) is "For honour": nothing is at stake, nobody is asked
+  about it and no decision changes it. Only what comes after the price was
+  put counts for it: a death, a witness line, and a decision, which counts
+  for the bounty it names alone, once the kill was made. A share given
+  after a kill counts for the kills after it.
 - **Paying.** The addon moves no gold: the players do, by mail or by trade.
   Each giver owes each member who filled the bounty an equal part of its
   share of the pot, what the division leaves going to the hunter; nobody
@@ -522,15 +531,39 @@ and answer, and a client takes lines only from a member the roster says is
 an officer at that moment; other members' clients ignore all of it.
 
 Nothing shows in the board: the merged log is in the SavedVariables,
-`KilledBySavagesDB.guildLog["<guild>"].events`, oldest first, each line
-with its `type`, `player`, `by`, `localizedRank`, `at`, `seen` and `gap`.
-The client dates a line by its age in whole hours, so `at` is good to the
-hour: the event took place in the hour before it, and `seen` is when
-an officer first read it. A line read by several officers is kept once,
-with the earliest of their dates; two real lines alike stay two. `gap` marks
-a line before which events may be missing: more happened between two reads
-than the server keeps, and no officer read in between. A guild keeps 5000
-lines at most, the oldest going first.
+`KilledBySavagesDB.guildLog["<guild>"].lines`, oldest first, each line one
+string, `type;player;by;other;rank;at;seen;flags;ids` (the type as one
+letter; flags `a` for a rough date and `x` for a gap; ids the officers'
+accounts and line numbers). Up to 1.0.10 the lines were tables, in
+`events`: those are taken in at login. The client dates a line by its age
+in whole hours, so `at` is good to the hour: the event took place in the
+hour before it, and `seen` is when an officer first read it. A line read by
+several officers is kept once, with the earliest of their dates; two real
+lines alike stay two. A gap marks a line before which events may be
+missing: more happened between two reads than the server keeps, and no
+officer read in between.
+
+A guild keeps 20000 lines at most, several months at the pace of a busy
+guild. Past that, copies go first: a line whose event another line holds
+already (the same type and rank, the same names where both have one, dates
+as close as one line read twice). The line kept is the one with the most
+names, then the earliest date. In doubt both lines stay: two lines of one
+read, or two real lines alike on either side of a hole. Only once no copy
+is left do the oldest lines go, down to a little under the limit. The work
+is spread over frames, a few lines each, so the game never stops for it.
+
+The client gives a name empty until it has looked it up. A read that differs
+from the lines kept only by such a name, at their own place, is the same
+read: nothing is added, and the line kept takes the name from the next read
+that has it. Up to 1.0.10 such a read looked new and went in again, whole,
+on every officer's client; at login the client puts those copies back
+together, each line once with every name it was read with. `merged` lists,
+by officer's account, the line numbers dropped as copies, so the reads
+still join up across them. A read that starts an officer's journal (its
+first, or one after a hole) has no line before it to say where its first
+line goes: while that line comes unnamed, the log is read again 5 seconds
+later, three times at most, then the read goes in as it is. `asOf` is when
+the log last changed, `readAt` when this client last read the server's log.
 
 ## Import from the probe
 

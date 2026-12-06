@@ -33,7 +33,8 @@ local DURATIONS = {
 	{ value = 1, key = "BOUNTY_DAYS_1" }, { value = 3, key = "BOUNTY_DAYS_3" }, { value = 7, key = "BOUNTY_DAYS_7" },
 	{ value = 30, key = "BOUNTY_MONTH" }, { value = 0, key = "BOUNTY_FOREVER" },
 }
-local CLAIM_TEXT = { alone = "CLAIM_ALONE", witnessed = "CLAIM_WITNESSED", validated = "CLAIM_VALIDATED", contested = "CLAIM_CONTESTED" }
+local CLAIM_TEXT = { alone = "CLAIM_ALONE", witnessed = "CLAIM_WITNESSED", validated = "CLAIM_VALIDATED", contested = "CLAIM_CONTESTED",
+	free = "CLAIM_FREE" }
 local STATUS_TEXT = { filled = "BOUNTY_STATUS_FILLED", withdrawn = "BOUNTY_STATUS_WITHDRAWN", expired = "BOUNTY_STATUS_EXPIRED" }
 
 --------------------------------------------------------------------------------
@@ -57,6 +58,14 @@ function UI.Ago(seconds)
 	if seconds < 3600 then return L.AGO_MINUTES:format(math.floor(seconds / 60)) end
 	if seconds < 86400 then return L.AGO_HOURS:format(math.floor(seconds / 3600)) end
 	return L.AGO_DAYS:format(math.floor(seconds / 86400))
+end
+
+-- In how many seconds UI.Ago's text for an age changes: at its next whole
+-- second, minute, hour or day.
+function UI.AgoNext(seconds)
+	seconds = math.max(0, math.floor(tonumber(seconds) or 0))
+	local step = seconds < 60 and 1 or seconds < 3600 and 60 or seconds < 86400 and 3600 or 86400
+	return step - seconds % step
 end
 
 local function NameOf(tail)
@@ -108,13 +117,19 @@ local function Status(bounty)
 	return L[STATUS_TEXT[bounty.status] or "BOUNTY_STATUS_EXPIRED"]
 end
 
+-- The last word of a target, as the list and the card write it; the board
+-- is drawn again when it reads differently: "near" or "in your zone" that
+-- gets old, an age that moves on (UI.Due).
 local function SeenText(bounty)
-	local presence, signal = Watch.Presence(bounty)
+	local presence, signal, untilAt = Watch.Presence(bounty)
+	UI.Due(untilAt)
 	if presence == "near" then return L.BOUNTY_PRESENCE_NEAR end
 	signal = signal or Watch.LastSignal(bounty.target)
 	if not signal then return "" end
 	local where = presence == "zone" and L.BOUNTY_PRESENCE_ZONE or (Watch.MapName(signal.mapID) or L.BOUNTY_PRESENCE_ELSEWHERE)
-	return L.BOUNTY_SEEN_AGO:format(where, UI.Ago(Util.Now() - signal.t))
+	local now = Util.Now()
+	UI.Due(now + UI.AgoNext(now - signal.t))
+	return L.BOUNTY_SEEN_AGO:format(where, UI.Ago(now - signal.t))
 end
 
 --------------------------------------------------------------------------------
@@ -600,7 +615,11 @@ function UI.SubmitBountyForm()
 	end
 	local id, why = Bounty.Post(target, copper, dialog.daysValue, dialog.modeValue, dialog.modeValue == "k" and dialog.maxValue or nil,
 		dialog.note:GetText())
-	if not id and why then
+	if not id and why == "poster" then
+		local open = Bounty.ForTarget(target.tail)
+		ShowError(L.BOUNTY_ERR_POSTER:format(open and NameOf(open.poster) or "?"))
+		return nil
+	elseif not id and why then
 		ShowError(L.BOUNTY_ERR_OTHER:format(tostring(why)))
 		return nil
 	end
@@ -779,14 +798,14 @@ local function ShowDetail(frame, bounty)
 	detail.posted:SetText(L.BOUNTY_DETAIL_POSTED:format(NameOf(bounty.poster), Theme.Day(bounty.posted)) .. "  " .. UI.Money(bounty.copper))
 	detail.mode:SetText(bounty.mode == "k" and L.BOUNTY_DETAIL_MODE_EACH:format(#bounty.claims, bounty.max) or L.BOUNTY_DETAIL_MODE_ONCE)
 	detail.note:SetText(bounty.note and L.BOUNTY_DETAIL_NOTE:format(bounty.note) or "")
-	local decide = Bounty.MayDecide(bounty)
 	local first = math.max(1, #bounty.claims - #detail.claims + 1)
 	for index = first, #bounty.claims do
 		local claim = bounty.claims[index]
 		local item = detail.claims[index - first + 1]
 		item.line:SetText(ClaimText(claim))
 		item.line:Show()
-		if decide then
+		-- Never on a kill that pays the player, nor on one with nothing at stake (1.0.11).
+		if Bounty.MayDecideClaim(claim) then
 			item.validate.claim, item.contest.claim = claim, claim
 			item.validate:SetShown(claim.level ~= "validated")
 			item.contest:SetShown(claim.level ~= "contested")
@@ -897,14 +916,23 @@ end
 --------------------------------------------------------------------------------
 
 -- What is left of a bounty, as the list writes it: "4 d", "5 h", "for life",
--- or how it ended.
+-- or how it ended. The board is drawn again when the count goes down.
 local function Left(bounty)
 	if bounty.status == "filled" then return L.LOOK_FILLED end
 	if bounty.status ~= "open" then return L[STATUS_TEXT[bounty.status] or "BOUNTY_STATUS_EXPIRED"] end
 	if not bounty.ends then return L.LOOK_FOR_LIFE end
-	local seconds = math.max(0, bounty.ends - Util.Now())
-	if seconds >= 86400 then return L.LOOK_LEFT_DAYS:format(math.floor(seconds / 86400)) end
-	return L.LOOK_LEFT_HOURS:format(math.max(1, math.ceil(seconds / 3600)))
+	local now = Util.Now()
+	local seconds = math.max(0, bounty.ends - now)
+	if seconds >= 86400 then
+		-- "4 d" while 4 days and more are left: 3 from the second after.
+		UI.Due(now + seconds % 86400 + 1)
+		return L.LOOK_LEFT_DAYS:format(math.floor(seconds / 86400))
+	end
+	-- "5 h" while more than 4 hours are left (at least "1 h"; the end
+	-- itself comes from the bounties).
+	local hours = math.max(1, math.ceil(seconds / 3600))
+	UI.Due(now + math.max(1, seconds - (hours - 1) * 3600))
+	return L.LOOK_LEFT_HOURS:format(hours)
 end
 
 -- The price as the list and the card write it: the whole pot, per kill
@@ -1099,7 +1127,9 @@ local function ShowCard(card, bounty)
 	if bounty.status == "open" then
 		card:Check(L.BOUNTY_FOLLOW, Bounty.Follows(bounty), function(on) Bounty.SetFollow(bounty, on) end, L.BOUNTY_FOLLOW_TIP)
 		local actions = {}
-		if Bounty.Mine(bounty.poster) and not bounty.demo then
+		-- Changed from the character that put it only: from another one of
+		-- the account it would be a share of the whole price (1.0.11).
+		if bounty.poster == Identity.me.tail and not bounty.demo then
 			actions[#actions + 1] = { text = L.LOOK_EDIT_BOUNTY, onClick = function()
 				UI.OpenBountyForm({ tail = bounty.target, name = bounty.name, class = bounty.class, race = bounty.race, level = bounty.level,
 					sex = bounty.sex }, { copper = bounty.copper, days = bounty.days, mode = bounty.mode, max = bounty.max, note = bounty.note })
@@ -1116,10 +1146,11 @@ local function ShowCard(card, bounty)
 	-- Its kills, the latest three, and what the poster or a herald decides.
 	if #bounty.claims > 0 then
 		card:Section(L.BOUNTY_CLAIMS_TITLE)
-		local decide = Bounty.MayDecide(bounty)
 		for index = math.max(1, #bounty.claims - 2), #bounty.claims do
 			local claim = bounty.claims[index]
 			local buttons = {}
+			-- Never on a kill that pays the player, nor on one with nothing at stake (1.0.11).
+			local decide = Bounty.MayDecideClaim(claim)
 			if decide and claim.level ~= "validated" then
 				buttons[#buttons + 1] = { text = L.CLAIM_VALIDATE, onClick = function() if Bounty.Decide(claim, "v") then UI.Refresh() end end }
 			end
@@ -1169,6 +1200,9 @@ local function ShowCard(card, bounty)
 	end
 	card:Finish()
 end
+
+-- The tests fill a card of their own with it.
+UI.BountyCard = ShowCard
 
 local function Sheet(frame, sheet)
 	if not frame.savages or not frame.selected then return false end
@@ -1252,5 +1286,6 @@ ns.Hook("BountyFeed", function(kind, item)
 	end
 end)
 
-ns.Hook("BountiesChanged", function() UI.Refresh() end)
+-- Through the board's one queued refresh, with whatever comes with it.
+ns.Hook("BountiesChanged", function() if UI.QueueRefresh then UI.QueueRefresh() end end)
 ns.Hook("BountyPresenceChanged", function() if tabFrame and tabFrame:IsShown() then UI.Refresh() end end)

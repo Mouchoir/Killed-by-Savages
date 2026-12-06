@@ -205,6 +205,25 @@ local function RefreshFooter(now)
 	end
 end
 
+-- The time that passes, with no event to say it: what the board shows of
+-- it (an age, a time left, a sighting that gets old, a time written "today")
+-- says when its text next changes (UI.Due, as it is drawn); the board is
+-- drawn again then, while it is open (1.0.11). UI.Refresh starts the count
+-- again: what it draws says the next one.
+function UI.Due(at)
+	if type(at) ~= "number" or at ~= at then return end
+	if not UI.dueAt or at < UI.dueAt then UI.dueAt = at end
+end
+
+-- Once a second while the board is open: the footer, and the board when due.
+local function Tick()
+	Util.Guard("footer", RefreshFooter)
+	if UI.dueAt and Util.Now() >= UI.dueAt then
+		UI.dueAt = nil
+		UI.Refresh()
+	end
+end
+
 local function BuildShell()
 	frame = CreateFrame("Frame", NAME, UIParent, "BackdropTemplate")
 	frame:SetSize(WIDTH, HEIGHT)
@@ -431,7 +450,7 @@ local function BuildShell()
 		end
 		if sinceTick >= 1 then
 			sinceTick = 0
-			Util.Guard("footer", RefreshFooter)
+			Tick()
 		end
 	end)
 
@@ -449,6 +468,8 @@ local function BuildShell()
 		if Util.Fn(PlaySound) and type(SOUNDKIT) == "table" and SOUNDKIT.IG_CHARACTER_INFO_CLOSE then
 			pcall(PlaySound, SOUNDKIT.IG_CHARACTER_INFO_CLOSE)
 		end
+		-- What only the board reads goes with it (the hunting board's lists).
+		ns.Fire("BoardHidden")
 	end)
 	RestorePosition()
 	frame:SetScale(tonumber(Settings().scale) or 1)
@@ -741,7 +762,7 @@ local function BuildSavagesShell()
 		end
 		if sinceTick >= 1 then
 			sinceTick = 0
-			Util.Guard("footer", RefreshFooter)
+			Tick()
 		end
 	end)
 	if type(UISpecialFrames) == "table" then
@@ -757,6 +778,8 @@ local function BuildSavagesShell()
 		if Util.Fn(PlaySound) and type(SOUNDKIT) == "table" and SOUNDKIT.IG_CHARACTER_INFO_CLOSE then
 			pcall(PlaySound, SOUNDKIT.IG_CHARACTER_INFO_CLOSE)
 		end
+		-- What only the board reads goes with it (the hunting board's lists).
+		ns.Fire("BoardHidden")
 	end)
 	RestorePosition()
 	frame:SetScale(tonumber(Settings().scale) or 1)
@@ -973,6 +996,7 @@ end
 
 function UI.Refresh()
 	if not frame or not frame:IsShown() then return end
+	UI.dueAt = nil
 	Util.Guard("band", RefreshBand)
 	Util.Guard("footer", RefreshFooter, true)
 	local tabFrame = TabFrame(state.tab)
@@ -1091,6 +1115,8 @@ local function QueueRefresh()
 		UI.Refresh()
 	end)
 end
+-- One refresh for whatever comes together (the bounties use it too).
+UI.QueueRefresh = QueueRefresh
 
 local function ClassName(classFile)
 	local names = LOCALIZED_CLASS_NAMES_MALE
@@ -1110,6 +1136,8 @@ end
 
 ns.Hook("StatsChanged", QueueRefresh)
 ns.Hook("RosterUpdated", QueueRefresh)
+-- Who is online alone changed: the footer (members around, who is behind).
+ns.Hook("RosterOnline", OutdatedNow)
 ns.Hook("SettingsChanged", QueueRefresh)
 -- An announcement came, went or was looked at: the count on its tab at
 -- once, the rest with the next refresh.

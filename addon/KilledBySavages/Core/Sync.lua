@@ -1074,6 +1074,18 @@ local function OnRequest(sender, tail, page)
 	ns.Count("sync.pageSent")
 end
 
+-- Whether two profiles say the same, field by field.
+local function SameProfile(a, b)
+	if type(a) ~= "table" or type(b) ~= "table" then return a == b end
+	for key, value in pairs(a) do
+		if b[key] ~= value then return false end
+	end
+	for key in pairs(b) do
+		if a[key] == nil then return false end
+	end
+	return true
+end
+
 -- Puts a complete page into the author's journal: validated, chained with
 -- what we already hold, provisional above the author's announced head.
 local function StorePage(sender, tail, page, text)
@@ -1133,6 +1145,9 @@ local function StorePage(sender, tail, page, text)
 		return false
 	end
 	local added = 0
+	-- The seqs the page added, for what reads only those (Stats, Bounty);
+	-- none when a line was replaced: then anything may have changed.
+	local seqs, replaced = {}, false
 	local function Keep(seq, line)
 		if seq < from or seq > to then return end
 		local confirmed = author.confirmedHead
@@ -1142,22 +1157,28 @@ local function StorePage(sender, tail, page, text)
 			author.provisional = author.provisional or {}
 			author.provisional[seq] = true
 		end
-		local stored = Records.Store(guid, seq, line, fromAuthor and "author" or "page")
+		local stored, how = Records.Store(guid, seq, line, fromAuthor and "author" or "page")
 		if stored then
 			added = added + 1
+			seqs[#seqs + 1] = seq
+			if how == "replaced" then replaced = true end
 			if author.rejected then author.rejected[seq] = nil end
 		end
 	end
 	for _, item in ipairs(records) do Keep(item.record.seq, item.text) end
 	for _, item in ipairs(unknown) do Keep(item.seq, item.text) end
 	if profile and (not author.profile or fromAuthor) then
+		local changed = not SameProfile(author.profile, profile)
 		author.profile = profile
 		author.profileVerified = fromAuthor or nil
 		Heard(profile.version, false)
+		-- Who the character is may have changed with no line coming: what
+		-- shows its name or reads its player is told, as for a profile alone.
+		if changed then ns.Fire("ProfileChanged", guid) end
 	end
 	ns.Count("sync.pageStored")
 	pagesIn, lastPageAt = pagesIn + 1, Now()
-	if added > 0 then ns.Fire("JournalChanged", guid) end
+	if added > 0 then ns.Fire("JournalChanged", guid, not replaced and seqs or nil) end
 	-- A member who held nothing of the guild hears once that it is coming in.
 	if added > 0 and guid ~= Me().guid and heldAtLogin == 0 and not firstPagesSaid then
 		firstPagesSaid = true
@@ -1833,7 +1854,8 @@ ns.Hook("RecordAdded", OnOwnRecord)
 ns.Hook("Imported", OnImported)
 ns.Hook("CounterJump", OnCounterJump)
 ns.Hook("JournalChanged", OnOwnJournalChanged)
-ns.Hook("RosterUpdated", function() Sync.Schedule() end)
+-- Every roster read, as before: who is online decides whom to ask.
+ns.Hook("RosterRead", function() Sync.Schedule() end)
 ns.Hook("Debug", function()
 	local inFlight, parts = 0, 0
 	for _ in pairs(requests) do inFlight = inFlight + 1 end

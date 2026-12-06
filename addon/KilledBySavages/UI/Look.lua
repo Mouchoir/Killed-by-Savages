@@ -780,6 +780,7 @@ end
 function Look.ShortTime(t)
 	local format = Util.Fn(date)
 	if type(t) ~= "number" or not format then return "" end
+	Theme.DueAtMidnight()
 	if format("%Y-%m-%d", t) == format("%Y-%m-%d", Util.Now()) then return format("%H:%M", t) end
 	return format("%d/%m", t)
 end
@@ -1216,8 +1217,9 @@ end
 
 -- The kills and deaths of the period, per character, between the guild and
 -- one enemy: { [guid] = kills }, { [guid] = deaths }. All time is read from
--- the scores each journal keeps; a week from its lists. Its pet's blows are
--- its own (1.0.10), those whose record names it by its name alone too.
+-- the scores each journal keeps; a week from its scores of that week. Its
+-- pet's blows are its own (1.0.10), those whose record names it by its
+-- name alone too.
 local function Score(tail, period, bucket, name)
 	local byName = type(name) == "string" and ("name:" .. name) or nil
 	local Stats = ns.Stats
@@ -1227,17 +1229,14 @@ local function Score(tail, period, bucket, name)
 	for guid in pairs(ns.Records.Scope()) do
 		local agg = Stats.AuthorAggregate(guid)
 		if week then
-			for _, item in ipairs(agg.killWeeks[week] or {}) do
-				local record = item.record
-				if record.vtail == tail and (bucket == "all" or record.bucket == bucket) then kills[guid] = (kills[guid] or 0) + 1 end
-			end
-			for _, item in ipairs(agg.deathWeeks[week] or {}) do
-				local record = item.record
-				local key = ns.Stats.Culprit(record)
-				if (key == tail or (byName and key == byName)) and (bucket == "all" or record.bucket == bucket) then
-					deaths[guid] = (deaths[guid] or 0) + 1
-				end
-			end
+			local scores = Stats.WeekScores(agg, week)
+			local victims = bucket == "all" and scores.allVictims or scores.victims[bucket] or {}
+			local killers = bucket == "all" and scores.allKillers or scores.killers[bucket] or {}
+			local victim, killer = victims[tail], killers[tail]
+			local named = byName and killers[byName] or nil
+			if victim then kills[guid] = victim.count end
+			local count = (killer and killer.count or 0) + (named and named.count or 0)
+			if count > 0 then deaths[guid] = count end
 		elseif bucket ~= "b" then
 			-- The scores count the world only: the battlegrounds hide whom one kills.
 			local victim, killer = agg.victims[tail], agg.killers[tail]
@@ -1249,6 +1248,7 @@ local function Score(tail, period, bucket, name)
 	end
 	return kills, deaths
 end
+Look.Score = Score                 -- for the tests
 
 -- Characters' counts gathered by player, the most first: { name, count,
 -- race, sex, class }.

@@ -17,12 +17,23 @@ local _, ns = ...
 -- killing blow or assist), fills it: the members whose journals hold that
 -- death share the prize, and the one with the killing blow (its own or its
 -- pet's) is the hunter, the others contributors. A claim is witnessed when
--- two journals hold the death, or a member wrote it as a witness, alone
--- otherwise; the poster or a herald validates or contests it, a herald
+-- two players' journals hold the death, or a member of another player than
+-- those it pays wrote it as a witness (two characters of one player are one
+-- word), alone otherwise; the poster or a herald validates or contests it, a herald
 -- over the poster, the latest herald over another. Gold is owed from a
 -- witnessed or validated claim; a contested one fills nothing. A bounty
 -- paid each kill is filled again by each death ten minutes after the last,
 -- up to its number of kills.
+--
+-- Since 1.0.11 nothing from before a bounty was posted counts for it: not a
+-- death (as before), nor a witness written before the post; and a decision
+-- counts only for the bounty it names, written after the death. Nobody
+-- decides on a kill that pays it: a decision by one of the claim's
+-- beneficiaries (or another character of the same player) counts for
+-- nothing. The poster's own kill on a bounty of the poster's gold alone
+-- (or none) does nothing: the bounty stays. A kill on which nobody owes
+-- anything (a bounty for honour) is "free": nothing is at stake, nobody is
+-- asked about it and no decision changes it.
 --
 -- Each giver pays each beneficiary an equal part of its share of the pot;
 -- what a division leaves goes to the hunter. Nobody pays itself, nor
@@ -50,11 +61,14 @@ local MAX_GOLD = Records.MAX_COPPER
 
 local index = {}                  -- guid -> { [seq] = record }, every bounty record of the journals held
 local indexed = false
+local targetKills = {}            -- guid -> { [seq] = record }, the kills of priced targets the journals hold
+local killsIndexed = false        -- targetKills holds those of every target priced so far
+local waiting = false             -- after login, until the journals' aggregates are made (StatsWarmed)
 local dirty = true
 local state                       -- what the journals say, worked out (see Build)
 local targets = {}                -- tail -> true, every target ever priced: their kills matter
 local changeDue = false
-local expiryToken                 -- the timer due when the next open bounty runs out
+local expiryToken                 -- the timer due when a bounty runs out, or a filled one leaves its view
 
 --------------------------------------------------------------------------------
 -- Who
@@ -116,19 +130,82 @@ local function Note(guid, seq, record)
 	end
 	if list[seq] == record then return false end
 	list[seq] = record
-	if record.type == "O" and record.ttail then targets[record.ttail] = true end
+	if record.type == "O" and record.ttail then
+		-- A head priced for the first time: its kills, of before too, are
+		-- looked for in every journal at the next look.
+		if not targets[record.ttail] then killsIndexed = false end
+		targets[record.ttail] = true
+	end
 	return true
 end
 
-local function IndexAuthor(guid)
-	index[guid] = nil
-	Records.Each(guid, function(record, _, seq) Note(guid, seq, record) end)
+-- One kill of a priced target, kept by its journal and seq.
+local function NoteKill(guid, seq, record)
+	if not (record and record.type == "K" and record.vtail and targets[record.vtail]) then return false end
+	local list = targetKills[guid]
+	if not list then
+		list = {}
+		targetKills[guid] = list
+	end
+	list[seq] = record
+	return true
 end
 
+-- The bounty lines of a journal, told by their first letters ("O1;" and
+-- the like) before anything is decoded: the kills and deaths that make
+-- most of a journal are skipped as text.
+local KIND_OF_FIRST = {}
+for _, kind in pairs(Records.BOUNTY) do KIND_OF_FIRST[kind:byte(1)] = kind .. ";" end
+
+local function IndexAuthor(guid)
+	index[guid] = nil
+	Records.EachText(guid, function(text, seq)
+		local prefix = KIND_OF_FIRST[text:byte(1)]
+		if prefix and text:sub(1, 3) == prefix then Note(guid, seq, Records.Decode(text)) end
+	end)
+end
+
+-- The kills of priced targets in one journal: a kill line's victim is read
+-- from its text (the sixth field), and only a target's kill is decoded.
+local KILL_VICTIM = "^K1;[^;]*;[^;]*;[^;]*;[^;]*;([^;]*);"
+local function IndexKills(guid)
+	targetKills[guid] = nil
+	Records.EachText(guid, function(text, seq)
+		if text:byte(1) == 75 and text:sub(1, 3) == "K1;" then          -- "K"
+			local tail = text:match(KILL_VICTIM)
+			if tail and targets[tail] then NoteKill(guid, seq, Records.Decode(text)) end
+		end
+	end)
+end
+
+-- One line added to a journal, read the same way.
+local function IndexLine(guid, seq)
+	local text = Records.Line(guid, seq)
+	if not text then return end
+	local prefix = KIND_OF_FIRST[text:byte(1)]
+	if prefix and text:sub(1, 3) == prefix then
+		Note(guid, seq, Records.Decode(text))
+	elseif text:byte(1) == 75 and text:sub(1, 3) == "K1;" then
+		local tail = text:match(KILL_VICTIM)
+		if tail and targets[tail] then NoteKill(guid, seq, Records.Decode(text)) end
+	end
+end
+
+local function IndexAllKills()
+	targetKills = {}
+	for guid in pairs(ns.db.authors) do IndexKills(guid) end
+	killsIndexed = true
+end
+
+-- Every journal's bounty lines first (they say the targets), then their
+-- targets' kills.
 local function IndexAll()
 	index, targets = {}, {}
 	for guid in pairs(ns.db.authors) do IndexAuthor(guid) end
+	IndexAllKills()
 	indexed = true
+	-- The pages the warm-up unpacked were held for this index (Records).
+	if not waiting then Records.ReleasePages() end
 end
 
 local function Changed()
@@ -151,10 +228,9 @@ end
 local function Deaths(scope)
 	local byTarget = {}
 	if next(targets) == nil then return {} end
+	if not killsIndexed then IndexAllKills() end
 	for guid in pairs(scope) do
-		local agg = ns.Stats.AuthorAggregate(guid)
-		for _, item in ipairs(agg.kills) do
-			local record = item.record
+		for seq, record in pairs(targetKills[guid] or {}) do
 			local tail = record.vtail
 			if tail and targets[tail] and record.bucket == "w" and record.how ~= "bg" and not record.backfill then
 				local list = byTarget[tail]
@@ -162,7 +238,7 @@ local function Deaths(scope)
 					list = {}
 					byTarget[tail] = list
 				end
-				list[#list + 1] = { author = Util.Tail(guid), seq = item.seq, t = record.t, how = record.how, record = record }
+				list[#list + 1] = { author = Util.Tail(guid), seq = seq, t = record.t, how = record.how, record = record }
 			end
 		end
 	end
@@ -248,6 +324,73 @@ local function NewBounty(author, seq, record)
 	}
 end
 
+-- Whether a character is paid by a death: one of the journals that hold it
+-- is its own player's.
+local function Benefits(death, tail)
+	for _, kill in ipairs(death.kills) do
+		if SamePlayer(kill.author, tail) then return true end
+	end
+	return false
+end
+
+-- Whether a death is the poster's own kill on a bounty of the poster's gold
+-- alone, or none: it does nothing, the bounty stays (1.0.11, the user's word).
+local function PosterOwn(death, bounty)
+	for _, kill in ipairs(death.kills) do
+		if not SamePlayer(kill.author, bounty.poster) then return false end
+	end
+	for giver in pairs(bounty.pot) do
+		if not SamePlayer(giver, bounty.poster) then return false end
+	end
+	return true
+end
+
+-- Whether the journals that hold a death are two players' at least: two
+-- characters of one player are one word.
+local function TwoPlayers(death)
+	local first = death.kills[1].author
+	for position = 2, #death.kills do
+		if not SamePlayer(death.kills[position].author, first) then return true end
+	end
+	return false
+end
+
+-- How sure a death is for the bounty it fills, with what came at or after
+-- the post only (1.0.11): a decision that names this bounty, written after
+-- the death by its poster or a herald who is not paid by it (a herald's
+-- over the poster's, the latest of each kind); else witnessed by another
+-- player's journal, or a witness written at or after the post by a player
+-- it does not pay; else alone. Returns the level, the witness, and when a
+-- validation was written.
+local function Judge(death, bounty)
+	local witness
+	local second = TwoPlayers(death)
+	if not second then
+		for _, event in ipairs(death.witnesses) do
+			if event.t >= bounty.posted and not Benefits(death, event.author) then
+				witness = event.author
+				break
+			end
+		end
+	end
+	local heraldDecision, heraldAt, posterDecision, posterAt
+	for _, event in ipairs(death.decisions) do
+		local record = event.record
+		if record.id == bounty.id and event.t >= death.t and not Benefits(death, event.author) then
+			if HeraldTail(event.author) then
+				heraldDecision, heraldAt = record.v, event.t
+			elseif event.author == bounty.poster then
+				posterDecision, posterAt = record.v, event.t
+			end
+		end
+	end
+	local decision = heraldDecision or posterDecision
+	if decision == "x" then return "contested", witness end
+	if decision == "v" then return "validated", witness, heraldDecision and heraldAt or posterAt end
+	if second or witness then return "witnessed", witness end
+	return "alone"
+end
+
 -- Whether a payer has owed gold for longer than the guild accepts, at a time.
 local function Late(debts, tail, at)
 	for _, debt in ipairs(debts[tail] or {}) do
@@ -278,56 +421,31 @@ local function Build()
 			end
 		end
 	end
-	-- The deaths, and how sure each one is.
+	-- The deaths, each with the witnesses and the decisions that may back
+	-- it: which of them count depends on the bounty it fills (Judge).
+	local byTime = function(a, b)
+		if a.t ~= b.t then return a.t < b.t end
+		if a.author ~= b.author then return a.author < b.author end
+		return a.seq < b.seq
+	end
+	table.sort(witnesses, byTime)
+	table.sort(decisions, byTime)
 	local deaths = Deaths(scope)
 	local deathsByKey = {}
 	for _, death in ipairs(deaths) do
 		for key in pairs(death.keys) do deathsByKey[key] = death end
-		death.witnessed = #death.kills >= 2
-		if not death.witnessed then
-			for _, witness in ipairs(witnesses) do
-				local record = witness.record
-				if record.ttail == death.target and math.abs(record.t - death.t) <= Bounty.WITNESS_WINDOW and not death.by[witness.author] then
-					death.witnessed = true
-					death.witness = witness.author
-					break
-				end
+		death.witnesses, death.decisions = {}, {}
+		for _, witness in ipairs(witnesses) do
+			local record = witness.record
+			if record.ttail == death.target and math.abs(record.t - death.t) <= Bounty.WITNESS_WINDOW and not death.by[witness.author] then
+				death.witnesses[#death.witnesses + 1] = witness
 			end
-		end
-	end
-	-- Decisions: by the poster of the bounty they name, or a herald. A
-	-- herald's beats the poster's; the latest of each kind wins.
-	table.sort(decisions, function(a, b)
-		if a.t ~= b.t then return a.t < b.t end
-		if a.author ~= b.author then return a.author < b.author end
-		return a.seq < b.seq
-	end)
-	for _, event in ipairs(decisions) do
-		local record = event.record
-		local death = ClaimKey(deathsByKey, record.ctail, record.cseq)
-		local poster = SplitId(record.id)
-		if death then
-			local herald = HeraldTail(event.author)
-			if herald then
-				death.heraldDecision, death.heraldBy, death.heraldAt = record.v, event.author, event.t
-			elseif event.author == poster then
-				death.posterDecision, death.posterAt = record.v, event.t
-			end
-		end
-	end
-	for _, death in ipairs(deaths) do
-		local decision = death.heraldDecision or death.posterDecision
-		if decision == "x" then
-			death.level = "contested"
-		elseif decision == "v" then
-			death.level = "validated"
-			death.validatedAt = death.heraldDecision and death.heraldAt or death.posterAt
-		elseif death.witnessed then
-			death.level = "witnessed"
-		else
-			death.level = "alone"
 		end
 		events[#events + 1] = { t = death.t, death = death, order = 1 }
+	end
+	for _, event in ipairs(decisions) do
+		local death = ClaimKey(deathsByKey, event.record.ctail, event.record.cseq)
+		if death then death.decisions[#death.decisions + 1] = event end
 	end
 	-- Then everything in the order it happened.
 	table.sort(events, function(a, b)
@@ -357,24 +475,31 @@ local function Build()
 		if event.death then
 			local death = event.death
 			local bounty = open[death.target]
-			if bounty and death.t >= bounty.posted and death.level ~= "contested" then
-				local last = bounty.claims[#bounty.claims]
-				if bounty.mode ~= "k" or not last or death.t - last.t >= Bounty.EACH_GAP then
-					local claim = {
-						key = death.key, ctail = death.ctail, cseq = death.cseq, t = death.t, bounty = bounty,
-						number = #bounty.claims + 1, level = death.level, hunter = death.hunter, witness = death.witness,
-						pot = Copy(bounty.pot), beneficiaries = {},
-					}
-					for _, kill in ipairs(death.kills) do
-						claim.beneficiaries[#claim.beneficiaries + 1] = { tail = kill.author, how = kill.how, hunter = kill.author == death.hunter }
-					end
-					claim.hunterOrFirst = death.hunter or death.kills[1].author
-					if claim.level == "witnessed" then
+			local last = bounty and bounty.claims[#bounty.claims]
+			-- Only after the post; the poster's own kill on a bounty of his
+			-- gold alone does nothing (1.0.11).
+			if bounty and death.t >= bounty.posted and not PosterOwn(death, bounty)
+				and (bounty.mode ~= "k" or not last or death.t - last.t >= Bounty.EACH_GAP) then
+				local claim = {
+					key = death.key, ctail = death.ctail, cseq = death.cseq, t = death.t, bounty = bounty,
+					number = #bounty.claims + 1, hunter = death.hunter, pot = Copy(bounty.pot), beneficiaries = {},
+				}
+				for _, kill in ipairs(death.kills) do
+					claim.beneficiaries[#claim.beneficiaries + 1] = { tail = kill.author, how = kill.how, hunter = kill.author == death.hunter }
+				end
+				claim.hunterOrFirst = death.hunter or death.kills[1].author
+				claim.owed = Owed(claim)
+				-- Nothing owed (a bounty for honour): nothing at stake, nobody
+				-- is asked about it and no decision changes it (1.0.11).
+				local level, witness, validatedAt = "free", nil, nil
+				if #claim.owed > 0 then level, witness, validatedAt = Judge(death, bounty) end
+				if level ~= "contested" then
+					claim.level, claim.witness = level, witness
+					if level == "witnessed" then
 						claim.dueAt = death.t
-					elseif claim.level == "validated" then
-						claim.dueAt = death.validatedAt or death.t
+					elseif level == "validated" then
+						claim.dueAt = validatedAt or death.t
 					end
-					claim.owed = Owed(claim)
 					for _, debt in ipairs(claim.owed) do
 						debts[debt.from] = debts[debt.from] or {}
 						table.insert(debts[debt.from], debt)
@@ -463,12 +588,24 @@ local function Build()
 	for _, bounty in pairs(open) do
 		if bounty.ends and (not nextEnd or bounty.ends < nextEnd) then nextEnd = bounty.ends end
 	end
-	state = { at = now, bounties = bounties, open = open, list = list, debts = debts, claims = claimsByKey, refused = refused, nextEnd = nextEnd }
+	-- And the next filled bounty to leave the "Filled" view (1.0.11): what
+	-- shows it is told then (BountiesChanged). A debt that turns unpaid
+	-- shows nowhere as such: every view treats it as owed.
+	local wake = nextEnd
+	for _, bounty in ipairs(list) do
+		local leaves = bounty.status == "filled" and bounty.closedAt and bounty.closedAt + Bounty.FILLED_KEEP
+		if leaves and leaves > now and (not wake or leaves < wake) then wake = leaves end
+	end
+	state = {
+		at = now, bounties = bounties, open = open, list = list, debts = debts, claims = claimsByKey, deaths = deathsByKey, refused = refused,
+		nextEnd = nextEnd,
+	}
 	dirty = false
-	if nextEnd then
+	expiryToken = nil
+	if wake then
 		local token = {}
 		expiryToken = token
-		Util.After(math.max(1, nextEnd - now + 1), "bounty-expiry", function()
+		Util.After(math.max(1, wake - now + 1), "bounty-expiry", function()
 			if expiryToken == token then Changed() end
 		end)
 	end
@@ -644,7 +781,6 @@ end
 -- poster and the heralds), open bounties, for the tab's count.
 function Bounty.Attention()
 	local s = State()
-	local me = Identity.me.tail
 	local toPay, toValidate = 0, 0
 	local now = Now()
 	for tail, list in pairs(s.debts) do
@@ -655,12 +791,9 @@ function Bounty.Attention()
 			end
 		end
 	end
-	local herald = me and HeraldTail(me)
 	for _, bounty in pairs(s.bounties) do
-		if herald or Bounty.Mine(bounty.poster) then
-			for _, claim in ipairs(bounty.claims) do
-				if claim.level == "alone" then toValidate = toValidate + 1 end
-			end
+		for _, claim in ipairs(bounty.claims) do
+			if claim.level == "alone" and Bounty.MayDecideClaim(claim) then toValidate = toValidate + 1 end
 		end
 	end
 	return { toPay = toPay, toValidate = toValidate, open = #Bounty.List("open") }
@@ -701,6 +834,43 @@ function Bounty.MayDecide(bounty)
 	return me ~= nil and (me == bounty.poster or HeraldTail(me))
 end
 
+-- Whether the character played may validate or contest this claim (1.0.11):
+-- as MayDecide, but never on a kill that pays one of its own characters or
+-- its player, and never on one with nothing at stake, which nobody is asked
+-- about.
+function Bounty.MayDecideClaim(claim)
+	if type(claim) ~= "table" or claim.level == "free" or not Bounty.MayDecide(claim.bounty) then return false end
+	local me = Identity.me.tail
+	for _, person in ipairs(claim.beneficiaries or {}) do
+		if Bounty.Mine(person.tail) or SamePlayer(person.tail, me) then return false end
+	end
+	return true
+end
+
+-- The claim as the journals say it now, for one taken earlier (a window, a
+-- line drawn a while ago): the same death filling the same bounty, or nil
+-- when it fills nothing any more. A journal or a profile come since may
+-- have changed who it pays, how sure it is, or whether it counts at all.
+function Bounty.Current(claim)
+	if type(claim) ~= "table" or type(claim.bounty) ~= "table" then return nil end
+	local s = State()
+	local current = s.claims[claim.key]
+	if not current and s.deaths and claim.ctail and claim.cseq then
+		-- An earlier kill of the same death came in: the death has a new key.
+		local death = s.deaths[claim.ctail .. "." .. claim.cseq]
+		current = death and s.claims[death.key]
+	end
+	if not current or current.bounty.id ~= claim.bounty.id then return nil end
+	return current
+end
+
+-- Whether a claim still asks this character's word, as its window does:
+-- alone now, and the character's to decide.
+function Bounty.Asks(claim)
+	local current = Bounty.Current(claim)
+	return current ~= nil and current.level == "alone" and Bounty.MayDecideClaim(current)
+end
+
 --------------------------------------------------------------------------------
 -- Writing
 --------------------------------------------------------------------------------
@@ -727,7 +897,10 @@ local function Copper(value)
 end
 
 -- Puts a price on a target's head, or changes the price the character put
--- on it, or gives to the pot when another member's bounty is open on it.
+-- on it, or gives to the pot when another member's bounty is open on it;
+-- never when another character of this account or player put it: that
+-- character changes it (1.0.11), from here it would be a share of the
+-- whole price on top of it ("poster").
 -- target: { tail, name, class, race, level, sex }. Returns the bounty's id
 -- (nil while the journal holds the record back) or nothing and why.
 function Bounty.Post(target, copper, days, mode, max, note)
@@ -754,7 +927,9 @@ function Bounty.Post(target, copper, days, mode, max, note)
 	if mode ~= "1" and mode ~= "k" then return nil, "mode" end
 	if mode == "k" and not Records.BOUNTY_MAX[max] then return nil, "max" end
 	local open = Bounty.ForTarget(target.tail)
-	if open and open.poster ~= Identity.me.tail then
+	local me = Identity.me.tail
+	if open and open.poster ~= me then
+		if Bounty.Mine(open.poster) or SamePlayer(open.poster, me) then return nil, "poster" end
 		local ok, why = Bounty.Share(open.id, copper)
 		if not ok then return nil, why end
 		return open.id
@@ -797,10 +972,12 @@ function Bounty.Withdraw(id)
 	return seq ~= nil, why
 end
 
--- Validates (v) or contests (x) a claim.
+-- Validates (v) or contests (x) a claim, as it stands when the button is
+-- clicked, not as it was when its window or its line was drawn (1.0.11).
 function Bounty.Decide(claim, decision)
 	if decision ~= "v" and decision ~= "x" then return nil, "decision" end
-	if not claim or not Bounty.MayDecide(claim.bounty) then return nil, "right" end
+	claim = Bounty.Current(claim)
+	if not claim or not Bounty.MayDecideClaim(claim) then return nil, "right" end
 	if claim.demo then
 		claim.level = decision == "v" and "validated" or "contested"
 		claim.dueAt = decision == "v" and Now() or nil
@@ -899,10 +1076,11 @@ local function Tell()
 		end
 		for _, claim in ipairs(bounty.claims) do
 			local ckey = "c:" .. claim.key
+			local fresh = claim.t >= since and now - claim.t < Bounty.TOLD_MAX_AGE
 			if not told[ckey] then
 				told[ckey] = now
-				if claim.t >= since and now - claim.t < Bounty.TOLD_MAX_AGE then ns.Fire("BountyFeed", "filled", claim) end
-				if claim.t >= since and now - claim.t < Bounty.TOLD_MAX_AGE then
+				if fresh then ns.Fire("BountyFeed", "filled", claim) end
+				if fresh then
 					local mine
 					for _, person in ipairs(claim.beneficiaries) do
 						if Bounty.Mine(person.tail) then mine = person end
@@ -917,12 +1095,20 @@ local function Tell()
 					elseif funded then
 						ns.Fire("BountyTargetDown", claim)
 					end
-					-- A claim alone, for its poster and the heralds: a window
-					-- that says what should make one doubt, to validate or contest.
-					if claim.level == "alone" and not mine and Bounty.MayDecide(bounty) then
-						ns.Fire("ClaimToValidate", { claim = claim, doubts = Bounty.Doubts(claim) })
-					end
 				end
+			end
+			-- A claim alone, for its poster and the heralds not paid by it: a
+			-- window that says what should make one doubt, to validate or
+			-- contest. As soon as it is alone (1.0.11): when first heard, or
+			-- later, when a journal or a profile come since makes it so (heard
+			-- free or witnessed first). Once while it stays alone; again if it
+			-- is alone again after it was not. None when nothing is at stake.
+			local akey = "a:" .. claim.key
+			if claim.level ~= "alone" then
+				told[akey] = nil
+			elseif not told[akey] and fresh and Bounty.MayDecideClaim(claim) then
+				told[akey] = now
+				ns.Fire("ClaimToValidate", { claim = claim, doubts = Bounty.Doubts(claim) })
 			end
 		end
 	end
@@ -933,8 +1119,27 @@ local function Tell()
 end
 
 ns.Hook("BountiesChanged", function()
-	if ns.db and Identity.RosterKnown() then Tell() end
+	if ns.db and Identity.RosterKnown() and not waiting then Tell() end
 end)
+
+-- After login the bounties wait for the journals' aggregates, made a slice
+-- at a time (Stats): their packed pages are unpacked by then, and the first
+-- index of the bounties costs a few milliseconds instead of a long frame.
+-- What asks for the bounties meanwhile has them made at once.
+function Bounty.Waiting()
+	return waiting
+end
+
+local function Ready()
+	if not waiting then return end
+	waiting = false
+	-- Indexed already (asked for meanwhile): the pages held for it can go.
+	if indexed then Records.ReleasePages() end
+	Changed()
+	ns.Fire("BountiesReady")
+end
+
+ns.Hook("StatsWarmed", Ready)
 
 --------------------------------------------------------------------------------
 -- Wiring
@@ -942,20 +1147,38 @@ end)
 
 ns.Hook("RecordAdded", function(guid, seq, _, record)
 	if Note(guid, seq, record) then Changed() end
-	if record and record.type == "K" and record.vtail and targets[record.vtail] then Changed() end
+	if NoteKill(guid, seq, record) then Changed() end
 end)
 
-ns.Hook("RecordStored", function(guid, seq, record)
+ns.Hook("RecordStored", function(guid, seq, record, _, replaced)
+	-- A line replaced by its author's copy may be anything now: the journal
+	-- is read again for its bounty lines and its targets' kills.
+	if replaced and indexed then
+		IndexAuthor(guid)
+		IndexKills(guid)
+		Changed()
+		return
+	end
 	if Note(guid, seq, record) then Changed() end
-	if record and record.type == "K" and record.vtail and targets[record.vtail] then Changed() end
+	if NoteKill(guid, seq, record) then Changed() end
 end)
 
-ns.Hook("JournalChanged", function(guid)
-	if indexed then IndexAuthor(guid) end
+-- A page that only added lines (seqs): those lines are read. Anything else
+-- (a purge, a repair, a line replaced): the whole journal.
+ns.Hook("JournalChanged", function(guid, seqs)
+	if indexed and type(seqs) == "table" then
+		for _, seq in ipairs(seqs) do IndexLine(guid, seq) end
+	elseif indexed then
+		IndexAuthor(guid)
+		IndexKills(guid)
+	end
 	Changed()
 end)
 
 ns.Hook("RosterUpdated", Changed)
+-- A profile says which player a character is: who pays whom, the poster's
+-- own kill and who may decide all read it, and the names shown.
+ns.Hook("ProfileChanged", Changed)
 ns.Hook("GuildChanged", function()
 	indexed = false
 	Changed()
@@ -964,8 +1187,13 @@ end)
 ns.Hook("Login", function()
 	indexed = false
 	dirty = true
-	-- Once the roster says who the members are, what came in meanwhile is told.
-	Util.After(15, "bounty-login", Changed)
+	waiting = true
+	-- Once the roster says who the members are, what came in meanwhile is
+	-- told; by then at the latest, waiting or not.
+	Util.After(15, "bounty-login", function()
+		Ready()
+		Changed()
+	end)
 end)
 
 ns.Hook("Debug", function()

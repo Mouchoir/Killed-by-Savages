@@ -724,7 +724,7 @@ local function GuildDefault()
 		ns.Count("killfeed.guildDefault")
 	end
 end
-ns.Hook("RosterUpdated", GuildDefault)
+ns.Hook("RosterRead", GuildDefault)
 
 local function ChatSetup()
 	setups = setups + 1

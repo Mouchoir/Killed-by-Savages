@@ -104,9 +104,11 @@ Records.BOUNTY_MAX = { [3] = true, [5] = true, [10] = true }
 Records.MAX_COPPER = 1000 * 10000   -- a thousand gold
 Records.NOTE_MAX = 80               -- bytes of a bounty's note
 
--- Decoded records, by their text. Kept for the session on purpose: the
--- stats hold the same tables for as long as they hold a journal's numbers.
-local decoded = {}
+-- Decoded records, by their text, for as long as something holds them (the
+-- bounties' index, a row on screen): the stats keep no record, only what
+-- their lists read, and a record is decoded again when asked for. Held for
+-- the whole session, the history decoded was most of the addon's memory.
+local decoded = setmetatable({}, { __mode = "v" })
 
 -- A number, or nothing: neither a NaN nor an infinity ever leaves here.
 local function Num(text)
@@ -746,10 +748,20 @@ end
 --
 -- A page of 200 records that is complete and old is kept as one deflated
 -- string instead of 200 entries: the SavedVariables stay small and the
--- game loads them faster. Packed pages are unpacked on demand and cached.
+-- game loads them faster. A packed page is unpacked when read, and kept
+-- while something reads it (a walk of its journal, a row on screen): kept
+-- for the whole session, the pages held the old history unpacked again.
+-- After login the stats' warm-up unpacks every page a slice at a time and
+-- the bounties' first index reads them all right after: the pages unpacked
+-- until then stay until that index is made (Records.ReleasePages), or a
+-- minute after the warm-up at most, so it never unpacks them again in one
+-- frame. A packed page never changes: what is kept of it is never stale.
 --------------------------------------------------------------------------------
 
-local unpacked = setmetatable({}, { __mode = "k" })   -- author -> { [page] = { [seq] = text } }
+local unpacked = setmetatable({}, { __mode = "k" })   -- author -> { [page] = { [seq] = text } }, a page kept while read
+local PAGE_CACHE = { __mode = "v" }
+local heldPages = {}                                  -- the pages unpacked since login, until ReleasePages
+local RELEASE_AFTER = 60                              -- seconds after the warm-up, whatever the bounties do
 
 local function PageOf(seq)
 	return math.floor((seq - 1) / Records.PAGE) + 1
@@ -769,24 +781,49 @@ function Records.UnpackPage(author, page)
 	local packed = author.pages and author.pages[page]
 	if not packed then return nil end
 	local cache = unpacked[author]
-	if cache and cache[page] then return cache[page] end
+	local lines = cache and cache[page]
+	if lines then return lines end
 	local deflate = LibDeflate()
 	if not deflate then return nil end
 	local raw = deflate:DecodeForPrint(packed)
 	local text = raw and deflate:DecompressDeflate(raw)
 	if not text then return nil end
-	local lines = {}
+	lines = {}
 	for line in (text .. "\n"):gmatch("(.-)\n") do
 		if line ~= "" then
 			local seq = tonumber(line:match("^%a%d+;(%d+);"))
 			if seq then lines[seq] = line end
 		end
 	end
-	cache = cache or {}
+	if not cache then
+		cache = setmetatable({}, PAGE_CACHE)
+		unpacked[author] = cache
+	end
 	cache[page] = lines
-	unpacked[author] = cache
+	if heldPages then heldPages[#heldPages + 1] = lines end
+	ns.Count("records.unpacked")
 	return lines
 end
+
+-- Whether a packed page is unpacked already (a lookup, nothing unpacked).
+function Records.Unpacked(author, page)
+	local cache = unpacked[author]
+	return cache ~= nil and cache[page] ~= nil
+end
+
+-- The login's walks are done: a page unpacked from now on is kept only
+-- while something reads it, and those held so far go when nothing does.
+function Records.ReleasePages()
+	heldPages = nil
+end
+
+ns.Hook("Login", function()
+	heldPages = heldPages or {}
+end)
+
+ns.Hook("StatsWarmed", function()
+	Util.After(RELEASE_AFTER, "records-release", Records.ReleasePages)
+end)
 
 -- The raw deflated bytes of a packed page, for Sync to re-encode for the
 -- addon channel without inflating it.
@@ -821,12 +858,14 @@ end
 local SPARSE_SLACK = 1000
 local function EachSparse(author, head, fn)
 	ns.Count("records.walkedSparse")
-	local seqs = {}
+	local seqs, reading = {}, {}
 	for seq in pairs(author.log) do
 		if type(seq) == "number" and seq <= head then seqs[#seqs + 1] = seq end
 	end
+	-- Its pages are held for the walk: read twice, unpacked once.
 	for page in pairs(author.pages or {}) do
 		local lines = Records.UnpackPage(author, page)
+		reading[page] = lines
 		for seq in pairs(lines or {}) do
 			if seq <= head and not author.log[seq] then seqs[#seqs + 1] = seq end
 		end
@@ -836,22 +875,28 @@ local function EachSparse(author, head, fn)
 		local seq = seqs[index]
 		local text = author.log[seq]
 		if not text then
-			local lines = Records.UnpackPage(author, PageOf(seq))
+			local lines = reading[PageOf(seq)]
 			text = lines and lines[seq]
 		end
-		local record = text and Records.Decode(text)
-		if record then fn(record, text, seq) end
+		if text then fn(text, seq) end
 	end
 end
 
--- Every record of an author, decoded, in seq order (holes skipped). Page
--- by page: a packed page is unpacked once, and each seq costs one lookup.
-function Records.Each(guid, fn)
+-- Whether a journal is walked by what it holds rather than seq by seq.
+function Records.Sparse(author)
+	return (author.head or 0) > (author.count or 0) * 4 + SPARSE_SLACK
+end
+
+-- Every record of an author as its line, in seq order (holes skipped), not
+-- decoded: fn(text, seq). Page by page: a packed page is unpacked once, and
+-- each seq costs one lookup. For what wants some kinds only, told apart by
+-- the line's first letters.
+function Records.EachText(guid, fn)
 	local author = ns.db.authors[guid]
 	if not author then return end
 	local head = author.head or 0
 	if head < 1 then return end
-	if head > (author.count or 0) * 4 + SPARSE_SLACK then return EachSparse(author, head, fn) end
+	if Records.Sparse(author) then return EachSparse(author, head, fn) end
 	local log, pages, size = author.log, author.pages, Records.PAGE
 	for page = 1, PageOf(head) do
 		local packed = pages and pages[page] and Records.UnpackPage(author, page) or nil
@@ -859,13 +904,18 @@ function Records.Each(guid, fn)
 		if last > head then last = head end
 		for seq = (page - 1) * size + 1, last do
 			local text = log[seq] or (packed and packed[seq])
-			if text then
-				local record = decoded[text]
-				if record == nil then record = Records.Decode(text) end
-				if record then fn(record, text, seq) end
-			end
+			if text then fn(text, seq) end
 		end
 	end
+end
+
+-- Every record of an author, decoded, in seq order (holes skipped).
+function Records.Each(guid, fn)
+	Records.EachText(guid, function(text, seq)
+		local record = decoded[text]
+		if record == nil then record = Records.Decode(text) end
+		if record then fn(record, text, seq) end
+	end)
 end
 
 -- The head and the count of a journal, from what it holds: after a purge,

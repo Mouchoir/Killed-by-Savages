@@ -140,11 +140,36 @@ function Identity.RequestRoster()
 	end
 end
 
+-- What a roster read changed: whether anything but who is online (a
+-- member in or out, a name, a GUID, a rank, a level, a class), and whether
+-- who is online did.
+local function RosterChanges(old, new)
+	local changed, online = false, false
+	for canon, entry in pairs(new) do
+		local was = old[canon]
+		if not was or was.guid ~= entry.guid or was.name ~= entry.name or was.rankIndex ~= entry.rankIndex
+			or was.rankName ~= entry.rankName or was.level ~= entry.level or was.class ~= entry.class then
+			changed = true
+		elseif was.online ~= entry.online then
+			online = true
+		end
+	end
+	for canon in pairs(old) do
+		if not new[canon] then changed = true end
+	end
+	return changed, online
+end
+
 -- GUILD_ROSTER_UPDATE fires often; the roster is rebuilt at most every few
 -- seconds. An update that comes too soon is not lost: the roster is read
 -- once more when the gap is over, or a member who just joined or logged in
 -- would stay unknown until the client fires the event again.
 -- GetGuildRosterInfo gives the GUID as its 17th return on Forever.
+-- Each read fires RosterRead (what works on a beat: the sync, the guild
+-- log); RosterUpdated only when something but who is online changed (the
+-- bounties, the stats, the board, the podium, the news, the ranks, the
+-- journals in scope), RosterOnline when who is online alone did (the sync's
+-- footer, who has an outdated addon).
 function Identity.UpdateRoster(force)
 	local now = Util.Now()
 	if not force and now - roster.at < ROSTER_MIN_GAP then
@@ -184,11 +209,23 @@ function Identity.UpdateRoster(force)
 			if entry.tail then byTail[entry.tail] = entry end
 		end
 	end
+	local changed, online = RosterChanges(roster.byCanon, byCanon)
+	if count ~= roster.count then changed = true end
 	roster.byCanon, roster.byTail, roster.count = byCanon, byTail, count
 	-- A promotion changes the roster and our own rank together.
 	local guild, rankName, rankIndex = Get(GetGuildInfo, "player")
-	if guild ~= nil and guild ~= SECRET then me.rankName, me.rankIndex = rankName, rankIndex end
-	if ns.Fire then ns.Fire("RosterUpdated") end
+	if guild ~= nil and guild ~= SECRET then
+		if me.rankName ~= rankName or me.rankIndex ~= rankIndex then changed = true end
+		me.rankName, me.rankIndex = rankName, rankIndex
+	end
+	if ns.Fire then
+		ns.Fire("RosterRead")
+		if changed then
+			ns.Fire("RosterUpdated")
+		elseif online then
+			ns.Fire("RosterOnline")
+		end
+	end
 	return true
 end
 
