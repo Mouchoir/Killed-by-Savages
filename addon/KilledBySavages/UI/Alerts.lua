@@ -6,7 +6,7 @@ local _, ns = ...
 -- The alerts
 --
 -- When and where the animations show (spec: dist/design/ui/animations/
--- animations.md, "Les règles communes"). Three families, each in a place of
+-- animations.md, "Les règles communes"). Four families, each in a place of
 -- its own that the player moves and resizes (the placing mode):
 --
 --   the centre banner  one at a time, by priority: a head taken, the nemesis,
@@ -18,8 +18,12 @@ local _, ns = ...
 --   the top band       a head in sight (8 s, the protected Cibler button),
 --                      spotted by a member, in my zone (6 s): one at a time,
 --                      the more urgent first.
---   the windows        camped, a join request, the nameplates question, a
---                      claim to validate: they wait for the end of a fight.
+--   the windows        camped, a join request, the nameplates question: they
+--                      wait for the end of a fight.
+--   the claim card     a claim to validate, for its poster and the heralds
+--                      (1.0.12): small, in the bottom right corner, under the
+--                      game's frames; one at a time, never during a fight
+--                      (hidden as one starts, back after it).
 --
 -- Plus a small card on the side for another member's kill (off by default),
 -- the claw above a bounty target's nameplate, and the stamp of a bounty kill
@@ -68,15 +72,16 @@ Alerts.BAND_SHOWN = { near = 8, seen = 8, zone = 6 }
 Alerts.BAND_FADE = 0.4          -- a band fades out this long as it goes
 Alerts.BAND_WAIT = 30           -- a band waits this long at most
 Alerts.BAND_WAIT_NEAR = 10      -- a head in sight, this long
-Alerts.WINDOW_PRIORITY = { join = 4, claim = 3, camp = 2, plates = 1 }
+Alerts.WINDOW_PRIORITY = { join = 4, camp = 2, plates = 1 }
 Alerts.WINDOWS_WAITING = 5
+Alerts.CLAIMS_WAITING = 5
 Alerts.JOIN_LIFE = 60
 Alerts.SIDE_SHOWN = 4
 Alerts.SIDE_MAX = 3
 Alerts.CLAW_LIFE = 3            -- the claw on a plate, unless the watch says it again
 Alerts.TEST_TARGET_LIFE = 60
 Alerts.SCALE_MIN, Alerts.SCALE_MAX, Alerts.SCALE_STEP = 0.5, 2, 0.05
-Alerts.FAMILIES = { "banner", "band", "window" }
+Alerts.FAMILIES = { "banner", "band", "window", "claim" }
 
 -- The settings each kind of alert follows (ns.Prefs; off when one says no).
 -- Keys Prefs does not know read as on: a switch of its own for each moment
@@ -281,11 +286,24 @@ end
 local EDGE = 8
 Alerts.BANNER_TOP = 73 / 1200
 
+-- The claim card goes in the bottom right corner, CLAIM_EDGE from both
+-- edges, beside the game's action bars: in the middle of the bottom edge,
+-- BARS_WIDTH wide with their gryphons and BARS_TOP high with their second
+-- row (Forever's own bars, measured on a player's screen for 1.0.12). On a
+-- screen too narrow to hold the card beside them, it goes above them.
+Alerts.CLAIM_EDGE = 12
+Alerts.BARS_WIDTH, Alerts.BARS_TOP = 1330, 125
+
 function Alerts.DefaultPlace(family)
-	local _, height = Screen()
-	local _, h = Size(family)
+	local width, height = Screen()
+	local w, h = Size(family)
 	if family == "band" then return 0, height / 2 - EDGE - h / 2, 1 end
 	if family == "banner" then return 0, height / 2 - math.floor(height * Alerts.BANNER_TOP + 0.5) - h / 2, 1 end
+	if family == "claim" then
+		local bottom = Alerts.CLAIM_EDGE
+		if (width - Alerts.BARS_WIDTH) / 2 < w + Alerts.CLAIM_EDGE then bottom = Alerts.BARS_TOP end
+		return math.floor(width / 2 - Alerts.CLAIM_EDGE - w / 2), math.floor(bottom + h / 2 - height / 2), 1
+	end
 	return 0, math.floor(height * 0.08), 1
 end
 
@@ -336,13 +354,17 @@ function Alerts.ApplyPlace(family)
 	return holder.kbsPlace
 end
 
+-- The windows above the game's frames; the claim card under them (open
+-- bags, menus, tooltips), in no hurry. The others in between.
+local STRATA = { window = "DIALOG", claim = "MEDIUM" }
+
 local function Holder(family)
 	local holder = holders[family]
 	if holder then return holder end
 	holder = CreateFrame("Frame", nil, UIParent)
 	local w, h = Size(family)
 	holder:SetSize(w, h)
-	pcall(holder.SetFrameStrata, holder, family == "window" and "DIALOG" or "HIGH")
+	pcall(holder.SetFrameStrata, holder, STRATA[family] or "HIGH")
 	pcall(holder.EnableMouse, holder, false)
 	pcall(holder.SetMovable, holder, true)
 	holder.family = family
@@ -993,33 +1015,6 @@ local function NextWindowSoon()
 	Util.After(Alerts.GAP, "alerts-window-next", NextWindow)
 end
 
--- What a claim's window shows: who claims which head, when, and the doubts.
-local function ClaimData(claim, doubts)
-	local lines = {}
-	for _, key in ipairs(doubts or {}) do
-		if type(key) == "string" then lines[#lines + 1] = L[key] end
-	end
-	return {
-		key = claim.key, claim = claim, hunter = NameOfTail(claim.hunterOrFirst or claim.hunter) or "?",
-		name = type(claim.bounty) == "table" and claim.bounty.name or "?", t = claim.t, doubts = lines,
-	}
-end
-
--- A claim's window lasts while its claim still asks this character's word
--- (Bounty.Asks, 1.0.11), and shows the claim as it stands: a journal or a
--- profile come since may have made it witnessed, decided, free, or one that
--- pays this player, or changed its doubts. False for one that has no reason
--- to be any more; the Tests panel's are left as they are.
-local function ClaimStands(item)
-	if item.kind ~= "claim" or item.test then return true end
-	local Bounty = ns.Bounty
-	if not (Bounty and Util.Fn(Bounty.Asks) and Util.Fn(Bounty.Current)) then return true end
-	if not Bounty.Asks(item.data.claim) then return false end
-	local claim = Bounty.Current(item.data.claim)
-	item.data = ClaimData(claim, Util.Fn(Bounty.Doubts) and Bounty.Doubts(claim) or nil)
-	return true
-end
-
 local function EndWindow()
 	local entry = window
 	if not entry then return end
@@ -1069,7 +1064,7 @@ NextWindow = function()
 	local now, world = Clock(), InWorld()
 	for index = #windowQueue, 1, -1 do
 		local item = windowQueue[index]
-		if (item.expires and item.expires <= now) or not ClaimStands(item) then table.remove(windowQueue, index) end
+		if item.expires and item.expires <= now then table.remove(windowQueue, index) end
 	end
 	local best, bestIndex
 	for index, item in ipairs(windowQueue) do
@@ -1158,11 +1153,6 @@ function Alerts.WindowAction(entry, action)
 		end
 		ns.Print(L.ALERT_PLATES_DONE:format(distance))
 		EndWindow()
-	elseif kind == "claim" and (action == "validate" or action == "contest") then
-		if ns.Bounty and Util.Fn(ns.Bounty.Decide) and data.claim then
-			Util.Guard("alerts-decide", ns.Bounty.Decide, data.claim, action == "validate" and "v" or "x")
-		end
-		EndWindow()
 	else
 		EndWindow()
 	end
@@ -1176,6 +1166,144 @@ function Alerts.OnSecureClick(which)
 	elseif which == "invite" and window and window.secure == "invite" then
 		EndWindow()
 	end
+end
+
+--------------------------------------------------------------------------------
+-- The claim card (1.0.12)
+--
+-- A claim to validate, for its poster and the heralds (ClaimToValidate):
+-- one card at a time, in a place of its own (the bottom right corner by
+-- default), out of combat and in the world. A fight hides the card shown at
+-- once: it waits first in line and comes back after the fight, without its
+-- sound. Valider and Contester decide the claim of now; the Bounties tab of
+-- the board offers the same for every claim.
+--------------------------------------------------------------------------------
+
+local claimQueue = {}            -- cards waiting, the oldest first: { kind, data, seq, test }
+local claimCard                  -- the card shown: { kind, item, data, view }
+local NextClaim
+
+local function NextClaimSoon()
+	Util.After(Alerts.GAP, "alerts-claim-next", NextClaim)
+end
+
+-- The doubts of a claim (keys of the strings DOUBT_*), each as a sentence
+-- and in a few words for the card.
+local function DoubtLines(keys)
+	local full, short = {}, {}
+	for _, key in ipairs(keys or {}) do
+		if type(key) == "string" then
+			full[#full + 1] = L[key]
+			short[#short + 1] = L[key .. "_SHORT"]
+		end
+	end
+	return full, short
+end
+
+-- What a claim's card shows: who claims which head, when, and the doubts.
+local function ClaimData(claim, doubts)
+	local full, short = DoubtLines(doubts)
+	return {
+		key = claim.key, claim = claim, hunter = NameOfTail(claim.hunterOrFirst or claim.hunter) or "?",
+		name = type(claim.bounty) == "table" and claim.bounty.name or "?", t = claim.t, doubts = full, short = short,
+	}
+end
+
+-- A claim's card lasts while its claim still asks this character's word
+-- (Bounty.Asks, 1.0.11), and shows the claim as it stands: a journal or a
+-- profile come since may have made it witnessed, decided, free, or one that
+-- pays this player, or changed its doubts. False for one that has no reason
+-- to be any more; the Tests panel's are left as they are.
+local function ClaimStands(item)
+	if item.test then return true end
+	local Bounty = ns.Bounty
+	if not (Bounty and Util.Fn(Bounty.Asks) and Util.Fn(Bounty.Current)) then return true end
+	if not Bounty.Asks(item.data.claim) then return false end
+	local claim = Bounty.Current(item.data.claim)
+	item.data = ClaimData(claim, Util.Fn(Bounty.Doubts) and Bounty.Doubts(claim) or nil)
+	return true
+end
+
+local function EndClaim()
+	local entry = claimCard
+	if not entry then return end
+	claimCard = nil
+	entry.view:Hide()
+	NextClaimSoon()
+end
+
+-- The card shown goes back to wait, first in line: a fight, the placing, an
+-- instance.
+local function ShelveClaim()
+	local entry = claimCard
+	if not entry then return end
+	claimCard = nil
+	entry.view:Hide()
+	table.insert(claimQueue, 1, entry.item)
+end
+
+local function ShowClaim(item)
+	local view = Views().Get("claim", Holder("claim"))
+	local entry = { kind = "claim", item = item, data = item.data, view = view }
+	claimCard = entry
+	view.onAction = function(action) Alerts.ClaimAction(entry, action) end
+	view:Show(item.data)
+	-- Its sound once, not again when it comes back after a fight.
+	if not item.heard then
+		item.heard = true
+		Alerts.Sound("claim")
+	end
+end
+
+NextClaim = function()
+	if claimCard or placing or InCombat() then return end
+	local world = InWorld()
+	for index = #claimQueue, 1, -1 do
+		if not ClaimStands(claimQueue[index]) then table.remove(claimQueue, index) end
+	end
+	for index, item in ipairs(claimQueue) do
+		if item.test or world then
+			table.remove(claimQueue, index)
+			ShowClaim(item)
+			return
+		end
+	end
+end
+
+-- A claim to validate: the newest word on a claim (data.key) in place of
+-- the one waiting, or said by the card shown. At most CLAIMS_WAITING wait,
+-- the newest let go first.
+function Alerts.Claim(data)
+	data = data or {}
+	local item = { kind = "claim", data = data, seq = NextSeq(), test = data.test == true }
+	local entry = claimCard
+	if entry and entry.item.test == item.test and entry.data.key == data.key then
+		item.heard = entry.item.heard
+		entry.item, entry.data = item, data
+		entry.view:Fill(data)
+		return item
+	end
+	for index = #claimQueue, 1, -1 do
+		local other = claimQueue[index]
+		if other.test == item.test and other.data.key == data.key then table.remove(claimQueue, index) end
+	end
+	claimQueue[#claimQueue + 1] = item
+	while #claimQueue > Alerts.CLAIMS_WAITING do table.remove(claimQueue) end
+	NextClaim()
+	return item
+end
+
+function Alerts.ClaimAction(entry, action)
+	if claimCard ~= entry then return end
+	local data = entry.data
+	if action == "validate" or action == "contest" then
+		if data.test then
+			ns.Print(L.TEST_BUTTON)
+		elseif ns.Bounty and Util.Fn(ns.Bounty.Decide) and data.claim then
+			Util.Guard("alerts-decide", ns.Bounty.Decide, data.claim, action == "validate" and "v" or "x")
+		end
+	end
+	EndClaim()
 end
 
 --------------------------------------------------------------------------------
@@ -1356,19 +1484,19 @@ end
 
 function Alerts.OnClaim(p)
 	if type(p) ~= "table" or type(p.claim) ~= "table" then return end
-	Alerts.Window("claim", ClaimData(p.claim, p.doubts))
+	Alerts.Claim(ClaimData(p.claim, p.doubts))
 end
 
--- The bounties changed: a claim's window with no reason to be any more
--- goes, shown or waiting; the one shown says the claim as it stands now.
+-- The bounties changed: a claim's card with no reason to be any more goes,
+-- shown or waiting; the one shown says the claim as it stands now.
 function Alerts.OnBountiesChanged()
-	for index = #windowQueue, 1, -1 do
-		if not ClaimStands(windowQueue[index]) then table.remove(windowQueue, index) end
+	for index = #claimQueue, 1, -1 do
+		if not ClaimStands(claimQueue[index]) then table.remove(claimQueue, index) end
 	end
-	local entry = window
-	if not entry or entry.kind ~= "claim" or entry.item.test or entry.closing then return end
+	local entry = claimCard
+	if not entry or entry.item.test then return end
 	if not ClaimStands(entry.item) then
-		EndWindow()
+		EndClaim()
 		return
 	end
 	entry.data = entry.item.data
@@ -1385,10 +1513,12 @@ local function OnWhere()
 	if not InWorld() then
 		if showing and not showing.item.test and showing.kind ~= "stamp" then Alerts.EndBanner() end
 		if band and not band.item.test and not BandAllowed(band.item) then EndBand() end
+		if claimCard and not claimCard.item.test then ShelveClaim() end
 	end
 	SchedulePump(0)
 	NextBandSoon()
 	NextWindowSoon()
+	NextClaimSoon()
 end
 
 local function OnCombatStart()
@@ -1396,6 +1526,8 @@ local function OnCombatStart()
 		Alerts.StopPlacement()
 		ns.Print(L.ALERT_PLACE_CLOSED)
 	end
+	-- The claim card makes way for the fight; it comes back after it.
+	ShelveClaim()
 end
 
 local function OnCombatEnd()
@@ -1413,14 +1545,16 @@ local function OnCombatEnd()
 	SchedulePump(0)
 	NextBandSoon()
 	NextWindowSoon()
+	NextClaimSoon()
 end
 
 --------------------------------------------------------------------------------
 -- Placing the alerts
 --------------------------------------------------------------------------------
 
-local SAMPLE = { banner = "kill", band = "near", window = "camp" }
-local FAMILY_LABEL = { banner = "ALERT_PLACE_BANNER", band = "ALERT_PLACE_BAND", window = "ALERT_PLACE_WINDOWS" }
+local SAMPLE = { banner = "kill", band = "near", window = "camp", claim = "claim" }
+local FAMILY_LABEL = { banner = "ALERT_PLACE_BANNER", band = "ALERT_PLACE_BAND", window = "ALERT_PLACE_WINDOWS",
+	claim = "ALERT_PLACE_CLAIMS" }
 local decors = {}
 local placeUI
 local gripping
@@ -1432,6 +1566,9 @@ local function SampleData(family)
 	elseif family == "band" then
 		return { name = "Grokmar Sangfroid", level = 51, con = "D", race = "Orc", sex = 2, class = "WARRIOR", total = 50 * 10000,
 			mode = "k", button = "fake", fake = true }
+	elseif family == "claim" then
+		local full, short = DoubtLines({ "DOUBT_NO_WITNESS", "DOUBT_NEVER_WITNESSED" })
+		return { hunter = "Brom Ferrecuir", name = "Grokmar Sangfroid", t = Now(), doubts = full, short = short }
 	end
 	return { name = "Grokmar Sangfroid", race = "Orc", sex = 2, class = "WARRIOR", deaths = 3, minutes = 6, zone = L.TEST_ZONE_OTHER }
 end
@@ -1549,6 +1686,7 @@ local function Pause()
 		entry.view:Hide()
 		table.insert(windowQueue, 1, entry.item)
 	end
+	ShelveClaim()
 	while #sides > 0 do EndSide(sides[1]) end
 end
 
@@ -1574,6 +1712,12 @@ function Alerts.StartPlacement()
 	placeUI.bar:Show()
 	for _, family in ipairs(Alerts.FAMILIES) do
 		local holder = Holder(family)
+		-- Over the darkened screen, the claim card too while it is placed;
+		-- its level back after, among the game's frames.
+		if STRATA[family] == "MEDIUM" then
+			if holder.kbsLevel == nil then holder.kbsLevel = Get(holder.GetFrameLevel, holder) end
+			pcall(holder.SetFrameStrata, holder, "HIGH")
+		end
 		pcall(holder.SetFrameLevel, holder, 20)
 		Views().Get(SAMPLE[family], holder):Show(SampleData(family), true)
 		Decor(family):Show()
@@ -1592,6 +1736,11 @@ function Alerts.StopPlacement()
 		if decors[family] then decors[family]:Hide() end
 		local view = Views().Peek(SAMPLE[family])
 		if view then view:Hide() end
+		local holder = holders[family]
+		if holder then
+			pcall(holder.SetFrameStrata, holder, STRATA[family] or "HIGH")
+			if type(holder.kbsLevel) == "number" then pcall(holder.SetFrameLevel, holder, holder.kbsLevel) end
+		end
 	end
 	if placeUI then
 		placeUI.overlay:Hide()
@@ -1600,6 +1749,7 @@ function Alerts.StopPlacement()
 	SchedulePump(Alerts.GAP)
 	NextBandSoon()
 	NextWindowSoon()
+	NextClaimSoon()
 	return true
 end
 
@@ -1720,14 +1870,14 @@ local function RealTarget()
 	return true
 end
 
--- A claim alone: its stamp with a real screenshot, then the window that asks
+-- A claim alone: its stamp with a real screenshot, then the card that asks
 -- to validate it.
 local function ClaimTest()
 	Alerts.OnBountyKill(TestClaim("1", "alone"), nil, { test = true, shot = true, banner = false })
 	Util.After(Alerts.SHOWN.stamp + 1, "alerts-test-claim", function()
-		Alerts.Window("claim", {
-			test = true, key = "test-claim", hunter = MEMBERS[2].name, name = GROKMAR.name, t = Now(),
-			doubts = { L.DOUBT_NO_WITNESS, L.DOUBT_NEVER_WITNESSED },
+		local full, short = DoubtLines({ "DOUBT_NO_WITNESS", "DOUBT_NEVER_WITNESSED" })
+		Alerts.Claim({
+			test = true, key = "test-claim", hunter = MEMBERS[2].name, name = GROKMAR.name, t = Now(), doubts = full, short = short,
 		})
 	end)
 	return true
@@ -1938,7 +2088,7 @@ local function Kinds(list)
 end
 
 function Alerts.Current()
-	return { banner = Shown(showing), band = Shown(band), window = Shown(window), sides = #sides }
+	return { banner = Shown(showing), band = Shown(band), window = Shown(window), claim = Shown(claimCard), sides = #sides }
 end
 
 function Alerts.Waiting()
@@ -1948,7 +2098,7 @@ function Alerts.Waiting()
 		if a.prio ~= b.prio then return a.prio > b.prio end
 		return a.seq < b.seq
 	end)
-	return { banner = Kinds(order), band = Kinds(bandQueue), window = Kinds(windowQueue) }
+	return { banner = Kinds(order), band = Kinds(bandQueue), window = Kinds(windowQueue), claim = Kinds(claimQueue) }
 end
 
 --------------------------------------------------------------------------------
@@ -2021,8 +2171,9 @@ ns.Hook("Debug", function()
 	local waiting = Alerts.Waiting()
 	local function Of(entry) return entry and entry.kind or "none" end
 	local target, invite = Alerts.Secure("target"), Alerts.Secure("invite")
-	ns.Print(("alerts: banner %s, %d waiting; band %s, %d waiting; window %s, %d waiting; side cards %d; placing %s"):format(
-		Of(showing), #waiting.banner, Of(band), #waiting.band, Of(window), #waiting.window, #sides, tostring(placing)))
+	ns.Print(("alerts: banner %s, %d waiting; band %s, %d waiting; window %s, %d waiting; claim %s, %d waiting; side cards %d; placing %s"):format(
+		Of(showing), #waiting.banner, Of(band), #waiting.band, Of(window), #waiting.window, Of(claimCard), #waiting.claim, #sides,
+		tostring(placing)))
 	ns.Print(("alerts: secure target %s, invite %s, last sound %s"):format(target and tostring(target.shown) or "none",
 		invite and tostring(invite.shown) or "none", tostring(Alerts.lastSound)))
 	NoteScreen()

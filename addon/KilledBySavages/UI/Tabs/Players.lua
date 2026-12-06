@@ -65,7 +65,7 @@ local function Build(frame)
 	frame.filters.frame:SetPoint("TOPLEFT", 0, 0)
 	frame.filters.frame:SetPoint("TOPRIGHT", 0, 0)
 	frame.view = ListView.New(frame, {
-		{ key = "rank", title = L.COL_RANK, width = 44, align = "RIGHT", muted = true, mark = "rankMark" },
+		{ key = "rank", title = L.COL_RANK, width = 44, align = "RIGHT", muted = true, mark = "rankMark", markDown = "rankDown" },
 		{ key = "name", title = L.COL_PLAYER, width = 250, sort = "text" },
 		{ key = "kills", title = L.COL_KILLS, width = 90, align = "RIGHT", sort = "number", format = Theme.Number },
 		{ key = "kb", title = L.COL_KB, width = 110, align = "RIGHT", sort = "number", format = Theme.Number },
@@ -93,6 +93,12 @@ local function Rows(frame, period, bucket)
 	for _, row in ipairs(rows) do
 		row.rankIssues = ns.Ranks.PlayerIssues(row.key)
 		row.rankMark = row.rankIssues ~= nil
+		-- The chevron points down only when every rank to give is a lower
+		-- one; with a rank more among them, up. The tooltip lists each.
+		row.rankDown = row.rankMark
+		for _, issue in ipairs(row.rankIssues or {}) do
+			if not issue.down then row.rankDown = false end
+		end
 		if row.rankMark then marked = marked + 1 end
 	end
 	-- The button says how many players it would keep.
@@ -148,7 +154,7 @@ local function BuildSavages(frame)
 	frame.filters.frame:SetPoint("TOPLEFT", 8, 0)
 	frame.filters.frame:SetPoint("TOPRIGHT", 0, 0)
 	frame.view = ListView.New(frame, {
-		{ key = "rank", title = L.COL_RANK, width = 40, kind = "rank", mark = "rankMark" },
+		{ key = "rank", title = L.COL_RANK, width = 40, kind = "rank", mark = "rankMark", markDown = "rankDown" },
 		{ key = "name", title = L.COL_PLAYER, width = 252, kind = "who", sort = "text", crest = true,
 			face = function(data) return data.faceRace, data.faceSex, data.class end,
 			sub = function(data) return data.subText end },

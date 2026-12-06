@@ -48,6 +48,22 @@ local function DiedTo(client, enemy)
 	advance(6)
 end
 
+-- A member pays what it owes on the kills proven, once it knows of them
+-- (1.0.12: a kill proven by a validation is due at once). A payer three days
+-- late has its new bounties refused, and the bounties here are days apart.
+local function PaysAll(client)
+	local function Unpaid()
+		local left = {}
+		for _, debt in ipairs((client.ns.Bounty.Debts(client.ns.Identity.me.tail))) do
+			if debt.claim.dueAt and debt.paid < debt.copper then left[#left + 1] = debt end
+		end
+		return left
+	end
+	Mock.advanceUntil(function() return #Unpaid() > 0 end, 30)
+	for _, debt in ipairs(Unpaid()) do client.ns.Bounty.Paid(debt, debt.copper - debt.paid, "m") end
+	advance(2)
+end
+
 local function Rows(view)
 	return view and view.scrollBox and view.scrollBox.rows or {}
 end
@@ -286,11 +302,18 @@ Mock.advanceUntil(function() local b = Bounty.Get(id) return b and Bounty.Pot(b)
 NextRefresh()
 check("a share of the pot: the price follows", Price() == UI.Money(7 * GOLD) and CardSays(7 * GOLD), tostring(Price()))
 
--- A kill that fills it: no price any more.
+-- A kill alone: it waits for a word, the price stays (1.0.12: a bounty
+-- fills at its first proven kill).
 KillingBlow(T, HORDE[1])
-Mock.advanceUntil(function() local b = Bounty.Get(id) return b and b.status == "filled" end, 120)
+Mock.advanceUntil(function() local b = Bounty.Get(id) return b and #b.claims == 1 end, 120)
 NextRefresh()
-check("a kill that fills it: no price any more, nor on the card", Price() == "" and CardSays(nil) and not BountiesListed(id),
+check("a kill alone: it waits for a word, the price stays in the row and on the card", Price() == UI.Money(7 * GOLD)
+	and CardSays(7 * GOLD) and BountiesListed(id) and Bounty.IsWaiting(Bounty.Get(id).claims[1]), tostring(Price()))
+
+-- Its poster validates the kill: filled, no price any more.
+Bounty.Decide(Bounty.Get(id).claims[1], "v")
+NextRefresh()
+check("a validation that fills it: no price any more, nor on the card", Price() == "" and CardSays(nil) and not BountiesListed(id),
 	tostring(Price()))
 
 -- Its poster contests the kill: the bounty is open again, its price back.
@@ -312,6 +335,49 @@ advance(70)
 NextRefresh()
 check("out of time: the price goes when it ends", priced and Price() == "" and not BountiesListed(short), tostring(Price()))
 for _, client in ipairs({ S, T, U }) do client.ns.Bounty.DAY = 86400 end
+
+-- One share contested (1.0.12): a death two players hold fills a bounty;
+-- its poster contests the only other player's share, the claim is alone:
+-- the bounty opens again, its price back. The share given back: gone again.
+do
+	Mock.AddPlayer(Guid(161), { name = "Grizzek Rotmaw", class = "WARLOCK", race = "Scourge", faction = "Horde" })
+	local spoils = { guid = Guid(161), tail = Tail(Guid(161)), name = "Grizzek Rotmaw", class = "WARLOCK", race = "Scourge", level = 60 }
+	local function PriceOn()
+		local row = HuntRow(spoils.tail)
+		return row and row.bountyText or nil
+	end
+	local function CardOn(copper)
+		local written = Card(spoils.tail).written
+		if not copper then return Said(written, L.LOOK_NO_BOUNTY) end
+		return Said(written, L.LOOK_BOUNTY_BY:format(UI.Money(copper), UI.NameOfTail(Tail(S.guid))))
+	end
+	local spoilsId = Bounty.Post(spoils, 4 * GOLD, 30, "1")
+	NextRefresh()
+	-- Bran's assist (an HK without the killing blow), then Cass's killing
+	-- blow in the same second: one death. As the game says them, the counter
+	-- moving with them: a client whose counter moved behind its back takes it
+	-- for a crash at its next login.
+	T.state.target = spoils.guid
+	T.fire("UNIT_DIED", spoils.guid)
+	GainHK(T)
+	KillingBlow(U, spoils)
+	local filledAtOnce = Mock.advanceUntil(function()
+		local b = Bounty.Get(spoilsId)
+		return b and b.status == "filled" and b.claims[1] and #b.claims[1].beneficiaries == 2
+	end, 120)
+	NextRefresh()
+	local gone = PriceOn() == "" and CardOn(nil) and not BountiesListed(spoilsId)
+	Bounty.DecideShare(Bounty.Get(spoilsId).claims[1], Tail(T.guid), "x")
+	NextRefresh()
+	check("a share contested that leaves the claim alone: the bounty opens again, its price back in the row and on the card",
+		filledAtOnce and gone and PriceOn() == UI.Money(4 * GOLD) and CardOn(4 * GOLD) and BountiesListed(spoilsId)
+		and Bounty.IsWaiting(Bounty.Get(spoilsId).claims[1]), ("%s %s %s"):format(tostring(filledAtOnce), tostring(gone), tostring(PriceOn())))
+	Bounty.DecideShare(Bounty.Get(spoilsId).claims[1], Tail(T.guid), "v")
+	NextRefresh()
+	check("the share given back: the bounty filled again, its price gone", PriceOn() == "" and CardOn(nil) and not BountiesListed(spoilsId),
+		tostring(PriceOn()))
+	PaysAll(S)
+end
 
 --------------------------------------------------------------------------------
 section("A new week")
@@ -490,8 +556,9 @@ section("Right after login: the bounties wait, nothing is lost")
 
 -- While this client waits for its aggregates (the first seconds after a
 -- login), what a member does is held, and told once they are made: a new
--- bounty is news once, its price on the board; a kill of its target in a
--- page fills it; a kill of before it was posted never does.
+-- bounty is news once, its price on the board; a kill of its target alone
+-- in a page waits for a word, then fills it once validated (1.0.12); a kill
+-- of before it was posted never does.
 Mock.SetGuildRoster({ { guid = S.guid, rank = 0 }, { guid = T.guid, rank = 3 }, { guid = U.guid, rank = 3 } })
 for _, client in ipairs({ S, T }) do client.fire("GUILD_ROSTER_UPDATE") end
 U.login()
@@ -551,8 +618,17 @@ S.prefixes.KBS = deaf
 KillingBlow(U, HORDE[6])
 Mock.advanceUntil(function() return Holds(U) end, 900)
 NextRefresh()
-check("a kill of the target come in a page: the bounty filled, its price gone", open and not BountiesListed(quarryId)
+local paged = Bounty.Get(quarryId)
+check("a kill of the target alone come in a page: the claim waits for a word, the bounty open, its price kept", open and paged ~= nil
+	and #paged.claims == 1 and Bounty.IsWaiting(paged.claims[1]) and BountiesListed(quarryId) and PriceOf(quarry.tail) == UI.Money(3 * GOLD),
+	tostring(PriceOf(quarry.tail)))
+-- Its poster validates it: filled, the price gone.
+T.ns.Bounty.Decide(T.ns.Bounty.Get(quarryId).claims[1], "v")
+Mock.advanceUntil(function() return Holds(T) end, 30)
+NextRefresh()
+check("its poster's validation, come live: the bounty filled, its price gone", not BountiesListed(quarryId)
 	and PriceOf(quarry.tail) == "" and Bounty.Get(quarryId).status == "filled", tostring(PriceOf(quarry.tail)))
+PaysAll(T)
 
 -- A line replaced by its author's copy: it now says a kill of a target.
 local second = { tail = Tail(HORDE[2].guid), name = HORDE[2].name, class = HORDE[2].class, race = HORDE[2].race, level = 60 }
@@ -574,11 +650,63 @@ end
 NextRefresh()
 local ok2, detail2 = Agrees(HORDE[2], "all")
 local ok3, detail3 = Agrees(HORDE[3], "all")
-check("a line replaced by its author's copy, a kill of the target now: the bounty filled, the rows and cards follow", secondPriced
-	and not BountiesListed(secondId) and PriceOf(second.tail) == "" and ok2 and ok3, detail2 .. "; " .. detail3)
+local replacedClaim = Bounty.Get(secondId) and Bounty.Get(secondId).claims[1]
+check("a line replaced by its author's copy, a kill of the target alone now: its claim waits, the price kept, the rows and cards follow",
+	secondPriced and replacedClaim ~= nil and Bounty.IsWaiting(replacedClaim) and BountiesListed(secondId)
+	and PriceOf(second.tail) == UI.Money(2 * GOLD) and ok2 and ok3, detail2 .. "; " .. detail3)
+-- That claim validated by this client, a herald (Bran's copy of the line
+-- still says the other target): filled, the price gone.
+Bounty.Decide(Bounty.Get(secondId).claims[1], "v")
+NextRefresh()
+check("the replaced line's claim validated: the bounty filled, its price gone", not BountiesListed(secondId) and PriceOf(second.tail) == "",
+	tostring(PriceOf(second.tail)))
 S.onBoot = nil
 S.db().authors[FORMER] = nil
 Stats.Invalidate()
+
+--------------------------------------------------------------------------------
+section("A bounty held on one member's word: shown once its author says it (1.0.12)")
+--------------------------------------------------------------------------------
+
+-- Bran prices a head while this client is away, and leaves; this client
+-- comes back and takes Bran's journal from Cass alone: the bounty counts
+-- for nothing yet, no price on the board. Bran back, asked again for the
+-- page, his copy says the same: the price shows, the Bounties tab lists it.
+do
+	local vexa = { tail = Tail(HORDE[6].guid), name = HORDE[6].name, class = HORDE[6].class, race = HORDE[6].race, level = 60 }
+	S.logout()
+	advance(5)
+	local heldId = T.ns.Bounty.Post(vexa, 2 * GOLD, 30, "1")
+	local relayed = Mock.advanceUntil(function()
+		local cassCopy = U.db().authors[T.guid]
+		return cassCopy ~= nil and cassCopy.head == T.db().authors[T.guid].head
+	end, 60)
+	T.logout()
+	advance(5)
+	S.login()
+	ns = S.ns
+	Stats, Bounty, UI, L = ns.Stats, ns.Bounty, ns.UI, ns.L
+	local taken = Mock.advanceUntil(function() return Holds(T) end, 600)
+	Mock.advanceUntil(function() return not Bounty.Waiting() end, 60)
+	S.slash("")
+	board = S.env.KilledBySavagesFrame
+	OnHunt("all")
+	NextRefresh()
+	local oSeq = S.db().authors[T.guid].head
+	local unsureBy = ns.Records.Unsure(T.guid, oSeq)
+	check("a bounty whose line came from one member alone: not shown, no price on the board", relayed and taken and unsureBy ~= nil
+		and Bounty.Get(heldId) == nil and not BountiesListed(heldId) and PriceOf(vexa.tail) == "",
+		("%s %s %s %s"):format(tostring(relayed), tostring(taken), tostring(unsureBy ~= nil), tostring(PriceOf(vexa.tail))))
+	T.login()
+	local said = Mock.advanceUntil(function() return ns.Records.Unsure(T.guid, oSeq) == nil end, 300)
+	NextRefresh()
+	check("its author back, his copy says the same: the bounty shows, its price on the board", said and BountiesListed(heldId)
+		and PriceOf(vexa.tail) == UI.Money(2 * GOLD), ("%s %s"):format(tostring(said), tostring(PriceOf(vexa.tail))))
+	-- Withdrawn, so that what follows sees the board it saw before.
+	T.ns.Bounty.Withdraw(heldId)
+	Mock.advanceUntil(function() return Holds(T) end, 30)
+	NextRefresh()
+end
 
 --------------------------------------------------------------------------------
 section("A page received: folded when it comes after what was read, made again otherwise")
@@ -627,9 +755,9 @@ local function LastKillOf(guid, foe)
 	return last
 end
 
--- Ilda away while Bran plays and posts a bounty, and Cass fills it: at her
--- next login her copies of their journals are caught up by pages, all of
--- them after what her aggregates of them read.
+-- Ilda away while Bran plays and posts a bounty, and Cass kills its target
+-- alone: at her next login her copies of their journals are caught up by
+-- pages, all of them after what her aggregates of them read.
 S.logout()
 advance(5)
 KillingBlow(T, HORDE[4])
@@ -675,10 +803,20 @@ do
 		foldedFor[T.guid] and killsOk and deaths and rightT and rightU and match == behind + 5,
 		("folded %s; %s; %s; %s; %s; match %d was %d"):format(tostring(foldedFor[T.guid]), killsSay, deathsSay, tostring(whereT),
 			tostring(whereU), match, behind))
+	local claimed = Bounty.Get(awayId)
+	check("a bounty and a kill alone of its target, both come in pages: the claim waits for a word, the price on the board",
+		claimed ~= nil and claimed.status == "open" and #claimed.claims == 1 and Bounty.IsWaiting(claimed.claims[1])
+		and BountiesListed(awayId) and PriceOf(away.tail) == UI.Money(4 * GOLD),
+		("%s, price %s"):format(tostring(claimed and claimed.status), tostring(PriceOf(away.tail))))
+	-- Its poster validates it, live: filled, no price any more.
+	T.ns.Bounty.Decide(T.ns.Bounty.Get(awayId).claims[1], "v")
+	Mock.advanceUntil(function() return Holds(T) end, 30)
+	NextRefresh()
 	local filled = Bounty.Get(awayId)
-	check("a bounty and the kill that fills it, both come in pages: filled, no price on the board",
+	check("then its poster's validation: filled, no price on the board",
 		filled ~= nil and filled.status == "filled" and not BountiesListed(awayId) and PriceOf(away.tail) == "",
 		("%s, price %s"):format(tostring(filled and filled.status), tostring(PriceOf(away.tail))))
+	PaysAll(T)
 end
 
 -- A page that fills a hole under what the aggregate read: made again.
@@ -1105,9 +1243,12 @@ do
 	Bounty.FILLED_KEEP = 90
 	local varokId = Bounty.Post(varok, GOLD, 7, "1")
 	Mock.advanceUntil(function() return T.ns.Bounty.ForTarget(varok.tail) ~= nil end, 60)
-	-- A kill in the second of the posting is not one of its kills.
+	-- A kill in the second of the posting is not one of its kills. Alone, it
+	-- waits for a word (1.0.12): its poster validates it.
 	advance(5)
 	KillingBlow(T, varok)
+	Mock.advanceUntil(function() local b = Bounty.Get(varokId) return b and #b.claims == 1 end, 60)
+	Bounty.Decide(Bounty.Get(varokId).claims[1], "v")
 	Mock.advanceUntil(function() local b = Bounty.Get(varokId) return b and b.status == "filled" end, 60)
 	OnBounties("filled", varokId)
 	local closedAt = Bounty.Get(varokId).closedAt or Mock.Server()
@@ -1118,6 +1259,7 @@ do
 	check("a filled bounty leaves the Filled view when its time there is over, with no event", listed and stays
 		and BountyRow(varokId) == nil, ("%s %s %s"):format(tostring(listed), tostring(stays), tostring(BountyRow(varokId) ~= nil)))
 	Bounty.FILLED_KEEP = 7 * 86400
+	PaysAll(S)
 	NextRefresh()
 end
 
@@ -1285,12 +1427,15 @@ do
 end
 
 -- The bounties read who is whom: a kill by the poster's own player, on the
--- poster's gold alone, does nothing.
+-- poster's gold alone, does nothing. Alone, the kill waits for a word
+-- (1.0.12): its poster validates it, which fills the bounty.
 local rhun = Stranger(145, "Rhun Ashfall", "SHAMAN", "Orc")
 local rhunId = Bounty.Post(rhun, GOLD, 7, "1")
 Mock.advanceUntil(function() return T.ns.Bounty.ForTarget(rhun.tail) ~= nil end, 60)
 advance(5)
 KillingBlow(T, rhun)
+Mock.advanceUntil(function() local b = Bounty.Get(rhunId) return b and #b.claims == 1 end, 60)
+Bounty.Decide(Bounty.Get(rhunId).claims[1], "v")
 Mock.advanceUntil(function() local b = Bounty.Get(rhunId) return b and b.status == "filled" end, 60)
 do
 	local filled = Bounty.Get(rhunId).status == "filled"
@@ -1303,10 +1448,8 @@ do
 		filled and own and Bounty.Get(rhunId).status == "filled", ("%s %s"):format(tostring(filled), tostring(own)))
 end
 
--- A payment: the debt leaves the card.
+-- A payment: the debt leaves the card (the kill validated above).
 do
-	local claim = Bounty.Get(rhunId).claims[1]
-	Bounty.Decide(claim, "v")
 	NextRefresh()
 	OnBounties("filled", rhunId)
 	local line = L.BOUNTY_OWE_LINE:format(UI.Money(GOLD), UI.NameOfTail(Tail(T.guid)))

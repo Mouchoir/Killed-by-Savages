@@ -13,11 +13,16 @@ local ADDON, ns = ...
 --            R  a record of mine, live
 --            V  my version, answering a hello from an older one
 --   WHISPER  Q  a request for one page (200 seqs) of an author's journal
+--            U  before a page: the lines of it the holder does not vouch for
 --            B  a page, deflated, in chunks
 --
 -- Live records are accepted only from their author. History pages can come
 -- from any holder; they must pass validation and the lifetime-HK chain, and
--- stay provisional above the head the author last announced itself. The
+-- stay provisional above the head the author last announced itself. Our own
+-- journals take from holders only what a crash lost or a lost save held
+-- (OwnCeiling): a holder cannot write in our name. For the bounties, a line
+-- a holder relays counts once its author, or two holders of different
+-- players that each hold it sure (U), say the same. The
 -- server takes about one addon message per second per player, no bursts,
 -- so everything goes through one paced queue. Custom channels refuse addon
 -- messages on Forever; whispers to a bare "First Last" cross realms.
@@ -55,6 +60,8 @@ local OUT_PAGES_CAP = 3           -- pages waiting to go out
 local OUT_PAGE_MAX_AGE = 300
 local PARTIAL_MAX_AGE = 120
 local RECOVERY_WAIT = 120
+local RESTORE_OPEN = 600          -- after login, how long a journal of ours the save did not hold may start coming back
+local RESTORE_KEEP = 7 * 86400    -- and how long its restore may take, once its first page came
 local ONLINE_WINDOW = 1800        -- a hello this recent means the author is around
 local BUSY_WAIT = 20              -- before asking again a holder that said it was busy
 local FAIL_RETRY = 300            -- before a holder that failed us gets another chance
@@ -92,6 +99,9 @@ local presence = {}               -- member canon -> { version, playerKey, at } 
 local outPages = 0
 local inventorySent = false
 local recovery                    -- { from, to, until } while a crash is being recovered
+local ownAtLoad = {}              -- guid -> true: the journals of our own the saved data held when it was loaded
+local sessionAt                   -- when this session's login came
+local restoreOpenUntil            -- until when a journal of ours the save did not hold may start coming back (false: it may not)
 local lastHeadAnnounced
 local helloDueAt                  -- when the login hello goes out, until it does
 local pagesIn = 0                 -- pages stored this session
@@ -375,10 +385,13 @@ end
 -- Who is here and on which version, now and then: a member who logged in
 -- after our hello learns it, and hellos only go out at login and when the
 -- journal grows. Clients before 1.0.0 ignore it.
+local lastPresenceAt                 -- when our last presence message went out, this session
+
 function Sync.SendPresence()
 	local me = Me()
 	if not Identity.InGuild() or not me.tail then return false end
 	SendGuild("O", ("O^%s^%s"):format(Clean(ns.VERSION), Clean(me.playerKey or "")), 2)
+	lastPresenceAt = Now()
 	ns.Count("sync.presence")
 	return true
 end
@@ -416,6 +429,11 @@ local function ScheduleAdvance(entries)
 			end
 		end
 		if #list > 0 then
+			-- Who we are first (1.0.12): the member we answer may never have
+			-- heard our player key (presence messages come every ten minutes),
+			-- and without it our other character would pass for another
+			-- player when it says the page again (Records.Unsure, SamePlayerAs).
+			if not lastPresenceAt or lastPresenceAt < scheduledAt then Sync.SendPresence() end
 			ns.Count("sync.advance", SendList("A", list))
 		end
 	end)
@@ -569,10 +587,25 @@ local function NewestRelease()
 	return best, bestNumbers
 end
 
--- The name a player shows under, as on the players ranking: the alias of
--- the character heard from last, else the character with the most kills
--- ever. characters come latest heard first.
+-- The name a player shows under in this list (1.0.12): that of the main it
+-- chose, read as the players ranking reads it (the word of its character
+-- that stated its profile last, among those whose version says one), when
+-- that main is one of its characters here; else the alias of the character
+-- heard from last, else the character with the most kills ever. characters
+-- come latest heard first.
 local function PlayerName(characters)
+	local word
+	for _, character in ipairs(characters) do
+		if character.main ~= nil and (not word or character.statedAt > word.statedAt
+			or (character.statedAt == word.statedAt and character.guid < word.guid)) then
+			word = character
+		end
+	end
+	if word and word.main then
+		for _, character in ipairs(characters) do
+			if character.tail == word.main then return character.name end
+		end
+	end
 	local alias = characters[1] and characters[1].alias
 	local main, mainKills
 	for _, character in ipairs(characters) do
@@ -585,10 +618,11 @@ local function PlayerName(characters)
 end
 
 -- The guild members whose addon is older than the newest release, by
--- player: each judged by the character heard from last, so a player who
--- updated drops off as soon as any of its characters says so (a hello at
--- login, a presence message). Members still in the guild only, our own
--- player left out. Online players first, then the latest seen.
+-- player, under the main it chose (PlayerName): each judged by the
+-- character heard from last, so a player who updated drops off as soon as
+-- any of its characters says so (a hello at login, a presence message).
+-- Members still in the guild only, our own player left out. Online players
+-- first, then the latest seen.
 function Sync.Outdated()
 	local newest, newestNumbers = NewestRelease()
 	local result = { newest = newest, players = {} }
@@ -610,7 +644,8 @@ function Sync.Outdated()
 			end
 			group.characters[#group.characters + 1] = {
 				guid = guid, name = (profile and profile.name) or member.name or "?", version = version,
-				alias = profile and profile.alias or nil,
+				alias = profile and profile.alias or nil, main = profile and profile.main, tail = tail,
+				statedAt = author and math.max(author.profileAt or 0, author.lastHello or 0) or 0,
 				at = math.max(author and author.lastHello or 0, author and author.seenAt or 0, seen and seen.at or 0),
 			}
 			if member.online then group.online = true end
@@ -649,6 +684,63 @@ end
 -- more try.)
 local function StillRejected(at, now)
 	return type(at) == "number" and now - at < REJECT_RETRY
+end
+
+-- Our own journals (1.0.12). What we do not hold of them is taken from a
+-- holder only while it may really be ours: else any holder could write in
+-- our name, the journal would take its line, and our hellos and pages
+-- would confirm it to the guild. Two cases:
+-- - A crash being recovered (OnCounterJump): the session it lost went out
+--   live, and the counter says how far it went.
+-- - A journal of the character played that the saved data did not hold
+--   when it was loaded (a save lost or new, the character's first login
+--   here): the guild's copy is all there is. The first page that comes in
+--   the first minutes of the session (RESTORE_OPEN) sets how high it goes;
+--   the rest below it follows, in later sessions too (char.restore).
+-- Never more HKs than our counter. Anything else a holder says we wrote,
+-- we did not, or it is lost: our next records take its seqs back. The other
+-- characters of the account take nothing: each recovers its own when it
+-- logs in.
+local function OwnJournal(guid, author)
+	return guid == Me().guid or (author ~= nil and author.own == true)
+end
+
+-- The highest lifetime count and the highest seq a line of our journal
+-- (guid) taken from a holder may have now; nil when nothing is taken.
+local function OwnCeiling(guid)
+	if guid ~= Me().guid then return nil end
+	if recovery then return recovery.to end
+	local char = Char()
+	local lifeHK = char.lifeHK
+	if type(lifeHK) ~= "number" then return nil end
+	local restore = char.restore
+	if type(restore) == "table" then
+		if type(restore.head) == "number" and type(restore.at) == "number" and Now() - restore.at < RESTORE_KEEP then
+			return lifeHK, restore.head
+		end
+		char.restore = nil
+		ns.Count("sync.restoreExpired")
+	end
+	if restoreOpenUntil == nil then
+		restoreOpenUntil = not ownAtLoad[guid] and (sessionAt or Now()) + RESTORE_OPEN or false
+	end
+	if restoreOpenUntil and Now() < restoreOpenUntil then return lifeHK end
+	return nil
+end
+
+-- A page of our own journal came in for its restore: the first sets the
+-- head it goes up to, and it is done once every line up to there is held.
+local function NoteRestore(author)
+	local char = Char()
+	if type(char.restore) ~= "table" then
+		char.restore = { head = author.head or 0, at = Now() }
+		restoreOpenUntil = false
+		ns.Count("sync.restoreStart")
+	end
+	if (author.count or 0) >= (author.head or 0) then
+		char.restore = nil
+		ns.Count("sync.restored")
+	end
 end
 
 -- The pages of an author where we miss seqs up to the head a holder has.
@@ -753,6 +845,101 @@ local function failedHolders(tail)
 	return failedBy[tail]
 end
 
+-- The player key each member said last in a hello or a presence message
+-- (1.0.12), by canon name, kept across sessions (db.playerKeys): a holder
+-- away now, or met in an earlier session, is still told from another
+-- player when its other character says a page again. Not pruned: one
+-- short line per member ever heard, and only members' are read.
+local MAX_KEY = 64
+local function RememberKey(canon, key)
+	if type(canon) ~= "string" or type(key) ~= "string" or key == "" or #key > MAX_KEY then return end
+	local keys = ns.db.playerKeys
+	if type(keys) ~= "table" then
+		keys = {}
+		ns.db.playerKeys = keys
+	end
+	keys[canon] = key
+end
+
+-- Whether two holders (canon names) are one player (1.0.12): the same name,
+-- or members whose player keys say one player: from the profile their
+-- journal brings, as the bounties read them (Bounty's PlayerOf), else the
+-- key they said last (RememberKey), for a holder with no journal of its
+-- own. Keys unknown, they are two.
+local function SamePlayerAs(a, b)
+	if not a or not b then return false end
+	if a == b then return true end
+	local ma, mb = Identity.Member(a), Identity.Member(b)
+	if not (ma and mb and ma.tail and mb.tail) then return false end
+	local kept = type(ns.db.playerKeys) == "table" and ns.db.playerKeys or {}
+	local function Key(member, canon)
+		local author = ns.db.authors[GuidOf(member.tail)]
+		local profile = author and author.profile
+		if profile and profile.playerKey then return profile.playerKey end
+		return kept[canon]
+	end
+	local ka = Key(ma, a)
+	return ka ~= nil and ka == Key(mb, b)
+end
+
+-- The pages whose bounty lines wait for a second word (1.0.12, see
+-- Records.Unsure): asked again of their author when it is around, else of a
+-- holder of another player than the first that vouched for them, at most
+-- once per CONFIRM_RETRY each. A holder that holds them on a word itself
+-- does not vouch for them (OnVouch): the holders take turns, the one asked
+-- longest ago first, so it does not stand in the next one's way.
+local CONFIRM_RETRY = 600
+local confirmAsked = {}           -- "tail:page" -> when its page was last asked again
+local confirmTried = {}           -- "tail:page" -> { [holder canon] = when it was last asked to confirm that page }
+
+local function ConfirmHolder(item, key)
+	local tail = item.tail
+	local failed = failedHolders(tail)
+	local authorName = NameOfTail(tail)
+	local authorCanon = authorName and Identity.Canon(authorName)
+	if authorCanon and IsAuthorOnline(tail) and MemberAround(authorCanon) and not Unavailable(failed, authorCanon)
+		and InFlightFor(authorCanon) == 0 then
+		return authorName
+	end
+	-- In a set order: the same holder every time, whatever the hash order.
+	local mine = Identity.Canon(Me().name)
+	local names = {}
+	for canon, info in pairs(holders[tail] or {}) do
+		if canon ~= mine and canon ~= authorCanon and (info.head or 0) >= item.seq and not Unavailable(failed, canon)
+			and InFlightFor(canon) == 0 and MemberAround(canon) and not SamePlayerAs(canon, item.by) then
+			names[#names + 1] = canon
+		end
+	end
+	table.sort(names)
+	local tried = confirmTried[key] or {}
+	local best, bestAt
+	for _, canon in ipairs(names) do
+		local member = Identity.Member(canon)
+		local at = tried[canon] or 0
+		if member and (not best or at < bestAt) then best, bestAt = member.name, at end
+	end
+	return best
+end
+
+local function ConfirmPages()
+	if not (ns.Bounty and ns.Bounty.ToConfirm) then return end
+	local now = Now()
+	for _, item in ipairs(ns.Bounty.ToConfirm()) do
+		if HoldersInFlight() >= MAX_HOLDERS then return end
+		local key = item.tail .. ":" .. item.page
+		if not requests[key] and (not confirmAsked[key] or now - confirmAsked[key] >= CONFIRM_RETRY) then
+			local holder = ConfirmHolder(item, key)
+			if holder then
+				confirmAsked[key] = now
+				confirmTried[key] = confirmTried[key] or {}
+				confirmTried[key][Identity.Canon(holder)] = now
+				SendRequest(item.tail, item.page, holder)
+				ns.Count("sync.confirmAsked")
+			end
+		end
+	end
+end
+
 -- Looks at everything announced and sends the next requests, within the
 -- parallel limit. Called whenever something changes.
 function Sync.Schedule()
@@ -771,12 +958,21 @@ function Sync.Schedule()
 	end)
 	for _, tail in ipairs(tails) do
 		if HoldersInFlight() >= MAX_HOLDERS then return end
+		local guid = GuidOf(tail)
 		local failed = failedHolders(tail)
-		-- A journal known to be another guild's is not asked for.
-		local holderName, info
-		if not Records.Foreign(GuidOf(tail)) then holderName, info = BestHolder(tail, failed) end
+		-- A journal known to be another guild's is not asked for, nor one of
+		-- our own while it takes nothing from holders (OwnCeiling), and the
+		-- restore of ours goes no higher than its head.
+		local holderName, info, lastSeq
+		local mayAsk = not Records.Foreign(guid)
+		if mayAsk and OwnJournal(guid, ns.db.authors[guid]) then
+			local ceiling
+			ceiling, lastSeq = OwnCeiling(guid)
+			mayAsk = ceiling ~= nil
+		end
+		if mayAsk then holderName, info = BestHolder(tail, failed) end
 		if holderName and InFlightFor(Identity.Canon(holderName)) == 0 then
-			local pages = MissingPages(tail, info.head)
+			local pages = MissingPages(tail, lastSeq and math.min(info.head, lastSeq) or info.head)
 			for _, page in ipairs(pages) do
 				local key = tail .. ":" .. page
 				if not requests[key] then
@@ -786,6 +982,8 @@ function Sync.Schedule()
 			end
 		end
 	end
+	-- What is missing first; then what waits for a second word (1.0.12).
+	ConfirmPages()
 end
 
 -- The server answered that nobody by that name is playing: whatever waited
@@ -1017,6 +1215,36 @@ function Sync.BuildPage(tail, page)
 	return table.concat(lines, "\n"), n
 end
 
+-- What a holder does not vouch for in a page it sends (1.0.12): the lines of
+-- it that wait for the bounties here too, held on a relayer's word or above
+-- the head their author announced (Bounty's Waits), as ranges of seqs
+-- ("3-5,9"). Everything else it holds sure. Our own journals wait for nothing.
+function Sync.Unvouched(tail, page)
+	local guid = GuidOf(tail)
+	local author = ns.db.authors[guid]
+	if not author or OwnJournal(guid, author) then return "" end
+	local from, to = PageRange(page)
+	local waits = {}
+	for _, range in ipairs(author.unsure or {}) do
+		for seq = math.max(range[1], from), math.min(range[2], to) do waits[seq] = true end
+	end
+	for seq in pairs(author.provisional or {}) do
+		if type(seq) == "number" and seq >= from and seq <= to then waits[seq] = true end
+	end
+	local parts, first, last = {}, nil, nil
+	for seq = from, to + 1 do
+		if waits[seq] and first then
+			last = seq
+		elseif waits[seq] then
+			first, last = seq, seq
+		elseif first then
+			parts[#parts + 1] = first == last and tostring(first) or (first .. "-" .. last)
+			first = nil
+		end
+	end
+	return table.concat(parts, ",")
+end
+
 local function OnRequest(sender, tail, page)
 	if not Identity.Member(sender) then return end
 	if not (page >= 1 and page <= PageOf(MAX_SEQ)) then
@@ -1044,6 +1272,11 @@ local function OnRequest(sender, tail, page)
 		ns.Count("sync.pageEmpty")
 		return
 	end
+	local expires = Now() + OUT_PAGE_MAX_AGE
+	-- Before the page, what of it we do not vouch for (1.0.12). One with too
+	-- many ranges to say is refused by SendWhisper: the page then vouches
+	-- for nothing, as one from a holder before 1.0.12.
+	SendWhisper("U", ("U^%s^%d^%s"):format(tail, page, Sync.Unvouched(tail, page)), sender, 3, expires)
 	local data
 	if packedBytes and LibDeflate then
 		data = "z" .. LibDeflate:EncodeForWoWAddonChannel(packedBytes)
@@ -1063,7 +1296,6 @@ local function OnRequest(sender, tail, page)
 		left = left - 1
 		if left == 0 then outPages = outPages - 1 end
 	end
-	local expires = Now() + OUT_PAGE_MAX_AGE
 	for index, chunk in ipairs(chunks) do
 		-- A chunk the queue refuses is done with too, or the page would
 		-- count as going out for the rest of the session.
@@ -1088,10 +1320,17 @@ end
 
 -- Puts a complete page into the author's journal: validated, chained with
 -- what we already hold, provisional above the author's announced head.
-local function StorePage(sender, tail, page, text)
+-- vouch: the seqs of it the holder said it does not vouch for (OnVouch),
+-- nil when it vouched for nothing.
+local function StorePage(sender, tail, page, text, vouch)
 	local guid = GuidOf(tail)
 	local author = Records.Author(guid)
 	local fromAuthor = (Identity.Member(sender) or {}).tail == tail
+	-- One of our own journals takes only what may be ours (OwnCeiling).
+	local own = OwnJournal(guid, author)
+	local ceiling, lastSeq
+	if own then ceiling, lastSeq = OwnCeiling(guid) end
+	local refused = 0
 	local records, unknown = {}, {}
 	local profile
 	local from, to = PageRange(page)
@@ -1148,8 +1387,31 @@ local function StorePage(sender, tail, page, text)
 	-- The seqs the page added, for what reads only those (Stats, Bounty);
 	-- none when a line was replaced: then anything may have changed.
 	local seqs, replaced = {}, false
-	local function Keep(seq, line)
+	-- For the bounties (1.0.12): what a relayer's page adds waits, held on
+	-- the word of the relayer if it vouched for it (fresh), else on nobody's
+	-- yet (unvouched); what the author's copy says again counts (sure), and
+	-- what a second holder vouching for it says again, of another player
+	-- than the first that did (sure), or as the first (worded). A holder
+	-- that holds a line on a word itself does not vouch for it: a line made
+	-- up by one holder never has two words. Our own journal is ours.
+	local relayer = not fromAuthor and Identity.Canon(sender) or nil
+	local function Vouched(seq) return vouch ~= nil and not vouch[seq] end
+	local fresh, unvouched, worded, sure = {}, {}, {}, {}
+	local function Keep(seq, line, record)
 		if seq < from or seq > to then return end
+		if own and not Records.Has(author, seq) then
+			local leaves = record and Records.LifeAfter(record)
+			if not ceiling or (lastSeq and seq > lastSeq) or (type(leaves) == "number" and leaves > ceiling) then
+				refused = refused + 1
+				-- Asked for while ours may come (a recovery, a restore): not
+				-- asked for again, of this holder or the next, for a while.
+				if ceiling then
+					author.rejected = author.rejected or {}
+					author.rejected[seq] = Now()
+				end
+				return
+			end
+		end
 		local confirmed = author.confirmedHead
 		if confirmed and seq > confirmed and not fromAuthor then
 			-- Above what the author announced: kept, marked, purged later
@@ -1164,9 +1426,52 @@ local function StorePage(sender, tail, page, text)
 			if how == "replaced" then replaced = true end
 			if author.rejected then author.rejected[seq] = nil end
 		end
+		if own then return end
+		if fromAuthor then
+			if stored or how == "same" then
+				sure[#sure + 1] = seq
+			elseif how == "packed" and Records.Unsure(guid, seq) and Records.Line(guid, seq) == line then
+				sure[#sure + 1] = seq
+			end
+		elseif how == "added" then
+			if Vouched(seq) then fresh[#fresh + 1] = seq else unvouched[#unvouched + 1] = seq end
+		else
+			local first = Records.Unsure(guid, seq)
+			if first and Vouched(seq) and (how == "same" or (how == "packed" and Records.Line(guid, seq) == line)) then
+				if first == "" then
+					worded[#worded + 1] = seq
+				elseif not SamePlayerAs(first, relayer) then
+					sure[#sure + 1] = seq
+				end
+			end
+		end
 	end
-	for _, item in ipairs(records) do Keep(item.record.seq, item.text) end
+	for _, item in ipairs(records) do Keep(item.record.seq, item.text, item.record) end
 	for _, item in ipairs(unknown) do Keep(item.seq, item.text) end
+	if refused > 0 then ns.Count("sync.ownRefused", refused) end
+	if own and added > 0 and guid == Me().guid and not recovery then NoteRestore(author) end
+	if #fresh > 0 then
+		table.sort(fresh)
+		Records.MarkUnsure(guid, fresh, relayer)
+	end
+	if #unvouched > 0 then
+		table.sort(unvouched)
+		Records.MarkUnsure(guid, unvouched, "")
+		ns.Count("sync.unvouched", #unvouched)
+	end
+	if #worded > 0 then
+		table.sort(worded)
+		Records.FirstWord(guid, worded, relayer)
+		ns.Count("sync.firstWord", #worded)
+	end
+	local madeSure = false
+	for _, seq in ipairs(sure) do
+		if Records.MakeSure(guid, seq, seq) then madeSure = true end
+	end
+	if madeSure then
+		ns.Count("sync.madeSure")
+		ns.Fire("SureChanged", guid)
+	end
 	if profile and (not author.profile or fromAuthor) then
 		local changed = not SameProfile(author.profile, profile)
 		author.profile = profile
@@ -1185,7 +1490,38 @@ local function StorePage(sender, tail, page, text)
 		ns.Print(L.SYNC_FIRST_PAGES)
 	end
 	ns.Fire("SyncChanged")
-	return true, added
+	return true, added, madeSure or #worded > 0
+end
+
+-- What a holder vouches for in the page it is about to send (1.0.12): every
+-- line of it but those it names (Sync.Unvouched). Kept with our request for
+-- that page from that holder; a page that comes without it, or with a list
+-- that does not read, vouches for nothing.
+local function OnVouch(sender, tail, page, body)
+	local request = requests[tail .. ":" .. page]
+	if not request or Identity.Canon(request.holder) ~= Identity.Canon(sender) then
+		ns.Count("sync.vouchUnexpected")
+		return
+	end
+	request.vouch = nil
+	local from, to = PageRange(page)
+	local unvouched = {}
+	if body ~= "" then
+		for item in (body .. ","):gmatch("([^,]*),") do
+			local a, b = item:match("^(%d+)%-(%d+)$")
+			if not a then
+				a = item:match("^(%d+)$")
+				b = a
+			end
+			a, b = tonumber(a), tonumber(b)
+			if not a or b < a then
+				ns.Count("sync.vouchBad")
+				return
+			end
+			for seq = math.max(a, from), math.min(b, to) do unvouched[seq] = true end
+		end
+	end
+	request.vouch = unvouched
 end
 
 local function OnPageChunk(sender, tail, page, index, total, data)
@@ -1242,13 +1578,14 @@ local function OnPageChunk(sender, tail, page, index, total, data)
 		ns.Count("sync.pageUndecodable")
 		failedHolders(tail)[Identity.Canon(sender)] = Now()
 	else
-		local stored, added = StorePage(sender, tail, page, text)
+		local stored, added, counted = StorePage(sender, tail, page, text, request.vouch)
 		-- A page that brought nothing new: what we still miss of it, this
 		-- holder does not have either (its own copy has a hole there). Asked
 		-- again at once it would send the same page for ever, and keep every
 		-- other journal waiting behind it: it is left alone for a while, and
-		-- the other holders are asked.
-		if stored and added == 0 then
+		-- the other holders are asked. Not one that made lines sure, or gave
+		-- them their first word (1.0.12): asked for that, it did what was asked.
+		if stored and added == 0 and not counted then
 			failedHolders(tail)[Identity.Canon(sender)] = Now()
 			ns.Count("sync.pageNothingNew")
 		end
@@ -1368,6 +1705,7 @@ local function OnHello(sender, fields)
 	local before = peers[canon]
 	local peer = { tail = tail, head = head, lifeHK = lifeHK, playerKey = fields[7], version = fields[3], at = Now(), name = sender }
 	peers[canon] = peer
+	RememberKey(canon, fields[7])
 	Heard(fields[3], true)
 	AnswerVersion(Numbers(fields[3]))
 	-- A hello that announces no journal, with no inventory behind it, is a
@@ -1447,6 +1785,8 @@ local function OnRecord(sender, tail, seq, text)
 	end
 	local head = author.head or 0
 	local stored, how = Records.Store(guid, seq, text, "author")
+	-- From its author: a line held on a relayer's word counts now (1.0.12).
+	if (stored or how == "same") and Records.MakeSure(guid, seq, seq) then ns.Fire("SureChanged", guid) end
 	author.confirmedHead = math.max(author.confirmedHead or 0, seq)
 	author.confirmedLifeHK = Records.LifeAfter(record) or author.confirmedLifeHK
 	if seq > head + 1 then
@@ -1486,6 +1826,7 @@ local function OnPresence(sender, version, playerKey)
 	local member = Identity.Member(sender)
 	if not member or not member.tail or #version > 20 then return end
 	presence[member.canon] = { version = version, playerKey = playerKey ~= "" and playerKey or nil, at = Now() }
+	RememberKey(member.canon, playerKey)
 	local author = ns.db.authors[GuidOf(member.tail)]
 	if author then
 		author.seenAt = Now()
@@ -1570,6 +1911,9 @@ local function OnAddonMessage(prefix, text, channel, sender)
 	elseif kind == "Q" then
 		local tail, page = text:match("^Q%^([%d%-%x]+)%^(%d+)$")
 		if tail then OnRequest(sender, tail, tonumber(page)) end
+	elseif kind == "U" then
+		local tail, page, body = text:match("^U%^([%d%-%x]+)%^(%d+)%^(.*)$")
+		if tail then OnVouch(sender, tail, tonumber(page), body) end
 	elseif kind == "B" then
 		local tail, page, index, total, data = text:match("^B%^([%d%-%x]+)%^(%d+)%^(%d+)%^(%d+)%^(.*)$")
 		if tail then OnPageChunk(sender, tail, tonumber(page), tonumber(index), tonumber(total), data) end
@@ -1608,7 +1952,9 @@ end
 -- Crash recovery
 --
 -- The counter moved while nothing was saved: our own records went out live
--- and some member holds them. Ask them back before numbering new ones.
+-- and some member holds them. Ask them back before numbering new ones. Only
+-- then, and up to the count the counter jumped to, do our own journal's
+-- lines come from a holder (OwnCeiling).
 --------------------------------------------------------------------------------
 
 local function EndRecovery(why)
@@ -1777,6 +2123,7 @@ local function ResetSession()
 	peers, holders, seenHead, advancePending = {}, {}, {}, {}
 	requests, partial, failedBy, busyUntil = {}, {}, {}, {}
 	whispered, gone, heard, presence = {}, {}, {}, {}
+	confirmAsked, confirmTried = {}, {}
 	inventorySent, lastHeadAnnounced = false, nil
 end
 
@@ -1798,6 +2145,7 @@ local function OnGuildChanged()
 end
 
 local function OnLogin()
+	sessionAt = Now()
 	InstallNotFoundFilter()
 	InstallWitness()
 	if C_ChatInfo and Util.Fn(C_ChatInfo.RegisterAddonMessagePrefix) then
@@ -1843,6 +2191,13 @@ local function OnImported()
 	if lastHeadAnnounced ~= nil and Identity.InGuild() then Sync.SendHello("import") end
 end
 
+-- The journals of our own the saved data holds as it is loaded, before the
+-- login adds anything: one missing is the guild's to give back (OwnCeiling).
+ns.Hook("Init", function()
+	for guid, author in pairs(ns.db.authors) do
+		if type(author) == "table" and author.own == true and (author.head or 0) > 0 then ownAtLoad[guid] = true end
+	end
+end)
 ns.On("CHAT_MSG_ADDON", OnAddonMessage)
 ns.Hook("Login", OnLogin)
 ns.Hook("GuildChanged", OnGuildChanged)
@@ -1856,6 +2211,8 @@ ns.Hook("CounterJump", OnCounterJump)
 ns.Hook("JournalChanged", OnOwnJournalChanged)
 -- Every roster read, as before: who is online decides whom to ask.
 ns.Hook("RosterRead", function() Sync.Schedule() end)
+-- The bounties worked out again may name pages to ask again (1.0.12).
+ns.Hook("BountiesChanged", function() Sync.Schedule() end)
 ns.Hook("Debug", function()
 	local inFlight, parts = 0, 0
 	for _ in pairs(requests) do inFlight = inFlight + 1 end
@@ -1898,6 +2255,6 @@ end)
 function Sync.State()
 	return {
 		queue = queue, peers = peers, holders = holders, requests = requests, partial = partial, recovery = recovery,
-		advancePending = advancePending, seenHead = seenHead, outPages = outPages, inventory = HeldEntries(),
+		advancePending = advancePending, seenHead = seenHead, outPages = outPages, inventory = HeldEntries(), failedBy = failedBy,
 	}
 end

@@ -445,9 +445,10 @@ end
 -- Tooltips
 --------------------------------------------------------------------------------
 
-function Theme.TooltipStart(owner, title)
+-- On the right of its owner, unless another anchor is given.
+function Theme.TooltipStart(owner, title, anchor)
 	if not GameTooltip then return false end
-	GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+	GameTooltip:SetOwner(owner, anchor or "ANCHOR_RIGHT")
 	GameTooltip:ClearLines()
 	GameTooltip:AddLine(title, Color("gold"))
 	return true

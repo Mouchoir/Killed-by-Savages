@@ -89,6 +89,13 @@ so a member who logs in later still ends up with everything, including the
 journals of members who are offline. Records of a character are accepted
 live only from that character; pages from a third party must pass validation
 and the chain, and are dropped if the author's own count contradicts them.
+Since 1.0.12 a client takes lines of its own journals from others only to
+give back what the character being played lost: the records of a session a
+crash kept from being saved, up to the count the server's counter shows at
+the next login, or the journal of a character whose saved file no longer
+held it. Nothing is taken back for the account's other characters, nor the
+records of a lost session that brought no honorable kill: the next records
+take their numbers.
 
 ## Commands
 
@@ -264,7 +271,10 @@ version than the newest release around, our own player never among them:
 hover the dotted number for
 their names, versions and when each was last heard from. A player counts
 once, judged by the character heard from last, so it drops off as soon as
-any of its characters runs the new version. Builds deployed by
+any of its characters runs the new version. Since 1.0.12 it shows under
+the main it chose, read as for the players ranking, when that main is one
+of its characters in the guild; else under its display name, else under
+its character with the most kills. Builds deployed by
 `scripts\dev.ps1` say `X.Y.Z-dev` and are never announced.
 
 ## Bounties
@@ -298,12 +308,26 @@ pays too while no kill has filled it.
   close by: its client then writes a witness line. It stands alone
   otherwise. The poster or a herald validates or contests a kill, a
   herald's word over the poster's and the latest herald's over another's.
-  A kill alone opens a window for them, once the fight is over, with what
-  should make one doubt it: nobody else saw the death, its hunter never had
-  a witness, the target was green or grey for the hunter. Gold is due from
-  a witnessed or validated kill; a kill alone fills the bounty but its gold
-  waits. A contested kill fills nothing: the bounty is open again. Since
-  1.0.11 nobody validates or contests a kill that pays them (the window,
+  A kill alone puts a small card in the bottom right corner for them
+  (since 1.0.12; a window above the middle of the screen before), never
+  during a fight: it hides as one starts and comes back after it. It says
+  in a few words what should make one doubt the kill, in full on hover:
+  nobody else saw the death, its hunter never had a witness, the target
+  was green or grey for the hunter. Gold is due from
+  a witnessed or validated kill. Since 1.0.12 a bounty fills at its first
+  proven kill: a witnessed one when it is made, a validated one when it is
+  validated. A kill alone fills nothing yet: the bounty stays open and the
+  kill waits for a word, and a kill proven before it takes the bounty (the
+  kill alone is "Overtaken": it counts for nothing, nobody is asked about
+  it any more). Before 1.0.12 a kill alone filled the bounty and its gold
+  waited. The bounty's detail names the witness of a witnessed kill. The
+  poster or a herald can also contest one member's share of a kill with
+  its "Shares" button (since 1.0.12): the others keep theirs and share the
+  pot, and a herald's word on a share stands over the poster's. The last
+  share left is the kill itself, contested whole; a contested share that
+  leaves a single player makes it a kill alone, which waits again. A
+  contested kill fills nothing: the bounty is open again. Since
+  1.0.11 nobody validates or contests a kill that pays them (the card,
   the buttons and the addon itself ignore their word). The poster's own
   kill on a bounty that only the poster put gold in (or none) does
   nothing: the bounty stays open. A kill on which nobody owes anything (a
@@ -398,13 +422,13 @@ with a game sound each:
   nor for what comes in during the minute after login.
 - **The bounties**: a head taken (a bounty filled by you), your target
   fallen (a bounty you put or gave to, filled by other members), a bounty in
-  sight, spotted by a member, in your zone, and the windows of the section
-  above: camped, a join request, the nameplates question, a kill to
-  validate.
+  sight, spotted by a member, in your zone, the windows of the section
+  above (camped, a join request, the nameplates question) and the card of
+  a kill to validate.
 - **The guild**: a small card at the side for another member's kill, off by
   default.
 
-They show in three places: the centre banner, one at a time by priority
+They show in four places: the centre banner, one at a time by priority
 (head taken, nemesis, spree, podium, target fallen, prey, kill), at most
 three waiting, the least important dropped (the kill feed keeps
 everything), kills within two seconds making one banner, and in a group of
@@ -412,8 +436,10 @@ six or more only killing blows having one; the top band (in sight, spotted,
 in your zone), one at a time, the more urgent first, never during a fight
 nor with a banner (it waits for them, a banner on its way included, and a
 banner sends it away), fading in and out where it stands, nothing on it
-moving or growing; and the windows, which wait for the end of a fight. Nothing plays in a dungeon or
-a battleground, where enemies are secret, but the band of a followed
+moving or growing; the windows, which wait for the end of a fight; and
+the claim card, small, in the bottom right corner, one at a time, hidden
+as soon as a fight starts and back after it. Nothing plays in a dungeon
+or a battleground, where enemies are secret, but the band of a followed
 bounty spotted when the option asks for it. Banners also play during a
 fight, unless asked not to. The Target and Invite buttons are the game's
 protected buttons: they are set up out of combat, and a fight can neither
@@ -427,10 +453,10 @@ validate.
 
 The Animations page of the Options turns each kind on or off, turns them
 all off, and has "Move and resize the alerts": the centre banner, the top
-band and the windows are dragged where the player wants them and sized
-from 50 to 200 % (the corner, or the mouse wheel), out of combat;
-"Default" puts them back. The Tests page, or `/kbs test <name>`, plays any
-moment with invented names and numbers, marked "Test", even when its
+band, the windows and the claim card are dragged where the player wants
+them and sized from 50 to 200 % (the corner, or the mouse wheel), out of
+combat; "Default" puts them back. The Tests page, or `/kbs test <name>`,
+plays any moment with invented names and numbers, marked "Test", even when its
 animation is off; nothing is written to a journal or sent to the guild.
 Three tests use the real game, marked with a gold dot: "My target has a
 price" (your real target, treated as a bounty target for a minute), "Claim
@@ -664,7 +690,26 @@ a client cannot check is that a kill, a witness line, a sighting or a
 payment happened: a modified
 client could write any of them. That is why a kill held by one journal
 alone waits for the poster or a herald, while two journals, or one and a
-witness, make it due. "Paid" is the payer's word (its client saw the game
+witness, make it due. A modified client could also relay lines it made up
+in another member's journal: since 1.0.12 a line that counts for the
+bounties (a kill, a bounty, a decision, a share, a witness, a payment)
+that came from anyone but its author counts once its author's copy, or
+two holders of different players that each hold it sure themselves, say
+the same, and the client asks again for such pages, the author first.
+Before each page a holder says which of its lines it does not vouch for:
+those it holds on another holder's word, or above the head their author
+announced; a page from a client before 1.0.12, which says nothing before
+it, vouches for none. Until then the bounty shows "N
+lines to confirm", or does not show at all if it is its own line that
+waits. The author's own client takes lines of its journal from others only
+to give back what a crash or a lost saved file took (see above). Two characters of one player are one word: their player key comes
+from the profile their journal brings, else from the key each last said
+in a hello or a presence message, which the client keeps from one session
+to the next, and a member that tells others what it holds says its key
+first. This narrows forgery without ending it: a modified client can lie
+about its own player key or about what it holds sure, and a member never
+heard from counts as another player.
+"Paid" is the payer's word (its client saw the game
 send the mail, or its player clicked "Already paid (trade)"), "received"
 is the receiver's client reading a tagged mail with gold in its inbox. The
 addon itself moves no gold and reads no mail's text.

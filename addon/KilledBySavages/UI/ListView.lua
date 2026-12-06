@@ -21,6 +21,29 @@ local HEADER = 22
 local GUTTER = 18
 ListView.HEADER = HEADER
 
+-- The mark of a rank to give, in both looks: an orange chevron edged in
+-- dark (Media\Look\rank-up), 12 x 9, the middle band of its texture. Up for
+-- a rank more; turned down for a rank less (an alt above the rank of alts).
+-- The row's tooltip says what is missing.
+local MARK_W, MARK_H = 12, 9
+local MARK_UP, MARK_DOWN = { 0, 1, 0.125, 0.875 }, { 0, 1, 0.875, 0.125 }
+
+local function NewMark(row)
+	local mark = row:CreateTexture(nil, "ARTWORK")
+	mark:SetSize(MARK_W, MARK_H)
+	mark:SetTexture(ns.Look.ART.rankUp)
+	mark:SetTexCoord(unpack(MARK_UP))
+	mark:Hide()
+	return mark
+end
+
+local function ShowMark(mark, column, data)
+	mark.on = data[column.mark] and true or false
+	mark.down = mark.on and column.markDown ~= nil and data[column.markDown] == true
+	mark:SetTexCoord(unpack(mark.down and MARK_DOWN or MARK_UP))
+	if mark.on then mark:Show() else mark:Hide() end
+end
+
 local function HasScrollBox()
 	return Util.Fn(CreateScrollBoxListLinearView) ~= nil and Util.Fn(CreateDataProvider) ~= nil
 		and type(ScrollUtil) == "table" and Util.Fn(ScrollUtil.InitScrollBoxListWithScrollBar) ~= nil
@@ -30,7 +53,8 @@ end
 --   sortBy = the row field to sort on when it is not the one shown (a time shown as text),
 --   classColor = true (the row's class) or the row field holding the class file to colour the cell with,
 --   tip = a line under the header's name when the mouse rests on it,
---   mark = the row field that, when set, puts a small orange square before the text,
+--   mark = the row field that, when set, puts the orange chevron of a rank to give before the text,
+--   markDown = the row field that turns it down (a rank less),
 --   button = { text, onClick = fn(data), selected = fn(data), selectedText }: an action on the row's
 --   item, a dark button lit and inert on the rows where it is already done, saying selectedText there;
 --   again = true lets a lit button act once more (to undo), enabled = fn(data) rests it on the rows
@@ -171,11 +195,8 @@ function ListView.New(parent, columns, options)
 				text:SetWidth(column.width - 8)
 				row.cells[index] = { text = text }
 				if column.mark then
-					local mark = row:CreateTexture(nil, "ARTWORK")
-					mark:SetSize(6, 6)
-					mark:SetPoint("LEFT", cx + 6, 0)
-					mark:SetColorTexture(Theme.COLORS.warn[1], Theme.COLORS.warn[2], Theme.COLORS.warn[3], 1)
-					mark:Hide()
+					local mark = NewMark(row)
+					mark:SetPoint("LEFT", cx + 2, 0)
 					row.cells[index].mark = mark
 				end
 			end
@@ -215,10 +236,7 @@ function ListView.New(parent, columns, options)
 				local value = data[column.key]
 				if column.format then value = column.format(value, data) end
 				cell.text:SetText(value == nil and "" or tostring(value))
-				if cell.mark then
-					cell.mark.on = data[column.mark] and true or false
-					if cell.mark.on then cell.mark:Show() else cell.mark:Hide() end
-				end
+				if cell.mark then ShowMark(cell.mark, column, data) end
 				if column.icon == "class" then
 					Theme.ClassIcon(cell.icon, data.class)
 				elseif column.icon == "race" then
@@ -366,7 +384,8 @@ end
 -- column leads: the one the list is sorted on, in bone and larger, while
 -- the other numbers stay muted. The columns are those above, plus kind:
 --   "rank"    the place: the clawed medal of the first three, a number
---             after; mark = the row field that puts the orange square first
+--             after; mark = the row field that puts the orange chevron first,
+--             markDown the one that turns it down
 --   "who"     a face in its ring, a name, a line under it:
 --             face = fn(data) -> race, sex, class (crest = true puts the
 --             class crest at its foot), name = fn(data) -> text, r, g, b (the
@@ -437,11 +456,9 @@ local function MakeCell(row, column, cx)
 	local kind = column.kind or "text"
 	if kind == "rank" then
 		if column.mark then
-			local mark = row:CreateTexture(nil, "ARTWORK")
-			mark:SetSize(6, 6)
-			mark:SetPoint("LEFT", row, "LEFT", cx + 4, 0)
-			mark:SetColorTexture(Theme.COLORS.warn[1], Theme.COLORS.warn[2], Theme.COLORS.warn[3], 1)
-			mark:Hide()
+			-- Clear of the medal, which starts at cx + 15.
+			local mark = NewMark(row)
+			mark:SetPoint("LEFT", row, "LEFT", cx + 1, 0)
 			cell.mark = mark
 		end
 		local medal = row:CreateTexture(nil, "ARTWORK")
@@ -591,10 +608,7 @@ local function FillCell(view, cell, column, data)
 	local kind = column.kind or "text"
 	if kind == "rank" then
 		local rank = data[column.key]
-		if cell.mark then
-			cell.mark.on = data[column.mark] and true or false
-			if cell.mark.on then cell.mark:Show() else cell.mark:Hide() end
-		end
+		if cell.mark then ShowMark(cell.mark, column, data) end
 		if Look.Medal(cell.medal, rank) then
 			cell.text:SetText("")
 		else

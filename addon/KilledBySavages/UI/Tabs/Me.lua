@@ -101,6 +101,7 @@ local function Build(frame)
 	hint:SetJustifyH("LEFT")
 	hint:SetTextColor(Theme.Color("muted"))
 	hint:SetText(L.ME_ALIAS_HINT)
+	frame.aliasHint = hint
 	local summary = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 	summary:SetPoint("TOPLEFT", 4, -34)
 	summary:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -4, -34)
@@ -218,7 +219,10 @@ local function BuildSavages(frame)
 	local hint = Look.Text(frame, 10, "muted")
 	hint:SetPoint("LEFT", apply, "RIGHT", 10, 0)
 	hint:SetPoint("RIGHT", frame, "RIGHT", 0, 0)
+	-- On two lines where one is too short: the row is tall enough for them.
+	hint:SetWordWrap(true)
 	hint:SetText(L.ME_ALIAS_HINT)
+	frame.aliasHint = hint
 	local summary = Look.Text(frame, 12, "sand")
 	summary:SetPoint("TOPLEFT", 8, -32)
 	frame.summary = summary

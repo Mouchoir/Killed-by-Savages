@@ -198,9 +198,11 @@ end
 -- Who falls short
 --------------------------------------------------------------------------------
 
-local function Issue(character, kind, part)
+-- down: the rank to give is a lower one, for an alt above the rank of alts
+-- (a smaller index); every other issue is a rank more.
+local function Issue(character, kind, part, down)
 	return {
-		guid = character.guid, name = character.name, class = character.class, kind = kind,
+		guid = character.guid, name = character.name, class = character.class, kind = kind, down = down == true,
 		have = character.rankName, want = part.name ~= "" and part.name or NameAt(part.index) or "?",
 	}
 end
@@ -249,7 +251,7 @@ local function Build()
 				if character == main then
 					if character.rankIndex > rule.expected.index then issues[#issues + 1] = Issue(character, "main", rule.expected) end
 				elseif rule.reroll and character.rankIndex ~= rule.reroll.index then
-					issues[#issues + 1] = Issue(character, "reroll", rule.reroll)
+					issues[#issues + 1] = Issue(character, "reroll", rule.reroll, character.rankIndex < rule.reroll.index)
 				end
 			end
 		else

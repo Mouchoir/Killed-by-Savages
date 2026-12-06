@@ -769,4 +769,419 @@ for _, client in ipairs({ S, T }) do
 		client.db().errors[1] and (tostring(client.db().errors[1].where) .. ": " .. tostring(client.db().errors[1].message)))
 end
 
+--------------------------------------------------------------------------------
+section("The chevron of a rank to give (1.0.12)")
+--------------------------------------------------------------------------------
+
+-- The first rank sets the rule: a main at Blade (2) or above, alts at Squire
+-- (4), seen from Blade. Corin names his main and goes down to Scout (3): a
+-- rank more. Isolde names herself: her alt, at Scout, is above the rank of
+-- alts, a rank less, the only one of her player. Then she names her alt: the
+-- alt under Blade (a rank more), Isolde above the rank of alts (a rank less),
+-- both on her player's row, which points up. Isolde's board is Savages,
+-- Ysolde's (Blade, who sees) Classic. Everything is put back after.
+local function RankChevrons()
+	local function SetRank(client, rank)
+		local roster = Mock.GuildRoster()
+		for _, entry in ipairs(roster) do
+			if entry.guid == client.guid then entry.rank = rank end
+		end
+		Mock.SetGuildRoster(roster)
+		client.state.rank = rank
+		advance(11)
+		for _, member in ipairs(Mock.clients) do
+			if member.online then member.fire("GUILD_ROSTER_UPDATE") end
+		end
+		advance(2)
+	end
+	-- Which way a row's chevron points: "none" without one.
+	local function Chevron(viewer, row)
+		local mark = row and row.cells[1].mark
+		if not (mark and mark.on and Shown(mark)) then return "none" end
+		if mark.texturePath ~= viewer.ns.Look.ART.rankUp or mark.width ~= 12 or mark.height ~= 9 then return "square" end
+		local coords = mark.texCoord or {}
+		if coords[1] == 0 and coords[2] == 1 and coords[3] == 0.125 and coords[4] == 0.875 then return "up" end
+		if coords[1] == 0 and coords[2] == 1 and coords[3] == 0.875 and coords[4] == 0.125 then return "down" end
+		return "coords " .. table.concat(coords, ",")
+	end
+	local function KeyOf(viewer, guid) return viewer.ns.Stats.AuthorInfo(guid).playerKey or ("char:" .. guid) end
+	local function PlayerRowOf(viewer, client)
+		local key = KeyOf(viewer, client.guid)
+		viewer.ns.UI.SelectTab("players")
+		return RowFor(viewer.env.KilledBySavagesFrame.tabFrames.players.view, function(data) return data.key == key end)
+	end
+	-- On a viewer's board: Isolde's player, Corin's, Ysolde's on the players'
+	-- list; Isolde, her alt, Corin on the characters'.
+	local function Ways(viewer)
+		local ways = {}
+		for _, client in ipairs({ S, T, U }) do ways[#ways + 1] = Chevron(viewer, PlayerRowOf(viewer, client)) end
+		viewer.ns.UI.SelectTab("characters")
+		local view = viewer.env.KilledBySavagesFrame.tabFrames.characters.view
+		for _, client in ipairs({ S, Alt, T }) do
+			ways[#ways + 1] = Chevron(viewer, RowFor(view, function(data) return data.guid == client.guid end))
+		end
+		return table.concat(ways, " ")
+	end
+	local function TipLines(viewer, row)
+		row:GetScript("OnEnter")(row)
+		return viewer.env.GameTooltip.tooltipLines or {}
+	end
+
+	for _, viewer in ipairs({ S, U }) do
+		viewer.ns.UI.Show()
+		viewer.ns.UI.SetBucket("all")
+		viewer.ns.UI.SetPeriod("all")
+	end
+	local onSavages, onClassic = Ways(S), Ways(U)
+	check("no rule yet: no chevron on Isolde's board (Savages) nor on Ysolde's (Classic)", S.env.KilledBySavagesFrame.savages == true
+		and U.env.KilledBySavagesFrame.savages == nil and onSavages == "none none none none none none"
+		and onClassic == "none none none none none none", onSavages .. " / " .. onClassic)
+
+	S.ns.Ranks.Set(2, 4, 2)
+	advance(5)
+	T.ns.Identity.SetMain(T.guid)
+	S.ns.Identity.SetMain(S.guid)
+	advance(5)
+	SetRank(T, 3)
+	onSavages, onClassic = Ways(S), Ways(U)
+	check("Savages: up for a rank more (Corin under Blade), down for an alt above the rank of alts, down on its player's row too",
+		onSavages == "down up none none down up", onSavages)
+	check("Classic: the same chevrons", onClassic == "down up none none down up", onClassic)
+
+	-- Where it sits: in the Savages look clear of the medal of the first
+	-- three, in Classic before a place of three figures.
+	local row = PlayerRowOf(S, S)
+	local cell = row and row.cells[1]
+	local cache = {}
+	local markAt = cell and Mock.Rect(cell.mark, cache, row)
+	local medalAt = cell and Mock.Rect(cell.medal, cache, row)
+	check("Savages: the chevron, 12 x 9, ends 2 units before the medal", markAt ~= nil and medalAt ~= nil and Shown(cell.medal)
+		and markAt.right - markAt.left == 12 and markAt.top - markAt.bottom == 9 and medalAt.left - markAt.right >= 2,
+		markAt and medalAt and ("%s to %s, medal from %s"):format(markAt.left, markAt.right, medalAt.left))
+	row = PlayerRowOf(U, S)
+	cell = row and row.cells[1]
+	cache = {}
+	markAt = cell and Mock.Rect(cell.mark, cache, row)
+	local textAt = cell and Mock.Rect(cell.text, cache, row)
+	local threeFigures = Mock.TextWidth("999", 12)
+	check("Classic: the chevron ends before a place of three figures, right-aligned", markAt ~= nil and textAt ~= nil
+		and markAt.right - markAt.left == 12 and textAt.right - threeFigures - markAt.right >= 1.5,
+		markAt and textAt and ("%s to %s, text from %s"):format(markAt.left, markAt.right, textAt.right - threeFigures))
+
+	S.ns.Identity.SetMain(Alt.guid)
+	advance(5)
+	onSavages, onClassic = Ways(S), Ways(U)
+	check("Savages: her alt named main (under Blade) and Isolde above the rank of alts: up on her player's row, each its own way on the characters'",
+		onSavages == "up up none down up up", onSavages)
+	check("Classic: the same chevrons", onClassic == "up up none down up up", onClassic)
+	local lines = {}
+	for _, said in ipairs(TipLines(S, PlayerRowOf(S, S))) do lines[said] = true end
+	check("Savages: that row's tooltip says both, as before", lines[S.ns.L.RANKS_TOOLTIP] == true
+		and lines[S.ns.Ranks.Line(S.ns.Ranks.Issue(S.guid))] == true and lines[S.ns.Ranks.Line(S.ns.Ranks.Issue(Alt.guid))] == true)
+
+	S.ns.Identity.SetMain(nil)
+	T.ns.Identity.SetMain(nil)
+	SetRank(T, 1)
+	S.ns.Ranks.Set(nil)
+	advance(5)
+	onSavages, onClassic = Ways(S), Ways(U)
+	check("the rule taken back, the ranks and mains as they were: no chevron left", onSavages == "none none none none none none"
+		and onClassic == "none none none none none none", onSavages .. " / " .. onClassic)
+	for _, viewer in ipairs({ S, U }) do viewer.ns.UI.Hide() end
+	for _, client in ipairs({ S, T, U }) do
+		check(client.name .. ": no error recorded", #client.db().errors == 0,
+			client.db().errors[1] and (tostring(client.db().errors[1].where) .. ": " .. tostring(client.db().errors[1].message)))
+	end
+end
+RankChevrons()
+
+--------------------------------------------------------------------------------
+section("Every text whole and inside its panel (1.0.12)")
+--------------------------------------------------------------------------------
+
+-- From here on the fake client measures (Mock.MEASURE): a text's width is an
+-- estimate, a little wide, and places come from the anchors it keeps.
+-- tests/layout.lua tells a text cut (one line wider than its room, more lines
+-- than its height) or out of the panel it is drawn in. Four new players of
+-- the guild's first rank (who may publish and set who may): the two looks in
+-- the two languages. The guild's ranks become ten names of 15 letters, the
+-- game's longest: the news form's rank buttons take five lines in the
+-- Savages look. Last of the file: the ranks and the measures stay so.
+local function TextsInPanels()
+	local Layout = dofile("tests/layout.lua")(Mock)
+	Mock.MEASURE = true
+	local LONG_RANKS = { "Seigneur guerre", "Héraut d'ombres", "Lame de l'élite", "Éclaireur alpha", "Écuyer de garde",
+		"Proie favorite", "Recrue en essai", "Vétéran marches", "Champion arènes", "Banni de meute" }
+	local function LongRanks(count)
+		for index = #Mock.RANKS, 1, -1 do Mock.RANKS[index] = nil end
+		for index = 1, count do Mock.RANKS[index] = LONG_RANKS[index] end
+	end
+	LongRanks(10)
+	local cast = {
+		{ label = "Savages fr", spec = { name = "Aldric Venn", guid = Guid(811), class = "WARRIOR", race = "Human", battleTag = "Aldric#1101" } },
+		{ label = "Savages en", spec = { name = "Brena Holt", guid = Guid(812), class = "PRIEST", race = "Dwarf", battleTag = "Brena#1202",
+			locale = "enUS" } },
+		{ label = "Classic fr", classic = true, spec = { name = "Cassel Dorn", guid = Guid(813), class = "ROGUE", race = "Gnome",
+			battleTag = "Cassel#1303" } },
+		{ label = "Classic en", classic = true, spec = { name = "Dalia Rook", guid = Guid(814), class = "MAGE", race = "Human",
+			battleTag = "Dalia#1404", locale = "enUS" } },
+	}
+	local roster = { { guid = S.guid, rank = 0 }, { guid = T.guid, rank = 1 }, { guid = Alt.guid, rank = 3 }, { guid = U.guid, rank = 2 } }
+	for _, player in ipairs(cast) do
+		player.spec.lifetime, player.spec.rank = 20, 0
+		if player.classic then player.spec.saved = { settings = { look = "classic" } } end
+		player.client = NewClient(player.spec)
+		roster[#roster + 1] = { guid = player.client.guid, rank = 0 }
+	end
+	Mock.SetGuildRoster(roster)
+	for _, player in ipairs(cast) do player.client.login() end
+	advance(30)
+	KillingBlow(cast[1].client, HORDE[6])
+	KillingBlow(cast[3].client, HORDE[6])
+	-- Two announcements, the first with the link of its Discord message: the
+	-- line under the title is at its longest while some wait to be read.
+	local first = cast[1].client
+	local linked = first.ns.News.Publish({ title = "Sortie au Bastion", when = Mock.Server() + 2 * 86400,
+		text = "Rendez-vous devant la porte.\nDeux groupes, départ 21 h.",
+		link = "https://discord.com/channels/1234567890123456789/1234567890123456789/1234567890123456789" })
+	advance(5)
+	first.ns.News.Publish({ title = "Raid du soir", when = Mock.Server() + 3 * 86400, text = "Potions et réparations." })
+	advance(30)
+
+	-- Every text of the board: every tab and the four option pages, the
+	-- announcement read, the form new and correcting one (its error shown),
+	-- the Bug / Suggestion panel.
+	local function Audit(client)
+		local ui, window, troubles = client.ns.UI, client.env.KilledBySavagesFrame, {}
+		local function Add(where, list)
+			for _, entry in ipairs(list) do troubles[#troubles + 1] = where .. ": " .. entry end
+		end
+		for _, key in ipairs(ui.tabOrder) do
+			Click(window.tabButtons[key])
+			Add(key, Layout.Problems(window, client.frames, window))
+		end
+		Click(window.tabButtons.options)
+		for _, key in ipairs({ "general", "animations", "bounties", "tests" }) do
+			ui.SelectOptionPage(window.tabFrames.options, key)
+			Add("options " .. key, Layout.Problems(window, client.frames, window))
+		end
+		ui.SelectOptionPage(window.tabFrames.options, "general")
+		Click(window.tabButtons.news)
+		local tab = window.tabFrames.news
+		tab.selected = linked.id
+		ui.Refresh()
+		Add("news read", Layout.Problems(window, client.frames, tab))
+		Click(tab.newButton)
+		Add("news form", Layout.Problems(window, client.frames, tab))
+		Click(tab.form.cancel)
+		Click(tab.edit)
+		tab.form.error:SetText(client.ns.L.NEWS_ERROR_RIGHT)
+		Add("news form correcting", Layout.Problems(window, client.frames, tab))
+		tab.form.error:SetText("")
+		Click(tab.form.cancel)
+		Click(window.bugButton)
+		Add("Bug panel", Layout.Problems(window, client.frames, window.bugPanel))
+		window.bugPanel:Hide()
+		return troubles
+	end
+	for _, player in ipairs(cast) do
+		player.client.slash("")
+		local troubles = Audit(player.client)
+		check(player.label .. ": every text of the board whole and inside its panel (tabs, option pages, news form, Bug panel)",
+			#troubles == 0, table.concat(troubles, " | "):sub(1, 400))
+	end
+
+	for _, player in ipairs(cast) do
+		local client, label = player.client, player.label
+		local texts = client.ns.L
+		local window = client.env.KilledBySavagesFrame
+		local function Whole(region, under) return #Layout.Problems(window, { region }, under or window) == 0 end
+		local function Where(region) return Layout.Where(region, window) or { left = 0, right = 0, top = 0, bottom = 0 } end
+		local function Lines(holder) return math.floor((Where(holder).top - Where(holder).bottom + 3) / 23 + 0.5) end
+		Click(window.tabButtons.news)
+		local tab = window.tabFrames.news
+		Click(tab.newButton)
+		local newsForm = tab.form
+		-- The line on whom it is for clear of the error and the buttons at the
+		-- panel's foot, an error shown.
+		local function Clear()
+			newsForm.error:SetText(texts.NEWS_ERROR_RIGHT)
+			local foot = math.max(Where(newsForm.error).top, Where(newsForm.publish).top, Where(newsForm.cancel).top)
+			local clear = Where(newsForm.hint).bottom >= foot + 4 and Whole(newsForm.hint)
+			newsForm.error:SetText("")
+			return clear
+		end
+		local level, ranks = Where(newsForm.level), Where(newsForm.rankHolder)
+		check(label .. ": the level and its box sit under For in the labels' column, inside the panel", Whole(newsForm.levelLabel)
+			and level.right <= ranks.left - 4 and level.top <= Where(newsForm.forLabel).bottom and level.left >= Where(tab.detail).left + 4
+			and level.bottom >= Where(tab.detail).bottom + 4, ("%d / %d"):format(level.right, ranks.left))
+		if not player.classic then
+			check(label .. ": the form's date note is one line inside the panel", Whole(newsForm.dateHint))
+			local lines, well = Lines(newsForm.rankHolder), Where(newsForm.well)
+			check(label .. ": ten long ranks take five lines: the description gives up their room, the line on whom stays clear",
+				lines == 5 and well.top - well.bottom == 32 and Clear(), ("%d lines, well %d"):format(lines, well.top - well.bottom))
+			LongRanks(6)
+			newsForm.FillRanks()
+			lines, well = Lines(newsForm.rankHolder), Where(newsForm.well)
+			check(label .. ": six take three lines: the description keeps its height, the line on whom stays clear",
+				lines == 3 and well.top - well.bottom == 60 and Clear(), ("%d lines, well %d"):format(lines, well.top - well.bottom))
+			LongRanks(10)
+			newsForm.FillRanks()
+		else
+			check(label .. ": ten long ranks: the line on whom stays clear of the error and the buttons", Clear())
+		end
+		Click(newsForm.cancel)
+		tab.selected = linked.id
+		client.ns.UI.Refresh()
+		local hint = tab.view.linkHint
+		if not player.classic then
+			local link, copyLine, edit = Where(tab.view.link), Where(hint), Where(tab.edit)
+			check(label .. ": the line on copying the link is under its box, inside the panel, the buttons further down",
+				Shown(hint) and Whole(hint) and copyLine.top <= link.bottom and math.abs(copyLine.left - link.left) <= 1 and edit.top <= copyLine.bottom - 8,
+				("%d %d %d"):format(link.bottom, copyLine.bottom, edit.top))
+			local sub, list = Where(tab.subText), Where(tab.list)
+			check(label .. ": the line under the news title is whole, in the head above the list",
+				tab.subText.text:find(texts.LOOK_NEWS_FROM, 1, true) ~= nil and Whole(tab.subText) and sub.bottom >= list.top + 4)
+			Click(window.tabButtons.me)
+			local meTab = window.tabFrames.me
+			local aliasAt, summaryAt = Where(meTab.aliasHint), Where(meTab.summary)
+			check(label .. ": the line on my display name is whole beside its box, above the summary",
+				Whole(meTab.aliasHint) and aliasAt.bottom >= summaryAt.top + 2, ("%s %d / %d"):format(tostring(Whole(meTab.aliasHint)),
+				aliasAt.bottom, summaryAt.top))
+		else
+			check(label .. ": the line on copying the link ends inside the panel", Shown(hint) and Whole(hint))
+			Click(window.tabButtons.options)
+			client.ns.UI.SelectOptionPage(window.tabFrames.options, "bounties")
+			local follow
+			for _, box in ipairs(window.tabFrames.options.prefBoxes or {}) do
+				if box.key == "followInstances" then follow = box end
+			end
+			check(label .. ": the option on following in dungeons has its label whole on one line",
+				follow ~= nil and Shown(follow) and Whole(follow.label))
+			client.ns.UI.SelectOptionPage(window.tabFrames.options, "general")
+		end
+	end
+
+	-- The bounties of 1.0.12 on the board: a kill two members hold, its
+	-- "Shares" list open on two names of twelve letters, and a kill alone a
+	-- member saw die, its witness by name in the kill's line. The four are
+	-- heralds, and none of them is paid by these kills. What 1.0.12 adds is
+	-- looked at: the list and the witness's line, in the Savages look inside
+	-- the card's scroll child (placed by the fake client, SetScrollChild).
+	-- (The Classic detail cuts a kill's line with two long names, its whole
+	-- text in the tooltip: so since before 1.0.12.)
+	local function Member(number, name, class)
+		local member = NewClient({ name = name, guid = Guid(number), class = class, race = "Human", lifetime = 20, rank = 3,
+			battleTag = name:sub(1, 6) .. "#" .. number })
+		roster[#roster + 1] = { guid = member.guid, rank = 3 }
+		return member
+	end
+	local hunter = Member(815, "Wolfhartbane", "WARRIOR")
+	local partner = Member(816, "Silverbrooke", "HUNTER")
+	local seer = Member(817, "Thornewhisle", "DRUID")
+	Mock.SetGuildRoster(roster)
+	for _, member in ipairs({ hunter, partner, seer }) do member.login() end
+	advance(30)
+	local function Wanted(number, name)
+		Mock.AddPlayer(Guid(number), { name = name, class = "ROGUE", race = "Orc", faction = "Horde" })
+		return { guid = Guid(number), tail = first.ns.Util.Tail(Guid(number)), name = name, class = "ROGUE", race = "Orc", level = 60 }
+	end
+	local together, watched = Wanted(821, "Grukmalthar"), Wanted(822, "Vexalindra")
+	local togetherId = first.ns.Bounty.Post(together, 4 * GOLD, 30, "1")
+	local watchedId = first.ns.Bounty.Post(watched, 2 * GOLD, 30, "1")
+	advance(10)
+	-- The partner's assist and the hunter's killing blow: one death.
+	partner.state.target = together.guid
+	partner.fire("UNIT_DIED", together.guid)
+	GainHK(partner)
+	KillingBlow(hunter, together)
+	KillingBlow(hunter, watched)
+	seer.ns.Bounty.Witness(watched.tail, 1424, 0.45, 0.62)
+	local function Ready(client)
+		local a, b = client.ns.Bounty.Get(togetherId), client.ns.Bounty.Get(watchedId)
+		return a ~= nil and a.claims[1] ~= nil and #a.claims[1].beneficiaries == 2 and b ~= nil and b.claims[1] ~= nil
+			and b.claims[1].witness ~= nil
+	end
+	local claimsIn = Mock.advanceUntil(function()
+		for _, player in ipairs(cast) do
+			if not Ready(player.client) then return false end
+		end
+		return true
+	end, 120)
+	local function Visible(region, root)
+		local depth = 0
+		while region and depth < 64 do
+			if region.shown == false then return false end
+			if region == root then return true end
+			region, depth = region.parent, depth + 1
+		end
+		return false
+	end
+	local function Saying(client, window, fragment)
+		for _, region in ipairs(client.frames) do
+			if region.kind == "FontString" and type(region.text) == "string" and region.text:find(fragment, 1, true) and Visible(region, window) then
+				return region
+			end
+		end
+		return nil
+	end
+	for _, player in ipairs(cast) do
+		local client, label, texts = player.client, player.label, player.client.ns.L
+		local window = client.env.KilledBySavagesFrame
+		client.ns.UI.SelectBounty(togetherId)
+		local opener
+		if player.classic then
+			opener = window.tabFrames.bounties.detail.claims[1].shares
+		else
+			local said = Saying(client, window, texts.CLAIM_SHARES)
+			opener = said and said.parent
+			while opener and not (opener.GetScript and opener:GetScript("OnClick")) do opener = opener.parent end
+		end
+		if opener then Click(opener) end
+		local owner = player.classic and window.tabFrames.bounties.detail or window.sheet
+		local rows = 0
+		for _, row in ipairs(owner and owner.shareList and owner.shareList.rows or {}) do
+			if Visible(row, window) then rows = rows + 1 end
+		end
+		local listTroubles = owner and owner.shareList and Layout.Problems(window, client.frames, owner.shareList) or { "no list" }
+		client.ns.UI.SelectBounty(watchedId)
+		local witnessLine = Saying(client, window, texts.CLAIM_WITNESSED_BY:format("Thornewhisle"))
+		local witnessTroubles = witnessLine and Layout.Problems(window, { witnessLine }, window) or {}
+		check(label .. ": a kill's Shares list open on two long names, a witness by name: every text whole and inside its panel", claimsIn
+			and opener ~= nil and rows == 2 and witnessLine ~= nil and #listTroubles == 0 and #witnessTroubles == 0,
+			("%s %s %d %s | %s | %s"):format(tostring(claimsIn), tostring(opener ~= nil), rows, tostring(witnessLine ~= nil),
+			table.concat(listTroubles, " ; "):sub(1, 200), table.concat(witnessTroubles, " ; "):sub(1, 200)))
+	end
+
+	-- The checker itself: a text wider than its line is cut, one with more
+	-- lines than its height too, one past its panel's edge is out, a hidden
+	-- one is not looked at.
+	local probeBoard = first.env.KilledBySavagesFrame
+	local probe = probeBoard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	probe:SetPoint("TOPLEFT", probeBoard, "TOPLEFT", 10, -10)
+	probe:SetWidth(40)
+	probe:SetWordWrap(false)
+	probe:SetText("A line far wider than its forty pixels")
+	local cut = Layout.Problems(probeBoard, { probe })
+	probe:SetWordWrap(true)
+	probe:SetHeight(12)
+	local tall = Layout.Problems(probeBoard, { probe })
+	probe:ClearAllPoints()
+	probe:SetPoint("TOPLEFT", probeBoard, "TOPRIGHT", -20, -10)
+	probe:SetWidth(0)
+	local out = Layout.Problems(probeBoard, { probe })
+	probe:Hide()
+	local hidden = Layout.Problems(probeBoard, { probe })
+	check("the checker sees a line cut, lines cut in their height, a text out of its panel, and passes a hidden one",
+		#cut == 1 and cut[1]:find("cut: one line", 1, true) ~= nil and #tall == 1 and tall[1]:find("line(s)", 1, true) ~= nil
+		and #out == 1 and out[1]:find("out of board", 1, true) ~= nil and #hidden == 0,
+		table.concat(cut, ";") .. " / " .. table.concat(tall, ";") .. " / " .. table.concat(out, ";"))
+
+	for _, player in ipairs(cast) do
+		local errors = player.client.db().errors
+		check(player.label .. ": no error recorded", #errors == 0, errors[1] and (tostring(errors[1].where) .. ": " .. tostring(errors[1].message)))
+	end
+end
+TextsInPanels()
+
 Mock.finish()

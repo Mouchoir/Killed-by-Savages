@@ -312,6 +312,209 @@ end
 -- Frames: just enough widget API for the addons and their windows.
 --------------------------------------------------------------------------------
 
+-- Text sizes, for tests/layout.lua and the widths of Mock.MEASURE. The fake
+-- client draws nothing: a text's width is an estimate from its letters, in
+-- shares of its font's size, after Friz Quadrata, the game's face (a little
+-- wide rather than narrow, so that a text found to fit does in game).
+local FONT_OBJECT_SIZES = {
+	GameFontHighlightSmall = 10, GameFontNormalSmall = 10, GameFontDisableSmall = 10, GameFontRedSmall = 10,
+	GameFontHighlight = 12, GameFontNormal = 12, GameFontDisable = 12, GameFontRed = 12, GameFontGreen = 12,
+	GameFontNormalLarge = 16, GameFontHighlightLarge = 16, GameFontDisableLarge = 16, GameFontNormalHuge = 20,
+}
+local NARROW = { i = 0.27, l = 0.27, j = 0.29, t = 0.34, f = 0.34, r = 0.4, I = 0.32, ["."] = 0.28, [","] = 0.28,
+	[":"] = 0.28, [";"] = 0.28, ["'"] = 0.24, ["!"] = 0.3, ["|"] = 0.26, ["("] = 0.34, [")"] = 0.34, ["["] = 0.34,
+	["]"] = 0.34, [" "] = 0.29, m = 0.84, w = 0.76, M = 0.9, W = 0.98, ["%"] = 0.82, ["@"] = 0.9 }
+
+function Mock.FontSize(region)
+	if type(region) ~= "table" then return 12 end
+	if type(region.font) == "table" and type(region.font.size) == "number" then return region.font.size end
+	return FONT_OBJECT_SIZES[region.fontObject] or 12
+end
+
+-- The letters a text shows, its markup left out: colours, links, textures
+-- (a texture taken as one wide letter).
+local function Visible(text)
+	text = tostring(text or "")
+	text = text:gsub("||", "\1")
+	text = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+	text = text:gsub("|H.-|h(.-)|h", "%1")
+	text = text:gsub("|T.-|t", "M")
+	return (text:gsub("\1", "|"))
+end
+
+-- The shares below, made wider to match the game: in the Savages look the
+-- line under the news tab's title (Friz Quadrata, 10 px) is cut at 354 px
+-- after "1 annonce. Elles viennent de Discord, écrites ici par les grades
+-- qui", which the shares alone put at 313 px (a screenshot of 1.0.11).
+local WIDER = 1.13
+
+-- The width of one line of text at a size.
+local function LineWidth(text, size)
+	local width = 0
+	for char in text:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+		local share = NARROW[char]
+		if not share then
+			if #char > 1 then
+				share = 0.56
+			elseif char:match("%u") then
+				share = 0.68
+			elseif char:match("%d") then
+				share = 0.57
+			elseif char:match("%l") then
+				share = 0.54
+			else
+				share = 0.52
+			end
+		end
+		width = width + share * size
+	end
+	return width * WIDER
+end
+
+-- A text's width at a size: its longest line (a "\n" starts one).
+function Mock.TextWidth(text, size)
+	local widest = 0
+	for line in (Visible(text) .. "\n"):gmatch("([^\n]*)\n") do
+		widest = math.max(widest, LineWidth(line, size or 12))
+	end
+	return math.ceil(widest)
+end
+
+-- How many lines a text takes in a width, its words wrapped as the game does
+-- (a word never cut: one wider than the width runs past it), the widest line
+-- drawn, and whether a word alone was wider than the width.
+function Mock.Lines(text, size, width)
+	local lines, widest, overlong = 0, 0, false
+	local space = LineWidth(" ", size or 12)
+	for paragraph in (Visible(text) .. "\n"):gmatch("([^\n]*)\n") do
+		local used = nil
+		for word in paragraph:gmatch("%S+") do
+			local wide = LineWidth(word, size or 12)
+			if wide > width then overlong = true end
+			if used and used + space + wide <= width then
+				used = used + space + wide
+			else
+				if used then widest = math.max(widest, used) end
+				lines = lines + 1
+				used = wide
+			end
+		end
+		if used then widest = math.max(widest, used) else lines = lines + 1 end
+	end
+	return lines, math.ceil(widest), overlong
+end
+
+-- The height of lines of text at a size, the gap set between lines (SetSpacing) included.
+function Mock.TextHeight(lines, size, spacing)
+	return lines * (size or 12) + math.max(0, lines - 1) * (spacing or 0)
+end
+
+-- Which side of a region each point names, across and up.
+local ACROSS = { TOPLEFT = "L", LEFT = "L", BOTTOMLEFT = "L", TOP = "C", CENTER = "C", BOTTOM = "C",
+	TOPRIGHT = "R", RIGHT = "R", BOTTOMRIGHT = "R" }
+local UP = { TOPLEFT = "T", TOP = "T", TOPRIGHT = "T", LEFT = "M", CENTER = "M", RIGHT = "M",
+	BOTTOMLEFT = "B", BOTTOM = "B", BOTTOMRIGHT = "B" }
+local POINT_ORDER = { TOPLEFT = 0, TOP = 1, TOPRIGHT = 2, LEFT = 3, CENTER = 4, RIGHT = 5, BOTTOMLEFT = 6, BOTTOM = 7,
+	BOTTOMRIGHT = 8 }
+
+local function HasText(region)
+	return region.kind == "FontString" and type(region.text) == "string" and region.text:find("%S") ~= nil
+end
+
+-- The frame a region's place is counted from: the highest it hangs in below
+-- the screen (UIParent, or nothing).
+function Mock.RootOf(region)
+	local seen = 0
+	while region.parent and region.parent.name ~= "UIParent" and seen < 64 do
+		region = region.parent
+		seen = seen + 1
+	end
+	return region
+end
+
+-- Where a region is drawn: left, right, top, bottom, y up from its root's
+-- top left corner (Mock.RootOf, at its own size), from the anchors kept; nil
+-- when it hangs on nothing placed. Two anchors across (or up) set its width
+-- (height); else the size set, or for a text its text's width and the
+-- height of its lines in that width. cache: one table per question asked.
+function Mock.Rect(region, cache, root)
+	cache = cache or {}
+	root = root or Mock.RootOf(region)
+	if cache[region] ~= nil then return cache[region] or nil end
+	if region == root then
+		local rect = { left = 0, right = region.width or 0, top = 0, bottom = -(region.height or 0) }
+		cache[region] = rect
+		return rect
+	end
+	cache[region] = false
+	local points = region.points
+	-- A scroll frame's child hangs at its top left corner, moved up by the
+	-- scroll, as in game (its own points, if any, are kept).
+	if (type(points) ~= "table" or #points == 0) and type(region.scrollFrame) == "table" then
+		points = { { point = "TOPLEFT", relativeTo = region.scrollFrame, relativePoint = "TOPLEFT", x = 0,
+			y = region.scrollFrame.verticalScroll or 0 } }
+	end
+	if type(points) ~= "table" or #points == 0 then return nil end
+	-- Two points that set the same side (LEFT and RIGHT both set the middle
+	-- up and down): the game keeps one, and a label hung LEFT on a box and
+	-- RIGHT on its panel shows beside the box. Kept here: the first in the
+	-- order of points (TOPLEFT, TOP, TOPRIGHT, LEFT, CENTER, RIGHT...).
+	local ordered = {}
+	for _, anchor in ipairs(points) do ordered[#ordered + 1] = anchor end
+	table.sort(ordered, function(a, b) return (POINT_ORDER[a.point] or 9) < (POINT_ORDER[b.point] or 9) end)
+	local left, right, middleX, top, bottom, middleY
+	for _, anchor in ipairs(ordered) do
+		local on = anchor.relativeTo or region.parent
+		local base = type(on) == "table" and Mock.Rect(on, cache, root)
+		if not base then return nil end
+		local across, up = ACROSS[anchor.relativePoint], UP[anchor.relativePoint]
+		local mine, mineUp = ACROSS[anchor.point], UP[anchor.point]
+		if not (across and mine) then return nil end
+		local x = (across == "L" and base.left or across == "R" and base.right or (base.left + base.right) / 2) + anchor.x
+		local y = (up == "T" and base.top or up == "B" and base.bottom or (base.top + base.bottom) / 2) + anchor.y
+		if mine == "L" then left = left or x elseif mine == "R" then right = right or x else middleX = middleX or x end
+		if mineUp == "T" then top = top or y elseif mineUp == "B" then bottom = bottom or y else middleY = middleY or y end
+	end
+	local text = HasText(region)
+	local size = Mock.FontSize(region)
+	local width
+	if left and right then
+		width = right - left
+	else
+		width = (region.width or 0) > 0 and region.width or (text and Mock.TextWidth(region.text, size)) or 0
+		if left then
+			right = left + width
+		elseif right then
+			left = right - width
+		elseif middleX then
+			left, right = middleX - width / 2, middleX + width / 2
+		else
+			return nil
+		end
+	end
+	if not (top and bottom) then
+		local height = (region.height or 0) > 0 and region.height or nil
+		if not height and text then
+			local lines = 1
+			if region.wordWrap ~= false and width > 0 then lines = Mock.Lines(region.text, size, width) end
+			height = Mock.TextHeight(lines, size, region.spacing)
+		end
+		height = height or 0
+		if top then
+			bottom = top - height
+		elseif bottom then
+			top = bottom + height
+		elseif middleY then
+			top, bottom = middleY + height / 2, middleY - height / 2
+		else
+			return nil
+		end
+	end
+	local rect = { left = left, right = right, top = top, bottom = bottom }
+	cache[region] = rect
+	return rect
+end
+
 local FIELD_KEYS = {
 	Low = true, High = true, Text = true, Inset = true, TitleText = true, Bg = true, Icon = true, NineSlice = true, ScrollBar = true,
 	Instructions = true,
@@ -349,18 +552,97 @@ local function NewFrame(client, kind, name)
 	function methods.SetTextColor(self, r, g, b, a) self.color = { r, g, b, a } end
 	function methods.GetText(self) return self.text end
 	function methods.GetName(self) return self.name end
-	function methods.GetWidth(self) return self.width or 100 end
-	function methods.GetHeight(self) return self.height or 100 end
+	-- The size set, or 100; with Mock.MEASURE, the size it is drawn at when
+	-- its anchors give one (Mock.Rect), as in game once laid out.
+	function methods.GetWidth(self)
+		if Mock.MEASURE and type(self.points) == "table" and #self.points > 0 then
+			local rect = Mock.Rect(self)
+			if rect then return rect.right - rect.left end
+		end
+		return self.width or 100
+	end
+	function methods.GetHeight(self)
+		if Mock.MEASURE and type(self.points) == "table" and #self.points > 0 then
+			local rect = Mock.Rect(self)
+			if rect then return rect.top - rect.bottom end
+		end
+		return self.height or 100
+	end
 	function methods.SetSize(self, width, height) self.width, self.height = width, height end
 	function methods.SetWidth(self, width) self.width = width end
 	function methods.SetHeight(self, height) self.height = height end
-	function methods.GetStringWidth() return 50 end
-	function methods.GetFrameLevel() return 1 end
+	-- How wide a text is: 50 px, or with Mock.MEASURE set an estimate from its
+	-- letters and its font's size (Mock.TextWidth), so that what sizes itself
+	-- on its text does so as in game.
+	function methods.GetStringWidth(self)
+		if Mock.MEASURE then return Mock.TextWidth(self.text, Mock.FontSize(self)) end
+		return 50
+	end
+	-- The level and the strata a frame is drawn at, kept to be read back (1
+	-- and MEDIUM unless set).
+	function methods.GetFrameLevel(self) return self.frameLevel or 1 end
+	function methods.SetFrameLevel(self, level) self.frameLevel = level end
+	function methods.SetFrameStrata(self, strata) self.frameStrata = strata end
+	function methods.GetFrameStrata(self) return self.frameStrata or "MEDIUM" end
 	function methods.GetParent(self) return self.parent end
 	function methods.SetParent(self, parent) self.parent = parent end
 	function methods.SetID(self, id) self.id = id end
 	function methods.GetID(self) return self.id or 0 end
 	function methods.GetPoint() return nil end
+	-- Where a region hangs, kept for tests/layout.lua (the addons read none of
+	-- it back): each anchor's point, the region it hangs on (nil: its parent),
+	-- that region's point and the offsets. A point set again replaces its
+	-- anchor, as in game.
+	function methods.SetPoint(self, point, relativeTo, relativePoint, x, y)
+		if type(relativeTo) == "number" then
+			relativeTo, relativePoint, x, y = nil, point, relativeTo, relativePoint
+		elseif type(relativePoint) == "number" then
+			relativePoint, x, y = point, relativePoint, x
+		end
+		if type(relativeTo) == "string" then relativeTo = client.env and client.env[relativeTo] end
+		self.points = self.points or {}
+		for index, anchor in ipairs(self.points) do
+			if anchor.point == point then
+				table.remove(self.points, index)
+				break
+			end
+		end
+		self.points[#self.points + 1] = { point = point, relativeTo = relativeTo, relativePoint = relativePoint or point,
+			x = x or 0, y = y or 0 }
+	end
+	function methods.ClearAllPoints(self) self.points = {} end
+	-- A scroll frame's child and its scroll, kept for Mock.Rect.
+	function methods.SetScrollChild(self, child)
+		self.scrollChild = child
+		if type(child) == "table" then child.scrollFrame = self end
+	end
+	function methods.GetScrollChild(self) return self.scrollChild end
+	function methods.SetVerticalScroll(self, value) self.verticalScroll = value end
+	function methods.GetVerticalScroll(self) return self.verticalScroll or 0 end
+	function methods.SetAllPoints(self, relativeTo)
+		if type(relativeTo) ~= "table" then relativeTo = nil end
+		self.points = {
+			{ point = "TOPLEFT", relativeTo = relativeTo, relativePoint = "TOPLEFT", x = 0, y = 0 },
+			{ point = "BOTTOMRIGHT", relativeTo = relativeTo, relativePoint = "BOTTOMRIGHT", x = 0, y = 0 },
+		}
+	end
+	-- Whether a long text goes on more lines (a text's default in game), and
+	-- the font object it is drawn with: kept to be read back.
+	function methods.SetWordWrap(self, wrap) self.wordWrap = wrap and true or false end
+	function methods.SetFontObject(self, object) self.fontObject = object end
+	function methods.SetSpacing(self, spacing) self.spacing = spacing end
+	-- A frame drawn as a box (a backdrop), or that cuts what it holds at its
+	-- edges: what a text must stay in (tests/layout.lua).
+	function methods.SetBackdrop(self, backdrop) self.backdrop = backdrop ~= nil end
+	function methods.SetClipsChildren(self, clips) self.clips = clips and true or false end
+	-- A text's height with Mock.MEASURE: its lines in its width (nil without).
+	function methods.GetStringHeight(self)
+		if not Mock.MEASURE then return nil end
+		local size = Mock.FontSize(self)
+		local lines = 1
+		if self.wordWrap ~= false and (self.width or 0) > 0 then lines = Mock.Lines(self.text, size, self.width) end
+		return Mock.TextHeight(lines, size, self.spacing)
+	end
 	function methods.GetValue(self) return self.value or 1 end
 	function methods.SetValue(self, value)
 		local before = self.value
@@ -372,6 +654,7 @@ local function NewFrame(client, kind, name)
 	end
 	-- Tooltip lines, kept as text ("left | right" for a double line), and the
 	-- colours of each line ({ r, g, b } or { lr, lg, lb, rr, rg, rb }).
+	function methods.SetOwner(self, owner, anchor) self.tooltipOwner, self.tooltipAnchor = owner, anchor end
 	function methods.ClearLines(self) self.tooltipLines, self.tooltipColors = {}, {} end
 	function methods.AddLine(self, text, r, g, b)
 		self.tooltipLines, self.tooltipColors = self.tooltipLines or {}, self.tooltipColors or {}
@@ -408,18 +691,27 @@ local function NewFrame(client, kind, name)
 		self.font = { path = path, size = size, flags = flags }
 		return true
 	end
-	function methods.SetTexture() return true end
+	-- The file a texture shows and the part of it drawn (left, right, top,
+	-- bottom: a top past the bottom turns it upside down), kept to be read back.
+	function methods.SetTexture(self, path)
+		self.texturePath = path
+		return true
+	end
+	function methods.SetTexCoord(self, ...) self.texCoord = { ... } end
 	-- A flat colour on a texture, kept to be read back: { r, g, b, a }.
 	function methods.SetColorTexture(self, r, g, b, a) self.colorTexture = { r, g, b, a } end
 	function methods.GetNormalTexture() return nil end
-	function methods.SetAllPoints() end
 	local function Region(self, regionKind)
 		local region = NewFrame(client, regionKind)
 		region.parent = self
 		return region
 	end
 	function methods.CreateTexture(self) return Region(self, "Texture") end
-	function methods.CreateFontString(self) return Region(self, "FontString") end
+	function methods.CreateFontString(self, _, _, template)
+		local region = Region(self, "FontString")
+		region.fontObject = template
+		return region
+	end
 	function methods.CreateMaskTexture(self) return Region(self, "MaskTexture") end
 	function methods.CreateAnimationGroup(self) return Region(self, "AnimationGroup") end
 	-- A group keeps its animations, each with its kind (Alpha, Scale...).

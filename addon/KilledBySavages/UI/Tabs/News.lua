@@ -270,7 +270,7 @@ local function BuildForm(frame)
 		form.classButtons[classFile] = button
 	end
 	local previous
-	for index, role in ipairs(Identity.ROLES) do
+	for _, role in ipairs(Identity.ROLES) do
 		local button = Filters.SmallButton(targets, Filters.ROLE_TEXT[role], 48)
 		if previous then
 			button:SetPoint("LEFT", previous, "RIGHT", 3, 0)
@@ -281,13 +281,15 @@ local function BuildForm(frame)
 		Toggle(button, form.roles, role)
 		Theme.Tip(button, Filters.ROLE_TEXT[role], L.NEWS_FORM_ROLE_TIP)
 		form.roleButtons[role] = button
-		if index == #Identity.ROLES then
-			local levelLabel = Label(targets, L.NEWS_FORM_LEVEL, nil, "muted")
-			levelLabel:SetPoint("LEFT", button, "RIGHT", 12, 0)
-			form.level = Box(targets, 28, 3, true)
-			form.level:SetPoint("LEFT", levelLabel, "RIGHT", 10, 0)
-		end
 	end
+	-- A level and up, under "For" in the labels' column, its box under its
+	-- name: after the roles, the line of classes has no room left for it.
+	local levelLabel = Label(form, L.NEWS_FORM_LEVEL, nil, "muted")
+	levelLabel:SetPoint("TOPLEFT", forLabel, "BOTTOMLEFT", 0, -12)
+	form.levelLabel = levelLabel
+	form.level = Box(form, 28, 3, true)
+	-- 5 px in: the box's frame is drawn that far out on its left.
+	form.level:SetPoint("TOPLEFT", levelLabel, "BOTTOMLEFT", 5, -4)
 	local hint = Label(form, L.NEWS_FORM_FOR_HINT, nil, "muted")
 	-- Held within the panel: a sentence longer than the line goes on a second.
 	hint:SetPoint("TOPLEFT", targets, "BOTTOMLEFT", 0, -4)
@@ -467,7 +469,8 @@ local function Build(frame)
 	-- cannot open a browser.
 	view.linkLabel = Label(view, L.NEWS_LINK, "GameFontNormal", "title")
 	view.linkLabel:SetPoint("BOTTOMLEFT", INNER, 16)
-	local link = Box(view, 280, News.LINK_MAX)
+	-- 240 px: the line on copying after it ends inside the panel.
+	local link = Box(view, 240, News.LINK_MAX)
 	link:SetPoint("LEFT", view.linkLabel, "RIGHT", 12, 0)
 	link:SetScript("OnTextChanged", function(self, userInput)
 		if userInput and self:GetText() ~= (self.url or "") then
@@ -483,6 +486,8 @@ local function Build(frame)
 	view.link = link
 	view.linkHint = Label(view, L.NEWS_LINK_HINT:format(COPY_KEY), "GameFontHighlightSmall", "muted")
 	view.linkHint:SetPoint("LEFT", link, "RIGHT", 10, 0)
+	view.linkHint:SetPoint("RIGHT", view, "RIGHT", -INNER, 0)
+	view.linkHint:SetWordWrap(false)
 	view.empty = Label(frame.detail, L.NEWS_PICK, "GameFontDisable", "disabled")
 	view.empty:SetPoint("CENTER")
 	view.empty:SetWidth(420)
@@ -682,6 +687,9 @@ local S_PAGE = -82                -- the page's top, under the tab's head
 local S_LIST = 250
 local S_FIELD = 126               -- the fields' left in the form, from the panel's
 local S_WIDE = 268                -- the form's fields
+local S_WELL = 60                 -- the description's box, with up to three lines of ranks
+local S_WELL_LEAST = 32
+local S_RANK_LINE = 23            -- a line of rank buttons, and the gap under it
 
 local function BuildRowSavages(frame, index)
 	local row = CreateFrame("Button", nil, frame.list)
@@ -740,9 +748,15 @@ local function CrestToggle(parent, classFile)
 	return button
 end
 
-local function FormLabel(form, text, y)
+-- A field's name in the labels' column; under: the description's box, y
+-- then counted from its bottom, so that the name moves with it.
+local function FormLabel(form, text, y, under)
 	local label = Look.Text(form, 12, "gold")
-	label:SetPoint("TOPLEFT", 20, y)
+	if under then
+		label:SetPoint("TOPLEFT", under, "BOTTOMLEFT", 20 - S_FIELD, y)
+	else
+		label:SetPoint("TOPLEFT", 20, y)
+	end
 	label:SetText(text)
 	return label
 end
@@ -781,9 +795,12 @@ local function BuildFormSavages(frame)
 	colon:SetText(":")
 	form.minute = Part(32, 2, L.LOOK_MM)
 	form.minute:SetPoint("LEFT", colon, "RIGHT", 6, 0)
+	-- One line, held within the panel: the description's box is right under it.
 	local dateHint = Look.Text(form, 10, "muted")
 	dateHint:SetPoint("TOPLEFT", S_FIELD, -108)
+	dateHint:SetPoint("RIGHT", form, "RIGHT", -20, 0)
 	dateHint:SetText(L.LOOK_NEWS_DATE_NOTE)
+	form.dateHint = dateHint
 	Theme.Tip(form.day, L.NEWS_FORM_DATE, L.NEWS_FORM_DATE_TIP)
 	Theme.Tip(form.month, L.NEWS_FORM_DATE, L.NEWS_FORM_DATE_TIP)
 
@@ -791,7 +808,7 @@ local function BuildFormSavages(frame)
 	local well = CreateFrame("Frame", nil, form, "BackdropTemplate")
 	Look.Box(well, { 0, 0, 0, 0.45 }, "field")
 	well:SetPoint("TOPLEFT", S_FIELD, -126)
-	well:SetSize(S_WIDE, 60)
+	well:SetSize(S_WIDE, S_WELL)
 	well:EnableMouse(true)
 	if well.SetClipsChildren then well:SetClipsChildren(true) end
 	form.well = well
@@ -816,15 +833,18 @@ local function BuildFormSavages(frame)
 	well:SetScript("OnMouseDown", function() text:SetFocus() end)
 	form.text = text
 
-	FormLabel(form, L.NEWS_FORM_LINK, -212)
+	-- From here down everything hangs under the description: past three
+	-- lines of ranks it gives up their room (FillRanks), and what follows
+	-- moves up with its bottom, clear of the buttons at the panel's foot.
+	FormLabel(form, L.NEWS_FORM_LINK, -26, well)
 	form.link = Look.Input(form, S_WIDE, 24, News.LINK_MAX, false, L.LOOK_LINK_HINT)
-	form.link:SetPoint("TOPLEFT", S_FIELD, -208)
+	form.link:SetPoint("TOPLEFT", well, "BOTTOMLEFT", 0, -22)
 
 	-- Whom it is for: classes, roles, a level and up, ranks; nothing chosen
 	-- is the whole guild.
-	form.forLabel = FormLabel(form, L.NEWS_FORM_FOR, -244)
+	form.forLabel = FormLabel(form, L.NEWS_FORM_FOR, -58, well)
 	local targets = CreateFrame("Frame", nil, form)
-	targets:SetPoint("TOPLEFT", S_FIELD, -240)
+	targets:SetPoint("TOPLEFT", well, "BOTTOMLEFT", 0, -54)
 	targets:SetSize(S_WIDE, 22)
 	for index, classFile in ipairs(CLASSES) do
 		local button = CrestToggle(targets, classFile)
@@ -846,13 +866,16 @@ local function BuildFormSavages(frame)
 		Theme.Tip(button, Filters.ROLE_TEXT[role], L.NEWS_FORM_ROLE_TIP)
 		form.roleButtons[role] = button
 	end
+	-- A level and up, under "For" in the labels' column: the ranks take the
+	-- line it had, under the classes.
 	local levelLabel = Look.Text(form, 10, "muted")
-	levelLabel:SetPoint("TOPLEFT", S_FIELD, -270)
+	levelLabel:SetPoint("TOPLEFT", form.forLabel, "BOTTOMLEFT", 0, -10)
 	levelLabel:SetText(L.NEWS_FORM_LEVEL)
+	form.levelLabel = levelLabel
 	form.level = Look.Input(form, 32, 22, 3, true)
 	form.level:SetPoint("LEFT", levelLabel, "RIGHT", 8, 0)
 	form.rankHolder = CreateFrame("Frame", nil, form)
-	form.rankHolder:SetPoint("TOPLEFT", S_FIELD, -294)
+	form.rankHolder:SetPoint("TOPLEFT", well, "BOTTOMLEFT", 0, -84)
 	form.rankHolder:SetSize(S_WIDE, 20)
 	local hint = Look.Text(form, 10, "muted")
 	hint:SetPoint("TOPLEFT", form.rankHolder, "BOTTOMLEFT", 0, -6)
@@ -885,7 +908,7 @@ local function BuildFormSavages(frame)
 			button.rankIndex = rank.index
 			button:SetLabel(rank.name)
 			local wide = button:GetWidth() or 60
-			if x > 0 and x + wide > limit then x, y, lines = 0, y - 23, lines + 1 end
+			if x > 0 and x + wide > limit then x, y, lines = 0, y - S_RANK_LINE, lines + 1 end
 			button:ClearAllPoints()
 			button:SetPoint("TOPLEFT", x, y)
 			x = x + wide + 3
@@ -897,7 +920,8 @@ local function BuildFormSavages(frame)
 			button:Show()
 		end
 		for position = #ranks + 1, #form.rankButtons do form.rankButtons[position]:Hide() end
-		form.rankHolder:SetHeight(lines * 23 - 3)
+		form.rankHolder:SetHeight(lines * S_RANK_LINE - 3)
+		form.well:SetHeight(math.max(S_WELL_LEAST, S_WELL - math.max(0, lines - 3) * S_RANK_LINE))
 	end
 
 	-- Empty for a new announcement, or what the one corrected says.
@@ -971,6 +995,10 @@ local function BuildSavages(frame)
 	frame.subText = Look.Text(frame, 10, "muted")
 	frame.subText:SetPoint("TOPLEFT", 8, -42)
 	frame.subText:SetPoint("RIGHT", frame, "RIGHT", -330, 0)
+	-- On a second line when the count makes it long: the head has room for
+	-- it down to the page, and it keeps clear of the rule on who may publish.
+	frame.subText:SetJustifyV("TOP")
+	frame.subText:SetWordWrap(true)
 
 	frame.list = CreateFrame("Frame", nil, frame, "BackdropTemplate")
 	Look.Box(frame.list, { 0, 0, 0, 0.18 }, "line")
@@ -1045,8 +1073,12 @@ local function BuildSavages(frame)
 		if self:HasFocus() then self:HighlightText() end
 	end)
 	view.link = link
+	-- Under the box: beside it, the line is wider than the panel.
 	view.linkHint = Look.Text(view, 10, "muted")
-	view.linkHint:SetPoint("LEFT", link, "RIGHT", 10, 0)
+	view.linkHint:SetPoint("TOPLEFT", link, "BOTTOMLEFT", 0, -4)
+	view.linkHint:SetPoint("RIGHT", view, "RIGHT", -20, 0)
+	view.linkHint:SetJustifyV("TOP")
+	view.linkHint:SetWordWrap(true)
 	view.linkHint:SetText(L.NEWS_LINK_HINT:format(COPY_KEY))
 	view.empty = Look.Text(frame.detail, 12, "sand")
 	view.empty:SetPoint("CENTER")
@@ -1055,9 +1087,10 @@ local function BuildSavages(frame)
 	view.empty:SetWordWrap(true)
 	frame.view = view
 
-	-- Correcting and removing, under the announcement, for who may publish.
+	-- Correcting and removing, under the announcement, for who may publish:
+	-- as far under the line on copying as they were under the box.
 	frame.edit = Look.Button(view, L.NEWS_EDIT, nil, 22)
-	frame.edit:SetPoint("TOPLEFT", view.linkLabel, "BOTTOMLEFT", 0, -24)
+	frame.edit:SetPoint("TOPLEFT", view.linkLabel, "BOTTOMLEFT", 0, -38)
 	frame.edit:SetScript("OnClick", function()
 		local item = frame.selected and News.Get(frame.selected)
 		if not item then return end

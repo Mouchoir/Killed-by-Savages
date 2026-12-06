@@ -73,7 +73,7 @@ local function Build(frame)
 	frame.filters.frame:SetPoint("TOPRIGHT", 0, 0)
 	-- 724 px of columns, as before the role had one: the name gave it room.
 	frame.view = ListView.New(frame, {
-		{ key = "rank", title = L.COL_RANK, width = 44, align = "RIGHT", muted = true, mark = "rankMark" },
+		{ key = "rank", title = L.COL_RANK, width = 44, align = "RIGHT", muted = true, mark = "rankMark", markDown = "rankDown" },
 		{ key = "name", title = L.COL_CHARACTER, width = 186, icon = "class", classColor = true, sort = "text" },
 		{ key = "level", title = L.COL_LEVEL, width = 46, align = "RIGHT", muted = true, sort = "number" },
 		{ key = "roleText", title = L.COL_ROLE, width = 58, muted = true, sort = "text", tip = L.COL_ROLE_TIP },
@@ -107,6 +107,8 @@ local function Rows(period, bucket)
 		-- The guild rank it lacks, for the members allowed to see it.
 		row.rankIssue = ns.Ranks.Issue(row.guid)
 		row.rankMark = row.rankIssue ~= nil
+		-- Its chevron down for an alt above the rank of alts, up otherwise.
+		row.rankDown = row.rankMark and row.rankIssue.down == true
 	end
 	return rows
 end
@@ -151,7 +153,7 @@ local function BuildSavages(frame)
 	frame.filters.frame:SetPoint("TOPLEFT", 8, 0)
 	frame.filters.frame:SetPoint("TOPRIGHT", 0, 0)
 	frame.view = ListView.New(frame, {
-		{ key = "rank", title = L.COL_RANK, width = 40, kind = "rank", mark = "rankMark" },
+		{ key = "rank", title = L.COL_RANK, width = 40, kind = "rank", mark = "rankMark", markDown = "rankDown" },
 		{ key = "name", title = L.COL_CHARACTER, width = 252, kind = "who", sort = "text", crest = true,
 			face = function(data) return data.faceRace, data.faceSex, data.class end,
 			name = function(data)

@@ -61,6 +61,9 @@ local _, ns = ...
 --   W1  witness   seq;t;lifeHK;ttail;mapID;x;y   (a bounty target seen dying close by, unhit)
 --   Y1  paid      seq;t;lifeHK;id;ctail;cseq;totail;copper;how   (how: m mail, t trade)
 --   R1  received  seq;t;lifeHK;id;ctail;cseq;fromtail;copper
+--   S1  one share seq;t;lifeHK;id;ctail;cseq;ptail;v   (since 1.0.12: the share of one beneficiary
+--                 of the claim, ptail, contested x or given back v; older
+--                 clients keep the line as text and read nothing of it)
 --
 -- A match record is the end-of-battleground scoreboard: my own row, then
 -- one line per guild teammate on the board (tail:name:kb:hk:deaths:honor,
@@ -98,7 +101,7 @@ local MAX_COUNT = 100000000     -- no lifetime count is that high
 local MAX_TEXT = 64             -- bytes of a name, a spell or a place
 
 -- The bounties' records, by type letter, and their bounds.
-Records.BOUNTY = { O = "O1", U = "U1", G = "G1", V = "V1", W = "W1", Y = "Y1", R = "R1" }
+Records.BOUNTY = { O = "O1", U = "U1", G = "G1", V = "V1", W = "W1", Y = "Y1", R = "R1", S = "S1" }
 Records.BOUNTY_DAYS = { [0] = true, [1] = true, [3] = true, [7] = true, [30] = true }
 Records.BOUNTY_MAX = { [3] = true, [5] = true, [10] = true }
 Records.MAX_COPPER = 1000 * 10000   -- a thousand gold
@@ -293,6 +296,8 @@ function Records.EncodeBounty(r)
 		return Join(kind, r.seq, r.t, r.lifeHK, r.id, r.ctail, r.cseq, r.totail, r.copper, r.how)
 	elseif r.type == "R" then
 		return Join(kind, r.seq, r.t, r.lifeHK, r.id, r.ctail, r.cseq, r.fromtail, r.copper)
+	elseif r.type == "S" then
+		return Join(kind, r.seq, r.t, r.lifeHK, r.id, r.ctail, r.cseq, r.ptail, r.v)
 	end
 	return nil
 end
@@ -404,6 +409,11 @@ local function DecodeFields(f)
 			type = "R", seq = Num(f[2]), t = Num(f[3]), lifeHK = Num(f[4]), id = Str(f[5]), ctail = Str(f[6]), cseq = Num(f[7]),
 			fromtail = Str(f[8]), copper = Num(f[9]),
 		}
+	elseif kind == "S1" then
+		return {
+			type = "S", seq = Num(f[2]), t = Num(f[3]), lifeHK = Num(f[4]), id = Str(f[5]), ctail = Str(f[6]), cseq = Num(f[7]),
+			ptail = Str(f[8]), v = Str(f[9]),
+		}
 	end
 	return nil
 end
@@ -489,10 +499,11 @@ local function ValidBounty(r)
 	else
 		if not Records.IsBountyId(r.id) then return false, "id" end
 		if r.type == "G" and not IsCopper(r.copper) then return false, "copper" end
-		if r.type == "V" or r.type == "Y" or r.type == "R" then
+		if r.type == "V" or r.type == "Y" or r.type == "R" or r.type == "S" then
 			if not IsTail(r.ctail) or not IsSeq(r.cseq) then return false, "claim" end
 		end
-		if r.type == "V" and r.v ~= "v" and r.v ~= "x" then return false, "decision" end
+		if (r.type == "V" or r.type == "S") and r.v ~= "v" and r.v ~= "x" then return false, "decision" end
+		if r.type == "S" and not IsTail(r.ptail) then return false, "share" end
 		if r.type == "Y" then
 			if not IsTail(r.totail) then return false, "to" end
 			if not IsCopper(r.copper, true) then return false, "copper" end
@@ -1034,6 +1045,127 @@ function Records.Store(guid, seq, text, source)
 	-- the one that says whose guild it is.
 	if author.guild == nil and scope and not scope[guid] then Records.Rescope() end
 	return true, "added"
+end
+
+--------------------------------------------------------------------------------
+-- Lines held on a relayer's word (1.0.12)
+--
+-- A page served by another holder than its author counts for the board at
+-- once, as before; for the bounties its lines wait, "unsure", until the
+-- author's own copy says them again, or two holders of different players
+-- that vouch for them, each holding them sure itself (Sync's U), say the
+-- same text (Sync, Bounty). Kept per journal as ranges of seqs, each with
+-- the first holder (canon name) that vouched for them, "" while none has:
+-- { from, to, by }, sorted by from, a few per page at most. Past
+-- MAX_UNSURE_RANGES the closest ranges join (Coarsen): a range may then hold
+-- lines held sure and seqs not held, all waiting. What was held before
+-- 1.0.12 is taken as it was.
+--------------------------------------------------------------------------------
+
+-- A journal never needs more ranges. Past it the closest ones join, the
+-- lines between them included, on nobody's word (""): lines held sure
+-- there wait again, never the reverse. Until 06/12/2026 the oldest went
+-- instead and their lines turned sure: a journal made up with a gap between
+-- each line, or a holder vouching for every other line, could push a
+-- bounty line out of the list. Read at each call: the harness lowers it.
+Records.MAX_UNSURE_RANGES = 2000
+
+-- Joins the ranges of a sorted list closest to each other until it holds
+-- cap of them: the gaps to close, the smallest first, then the lowest.
+local function Coarsen(list, cap)
+	local excess = #list - cap
+	if excess <= 0 then return list end
+	local function Gap(index) return list[index + 1][1] - list[index][2] end
+	local order = {}
+	for index = 1, #list - 1 do order[index] = index end
+	table.sort(order, function(a, b)
+		local ga, gb = Gap(a), Gap(b)
+		if ga ~= gb then return ga < gb end
+		return a < b
+	end)
+	local close = {}
+	for index = 1, excess do close[order[index]] = true end
+	local joined = {}
+	for index, range in ipairs(list) do
+		local last = joined[#joined]
+		if last and close[index - 1] then
+			if range[2] > last[2] then last[2] = range[2] end
+			last[3] = ""
+		else
+			joined[#joined + 1] = range
+		end
+	end
+	return joined
+end
+
+-- Marks seqs just added to a journal on one relayer's word (a sorted list).
+function Records.MarkUnsure(guid, seqs, by)
+	if type(seqs) ~= "table" or #seqs == 0 or type(by) ~= "string" then return end
+	local author = Records.Author(guid)
+	local list = author.unsure or {}
+	local index = 1
+	while index <= #seqs do
+		local from = seqs[index]
+		local to = from
+		while seqs[index + 1] == to + 1 do
+			index = index + 1
+			to = seqs[index]
+		end
+		list[#list + 1] = { from, to, by }
+		index = index + 1
+	end
+	table.sort(list, function(a, b) return a[1] < b[1] end)
+	-- Neighbours from the same relayer make one range.
+	local merged = {}
+	for _, range in ipairs(list) do
+		local last = merged[#merged]
+		if last and last[3] == range[3] and range[1] <= last[2] + 1 then
+			if range[2] > last[2] then last[2] = range[2] end
+		else
+			merged[#merged + 1] = { range[1], range[2], range[3] }
+		end
+	end
+	author.unsure = Coarsen(merged, math.max(1, tonumber(Records.MAX_UNSURE_RANGES) or 2000))
+end
+
+-- Gives lines held on nobody's word yet ("") the first holder that vouches
+-- for them (a sorted list): a second, of another player, makes them sure.
+function Records.FirstWord(guid, seqs, by)
+	if type(seqs) ~= "table" or #seqs == 0 or type(by) ~= "string" or by == "" then return end
+	for _, seq in ipairs(seqs) do Records.MakeSure(guid, seq, seq) end
+	Records.MarkUnsure(guid, seqs, by)
+end
+
+-- The first holder that vouched for a line of a journal while it is unsure,
+-- "" while none has; nil once it is sure (or was held before 1.0.12).
+function Records.Unsure(guid, seq)
+	local author = ns.db.authors[guid]
+	local list = author and author.unsure
+	if not list or type(seq) ~= "number" then return nil end
+	for _, range in ipairs(list) do
+		if seq < range[1] then return nil end
+		if seq <= range[2] then return range[3] end
+	end
+	return nil
+end
+
+-- Makes seqs from..to of a journal sure. Returns whether any was unsure.
+function Records.MakeSure(guid, from, to)
+	local author = ns.db.authors[guid]
+	local list = author and author.unsure
+	if not list then return false end
+	local kept, changed = {}, false
+	for _, range in ipairs(list) do
+		if range[2] < from or range[1] > to then
+			kept[#kept + 1] = range
+		else
+			changed = true
+			if range[1] < from then kept[#kept + 1] = { range[1], from - 1, range[3] } end
+			if range[2] > to then kept[#kept + 1] = { to + 1, range[2], range[3] } end
+		end
+	end
+	if changed then author.unsure = #kept > 0 and kept or nil end
+	return changed
 end
 
 -- While Sync recovers the records a crash lost, new ones wait unnumbered:

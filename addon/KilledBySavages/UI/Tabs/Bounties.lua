@@ -683,14 +683,117 @@ local function Rows(view)
 	return rows
 end
 
--- A claim's line: when, who, how sure.
-local function ClaimText(claim)
+-- How sure a claim is, in a few words (1.0.12): beaten by a kill proven
+-- first; witnessed, by whom when a witness's line made it so; else its level.
+local function ClaimState(claim)
+	if claim.moot then return L.CLAIM_MOOT end
+	if claim.level == "witnessed" and claim.witness then return L.CLAIM_WITNESSED_BY:format(NameOf(claim.witness)) end
+	return L[CLAIM_TEXT[claim.level]] or ""
+end
+
+-- Whom a claim pays, then the shares contested (1.0.12), greyed in a line.
+local function ClaimNames(claim, grey)
 	local names = {}
 	for _, person in ipairs(claim.beneficiaries) do
 		local name = NameOf(person.tail)
 		names[#names + 1] = person.hunter and L.BOUNTY_CLAIM_HUNTER:format(name) or name
 	end
-	return L.BOUNTY_CLAIM_LINE:format(Theme.Time(claim.t), table.concat(names, ", ")) .. "  |cffbbaa88" .. L[CLAIM_TEXT[claim.level]] .. "|r"
+	for _, tail in ipairs(claim.out or {}) do
+		local text = L.CLAIM_SHARE_OUT:format(NameOf(tail))
+		names[#names + 1] = grey and ("|cff888888" .. text .. "|r") or text
+	end
+	return names
+end
+
+-- A claim's line: when, who, how sure.
+local function ClaimText(claim)
+	return L.BOUNTY_CLAIM_LINE:format(Theme.Time(claim.t), table.concat(ClaimNames(claim, true), ", ")) .. "  |cffbbaa88" .. ClaimState(claim)
+		.. "|r"
+end
+
+-- The whole of it, for the tooltip of its line in the Classic look, which
+-- a long list of names cuts: a name a line, then why it counts for nothing.
+local function ClaimTip(claim)
+	local text = table.concat(ClaimNames(claim, false), "\n")
+	if claim.moot then text = text .. "\n" .. L.CLAIM_MOOT_TIP end
+	return text
+end
+
+-- Lines held on one member's word for a bounty (1.0.12), or nil.
+local function UnsureText(bounty)
+	local count = bounty.unsure or 0
+	if count <= 0 then return nil end
+	return count == 1 and L.BOUNTY_UNSURE_ONE or L.BOUNTY_UNSURE_MANY:format(count)
+end
+
+--------------------------------------------------------------------------------
+-- The shares of a claim (1.0.12): a small list under the button that opens
+-- it, a row for each journal of the death whose share the character may
+-- contest or give back; a click writes the word and closes it. Made of the
+-- addon's own buttons, as the Options' pickers: the client's menus trip an
+-- assertion on Forever. One list per panel; drawing the panel again closes
+-- it, the button it hangs from being drawn again too.
+--------------------------------------------------------------------------------
+
+local function SharesToDecide(claim)
+	for _, share in ipairs(Bounty.Shares(claim)) do
+		if Bounty.MayDecideShare(claim, share.tail) then return true end
+	end
+	return false
+end
+
+local function CloseShares(owner)
+	if owner and owner.shareList then owner.shareList:Hide() end
+end
+
+local function OpenShares(owner, anchor, claim, width)
+	local list = owner.shareList
+	if list and list:IsShown() and list.key == claim.key then
+		list:Hide()
+		return
+	end
+	local rows = {}
+	for _, share in ipairs(Bounty.Shares(claim)) do
+		if Bounty.MayDecideShare(claim, share.tail) then
+			rows[#rows + 1] = { text = (share.out and L.CLAIM_SHARE_RESTORE or L.CLAIM_SHARE_CONTEST):format(NameOf(share.tail)), tail = share.tail,
+				decision = share.out and "v" or "x" }
+		end
+	end
+	if #rows == 0 then return end
+	local savages = Look.Active()
+	if not list then
+		list = CreateFrame("Frame", nil, owner, "BackdropTemplate")
+		if savages then
+			Look.Box(list, { 0.07, 0.055, 0.045, 0.98 }, "button")
+		else
+			Theme.Panel(list, 12, 3, { 0.08, 0.06, 0.04, 0.98 }, Theme.COLORS.lit)
+		end
+		list:SetFrameLevel(owner:GetFrameLevel() + 30)
+		list:EnableMouse(true)
+		list.rows = {}
+		owner.shareList = list
+	end
+	for position, spec in ipairs(rows) do
+		local row = list.rows[position]
+		if not row then
+			row = savages and Look.Button(list, "", width - 8, 20) or ns.Filters.SmallButton(list, "", width - 8)
+			row:SetPoint("TOPLEFT", 4, -4 - (position - 1) * 22)
+			row:SetScript("OnClick", function(self)
+				list:Hide()
+				if self.claim and Bounty.DecideShare(self.claim, self.tail, self.decision) then UI.Refresh() end
+			end)
+			list.rows[position] = row
+		end
+		row:SetLabel(spec.text)
+		row.claim, row.tail, row.decision = claim, spec.tail, spec.decision
+		row:Show()
+	end
+	for position = #rows + 1, #list.rows do list.rows[position]:Hide() end
+	list:SetSize(width, #rows * 22 + 6)
+	list:ClearAllPoints()
+	list:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -2)
+	list.key = claim.key
+	list:Show()
 end
 
 local function BuildDetail(frame)
@@ -718,13 +821,25 @@ local function BuildDetail(frame)
 		line:SetPoint("TOPLEFT", INNER, -86 - index * 22)
 		line:SetWidth(330)
 		line:SetWordWrap(false)
+		-- The whole claim on hover: a long list of names cuts the line.
+		local hover = CreateFrame("Frame", nil, detail)
+		hover:SetPoint("TOPLEFT", line, "TOPLEFT", 0, 2)
+		hover:SetPoint("BOTTOMRIGHT", line, "BOTTOMRIGHT", 0, -2)
+		hover:EnableMouse(true)
+		Theme.Tip(hover, function(self) return self.claim and ClaimState(self.claim) end, function(self) return self.claim and ClaimTip(self.claim) end)
 		local validate = Theme.DarkButton(detail, L.CLAIM_VALIDATE, 70, 20)
 		validate:SetPoint("TOPLEFT", INNER + 336, -83 - index * 22)
 		local contest = Theme.DarkButton(detail, L.CLAIM_CONTEST, 76, 20)
 		contest:SetPoint("LEFT", validate, "RIGHT", 4, 0)
 		validate:SetScript("OnClick", function(self) if self.claim and Bounty.Decide(self.claim, "v") then UI.Refresh() end end)
 		contest:SetScript("OnClick", function(self) if self.claim and Bounty.Decide(self.claim, "x") then UI.Refresh() end end)
-		detail.claims[index] = { line = line, validate = validate, contest = contest }
+		-- One share contested, the others kept (1.0.12): before the two,
+		-- the line shorter when it shows.
+		local shares = Theme.DarkButton(detail, L.CLAIM_SHARES, 56, 20)
+		shares:SetPoint("RIGHT", validate, "LEFT", -4, 0)
+		shares:SetScript("OnClick", function(self) if self.claim then OpenShares(detail, self, self.claim, 230) end end)
+		Theme.Tip(shares, L.CLAIM_SHARES, L.CLAIM_SHARES_TIP)
+		detail.claims[index] = { line = line, hover = hover, validate = validate, contest = contest, shares = shares }
 	end
 	local right = 410
 	detail.potTitle = Label(detail, nil, "GameFontNormal", "head")
@@ -778,10 +893,13 @@ local function ShowDetail(frame, bounty)
 		detail.withdraw, detail.follow, detail.followText }) do
 		region:SetShown(shown)
 	end
+	CloseShares(detail)
 	for _, item in ipairs(detail.claims) do
 		item.line:Hide()
+		item.hover:Hide()
 		item.validate:Hide()
 		item.contest:Hide()
+		item.shares:Hide()
 	end
 	for _, line in ipairs(detail.givers) do line:Hide() end
 	for _, item in ipairs(detail.debts) do
@@ -796,19 +914,28 @@ local function ShowDetail(frame, bounty)
 		detail.title:SetTextColor(Theme.Color("gold"))
 	end
 	detail.posted:SetText(L.BOUNTY_DETAIL_POSTED:format(NameOf(bounty.poster), Theme.Day(bounty.posted)) .. "  " .. UI.Money(bounty.copper))
-	detail.mode:SetText(bounty.mode == "k" and L.BOUNTY_DETAIL_MODE_EACH:format(#bounty.claims, bounty.max) or L.BOUNTY_DETAIL_MODE_ONCE)
+	-- The kills paid (1.0.12): a claim alone that waits, or one a kill proven
+	-- first beat, pays none.
+	detail.mode:SetText(bounty.mode == "k" and L.BOUNTY_DETAIL_MODE_EACH:format(bounty.paidKills or 0, bounty.max) or L.BOUNTY_DETAIL_MODE_ONCE)
 	detail.note:SetText(bounty.note and L.BOUNTY_DETAIL_NOTE:format(bounty.note) or "")
+	local unsure = UnsureText(bounty)
+	detail.claimsTitle:SetText(unsure and (L.BOUNTY_CLAIMS_TITLE .. "  |cff999999" .. unsure .. "|r") or L.BOUNTY_CLAIMS_TITLE)
 	local first = math.max(1, #bounty.claims - #detail.claims + 1)
 	for index = first, #bounty.claims do
 		local claim = bounty.claims[index]
 		local item = detail.claims[index - first + 1]
+		local shares = SharesToDecide(claim)
+		item.line:SetWidth(shares and 270 or 330)
 		item.line:SetText(ClaimText(claim))
 		item.line:Show()
+		item.hover.claim = claim
+		item.hover:Show()
 		-- Never on a kill that pays the player, nor on one with nothing at stake (1.0.11).
 		if Bounty.MayDecideClaim(claim) then
-			item.validate.claim, item.contest.claim = claim, claim
+			item.validate.claim, item.contest.claim, item.shares.claim = claim, claim, claim
 			item.validate:SetShown(claim.level ~= "validated")
 			item.contest:SetShown(claim.level ~= "contested")
+			item.shares:SetShown(shares)
 		end
 	end
 	local total, givers = Bounty.Pot(bounty)
@@ -1083,6 +1210,7 @@ end
 -- price and its rules, its kills and what is owed for them, its pot.
 local function ShowCard(card, bounty)
 	local Stats = ns.Stats
+	CloseShares(card)
 	card:Begin(bounty.name or bounty.target)
 	card:Section(L.COL_TARGET)
 	local className = Look.ClassName(bounty.class, bounty.sex)
@@ -1112,7 +1240,7 @@ local function ShowCard(card, bounty)
 	if total <= 0 then
 		small = L.LOOK_NO_GOLD
 	elseif bounty.mode == "k" then
-		small = L.LOOK_EACH_SMALL:format(bounty.max or 1, #bounty.claims)
+		small = L.LOOK_EACH_SMALL:format(bounty.max or 1, bounty.paidKills or 0)
 	else
 		small = L.LOOK_ONCE_SMALL
 	end
@@ -1143,12 +1271,21 @@ local function ShowCard(card, bounty)
 		if #actions > 0 then card:Buttons(actions, 6) end
 	end
 
-	-- Its kills, the latest three, and what the poster or a herald decides.
-	if #bounty.claims > 0 then
+	-- Its kills, the latest three, and what the poster or a herald decides;
+	-- then the lines held on one member's word, to confirm (1.0.12).
+	local unsure = UnsureText(bounty)
+	if #bounty.claims > 0 or unsure then
 		card:Section(L.BOUNTY_CLAIMS_TITLE)
 		for index = math.max(1, #bounty.claims - 2), #bounty.claims do
 			local claim = bounty.claims[index]
 			local buttons = {}
+			-- One share contested, the others kept (1.0.12): first, so that
+			-- its list opens inside the card.
+			if SharesToDecide(claim) then
+				buttons[#buttons + 1] = { text = L.CLAIM_SHARES, onClick = function(button)
+					OpenShares(card, button, claim, Look.CARD_W - 40)
+				end }
+			end
 			-- Never on a kill that pays the player, nor on one with nothing at stake (1.0.11).
 			local decide = Bounty.MayDecideClaim(claim)
 			if decide and claim.level ~= "validated" then
@@ -1159,6 +1296,7 @@ local function ShowCard(card, bounty)
 			end
 			card:Line(ClaimText(claim), buttons)
 		end
+		if unsure then card:Para(unsure .. ". " .. L.BOUNTY_UNSURE_TIP, "muted") end
 	end
 	-- What this character owes, or is owed, for this bounty.
 	local me = Identity.me.tail
@@ -1274,15 +1412,17 @@ ns.Hook("Login", function()
 	end
 end)
 
--- The feed's lines of the bounties: posted, filled.
+-- The feed's lines of the bounties: posted, claimed alone, filled.
 ns.Hook("BountyFeed", function(kind, item)
 	if not ns.Killfeed then return end
 	if kind == "posted" then
 		ns.Killfeed.Say(L.BOUNTY_FEED_POSTED:format(NameOf(item.poster), item.name or "?", UI.Money(item.copper)))
-	elseif kind == "filled" then
+	elseif kind == "filled" or kind == "alone" then
+		-- Alone, it waits for a word and fills nothing yet (1.0.12).
 		local names = {}
 		for _, person in ipairs(item.beneficiaries) do names[#names + 1] = NameOf(person.tail) end
-		ns.Killfeed.Say(L.BOUNTY_FEED_FILLED:format(item.bounty.name or "?", table.concat(names, ", ")))
+		local text = kind == "alone" and L.BOUNTY_FEED_ALONE or L.BOUNTY_FEED_FILLED
+		ns.Killfeed.Say(text:format(item.bounty.name or "?", table.concat(names, ", ")))
 	end
 end)
 

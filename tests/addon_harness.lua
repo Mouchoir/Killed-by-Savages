@@ -4132,8 +4132,8 @@ local function RanksToGive()
 
 	-- No main named: nothing is guessed.
 	local issue = A.ns.Ranks.Issue(C.guid)
-	check("no main named: a player none of whose characters holds the expected rank falls short", issue ~= nil and issue.kind == "nomain"
-		and issue.have == "Squire" and issue.want == "Scout"
+	check("no main named: a player none of whose characters holds the expected rank falls short, a rank more", issue ~= nil
+		and issue.kind == "nomain" and issue.have == "Squire" and issue.want == "Scout" and issue.down == false
 		and A.ns.Ranks.Line(issue) == L.RANKS_ISSUE_NOMAIN:format(issue.name, "Squire", "Scout"), issue and issue.kind)
 	check("no main named: a player with a character at the expected rank is fine, its low-ranked character too",
 		A.db().authors[alt.guid].profile ~= nil and A.ns.Ranks.Issue(B.guid) == nil and A.ns.Ranks.Issue(alt.guid) == nil)
@@ -4148,23 +4148,24 @@ local function RanksToGive()
 	B.ns.Identity.SetMain(B.guid)
 	advance(5)
 	issue = A.ns.Ranks.Issue(alt.guid)
-	check("a main named goes out with the profile, and the player's other character must hold the rank of alts",
+	check("a main named goes out with the profile, and the player's other character must hold the rank of alts, a rank more from under it",
 		A.db().authors[B.guid].profile.main == A.ns.Util.Tail(B.guid) and A.ns.Ranks.Issue(B.guid) == nil
-		and issue ~= nil and issue.kind == "reroll" and issue.have == "Prey" and issue.want == "Squire"
+		and issue ~= nil and issue.kind == "reroll" and issue.have == "Prey" and issue.want == "Squire" and issue.down == false
 		and A.ns.Ranks.Line(issue) == L.RANKS_ISSUE_REROLL:format(issue.name, "Prey", "Squire"), issue and issue.kind)
 	SetRank(alt.guid, 4)
 	check("given the rank of alts, it falls short no more", A.ns.Ranks.Issue(alt.guid) == nil)
 	SetRank(alt.guid, 3)
 	issue = A.ns.Ranks.Issue(alt.guid)
-	check("an alt ranked above the rank of alts falls short too: the rank is the one named", issue ~= nil and issue.kind == "reroll"
-		and issue.have == "Scout")
+	check("an alt ranked above the rank of alts falls short too: the rank is the one named, a lower one", issue ~= nil and issue.kind == "reroll"
+		and issue.have == "Scout" and issue.down == true)
 	SetRank(alt.guid, 5)
 	D.ns.Identity.SetMain(D.guid)
 	advance(5)
 	check("a main at the expected rank is fine", A.ns.Ranks.Issue(D.guid) == nil)
 	SetRank(D.guid, 5)
 	issue = A.ns.Ranks.Issue(D.guid)
-	check("a main under the expected rank falls short", issue ~= nil and issue.kind == "main" and issue.have == "Prey" and issue.want == "Scout"
+	check("a main under the expected rank falls short, a rank more", issue ~= nil and issue.kind == "main" and issue.have == "Prey"
+		and issue.want == "Scout" and issue.down == false
 		and A.ns.Ranks.Line(issue) == L.RANKS_ISSUE_MAIN:format(issue.name, "Prey", "Scout"), issue and issue.kind)
 
 	-- The main is the last word of a player's characters: its other
@@ -4232,6 +4233,49 @@ local function RanksToGive()
 		and TipHas(flagged, A.ns.Ranks.Line(issue)))
 	Click(playerList.filters.ranksButton)
 	check("the button again brings the ranking back", #Rows(playerList.view) == rowsBefore and playerList.filters.ranks ~= true, #Rows(playerList.view))
+
+	-- The mark is a chevron (1.0.12), here in Classic: up for a rank more,
+	-- turned down for an alt above the rank of alts; on a player's row down
+	-- only when every rank to give there is a lower one.
+	local function Chevron(row)
+		local chevron = row and row.cells[1].mark
+		if not (chevron and chevron.on and chevron.shown) then return "none" end
+		if chevron.texturePath ~= A.ns.Look.ART.rankUp or chevron.width ~= 12 or chevron.height ~= 9 then return "square" end
+		local coords = chevron.texCoord or {}
+		if coords[1] == 0 and coords[2] == 1 and coords[3] == 0.125 and coords[4] == 0.875 then return "up" end
+		if coords[1] == 0 and coords[2] == 1 and coords[3] == 0.875 and coords[4] == 0.125 then return "down" end
+		return "coords " .. table.concat(coords, ",")
+	end
+	-- B, B's alt, D on the characters' list, then B's player on the players'.
+	local function Ways()
+		A.ns.UI.SelectTab("characters")
+		local characters = board.tabFrames.characters.view
+		local ways = {}
+		for _, guid in ipairs({ B.guid, alt.guid, D.guid }) do
+			ways[#ways + 1] = Chevron(RowOf(characters, function(data) return data.guid == guid end))
+		end
+		A.ns.UI.SelectTab("players")
+		ways[#ways + 1] = Chevron(RowOf(playerList.view, function(data) return data.key == PlayerKey(B.guid) end))
+		return table.concat(ways, " ")
+	end
+	local ways = Ways()
+	check("Classic: the mark is the chevron, up for a rank more (B's alt under the rank of alts, D under the rank expected)",
+		ways == "none up up up", ways)
+	SetRank(alt.guid, 3)
+	ways = Ways()
+	check("Classic: an alt above the rank of alts has it down, and so has its player, with no other rank to give",
+		ways == "none down up down", ways)
+	SetRank(B.guid, 5)
+	ways = Ways()
+	check("Classic: a rank more and a rank less among a player's characters: up on its row, each its own way on theirs",
+		ways == "up down up up", ways)
+	local mixed = RowOf(playerList.view, function(data) return data.key == PlayerKey(B.guid) end)
+	check("Classic: that row's tooltip says both", mixed ~= nil and TipHas(mixed, A.ns.Ranks.Line(A.ns.Ranks.Issue(B.guid)))
+		and TipHas(mixed, A.ns.Ranks.Line(A.ns.Ranks.Issue(alt.guid))))
+	SetRank(B.guid, 2)
+	SetRank(alt.guid, 5)
+	ways = Ways()
+	check("Classic: ranks given back, the chevrons as before", ways == "none up up up", ways)
 
 	-- Two members who run the addon with nothing to their name yet: no kill,
 	-- no death, only the profile their first hello left with the guild. The
@@ -9205,8 +9249,9 @@ local function Bounties()
 	local function LevelIs(bountyId, level) return function(Bn) return Level(bountyId)(Bn) == level end end
 
 	-- Edric prices a head with his gold alone and kills it alone: nothing
-	-- happens, the bounty stays and nobody is asked; Brom's kill after it
-	-- fills it.
+	-- happens, the bounty stays and nobody is asked; Brom's kill after it,
+	-- alone, waits for a herald with the bounty open (1.0.12: a bounty fills
+	-- at its first proven kill).
 	local heraldWaits = Rh.ns.Bounty.Attention().toValidate
 	local ownId = Ed.ns.Bounty.Post(tOwn, 2 * GOLD, 30, "1")
 	Settled(function(Bn) return Bn.ForTarget(tOwn.tail) ~= nil end)
@@ -9216,9 +9261,12 @@ local function Bounties()
 		AllSee(function(Bn) local b = Bn.Get(ownId) return b and b.status == "open" and #b.claims == 0 end)
 		and claimAsks[Rh] == 0 and claimAsks[Od] == 0 and Rh.ns.Bounty.Attention().toValidate == heraldWaits)
 	Kill(Br, tOwn, "kb")
-	local ownTaken = Settled(function(Bn) local b = Bn.Get(ownId) return b and b.status == "filled" and LevelIs(ownId, "alone")(Bn) end)
-	check("another member's kill after it fills it, and the herald is asked", ownTaken and claimAsks[Rh] == 1
-		and Od.ns.Bounty.Get(ownId).claims[1].hunter == Tail(Br.guid))
+	local ownWaits = Settled(function(Bn)
+		local b = Bn.Get(ownId)
+		return b and b.status == "open" and LevelIs(ownId, "alone")(Bn) and Bn.IsWaiting(b.claims[1])
+	end)
+	check("another member's kill alone after it waits for a word, the bounty still open, and the herald is asked", ownWaits
+		and claimAsks[Rh] == 1 and Od.ns.Bounty.Get(ownId).claims[1].hunter == Tail(Br.guid))
 
 	-- Odo's bounty, Brom gives too, Odo kills alone: Brom owes Odo once a
 	-- herald validates; Odo, paid by it, is never asked and decides nothing,
@@ -9593,9 +9641,12 @@ local function Bounties()
 	local decideOk = Od.ns.Bounty.Decide(demoAlone, "v")
 	local demoPost = Od.ns.Bounty.Post(Target(2), 3 * GOLD, 7, "1")
 	advance(5)
+	-- 1.0.12: the bounty of the demo's claim alone stays open until it is
+	-- validated, then fills, as in the guild.
 	check("the demo shows invented bounties whose buttons work on them alone: nothing written, nothing sent", demo ~= nil
-		and #demoOpen == 2 and demoOpen[1].demo and shareOk and Od.ns.Bounty.Get("demo.1").pot[Tail(Od.guid)] == 7 * GOLD
-		and decideOk and demoAlone.level == "validated" and demoPost ~= nil and Od.db().authors[Od.guid].head == odHead
+		and #demoOpen == 3 and demoOpen[1].demo and shareOk and Od.ns.Bounty.Get("demo.1").pot[Tail(Od.guid)] == 7 * GOLD
+		and decideOk and demoAlone.level == "validated" and demoAlone.bounty.status == "filled" and demoPost ~= nil
+		and Od.db().authors[Od.guid].head == odHead
 		and OdoSent() == 0, ("%s %d %s %s %s %s %s %d %d"):format(tostring(demo ~= nil), #demoOpen, tostring(demoOpen[1] and demoOpen[1].demo),
 		tostring(shareOk), tostring(decideOk), tostring(demoAlone and demoAlone.level), tostring(demoPost), Od.db().authors[Od.guid].head - odHead,
 		OdoSent()))
@@ -10150,6 +10201,1542 @@ BountyPlayers()
 end
 
 --------------------------------------------------------------------------------
+section("Bounties: the rules of 1.0.12 (the first proven kill, one share, the witness, a relayer's word)")
+--------------------------------------------------------------------------------
+
+-- The fixes chosen on 06/12/2026: a bounty fills at its first proven kill
+-- (A1); the poster or a herald contests one share, the others keep theirs
+-- (B1); the witness by name (C2); what a holder relays counts for the
+-- bounties once its author, or a holder of another player, says it again
+-- (D1). And a profile a holder relays still links one player's characters
+-- (D2, weighed and left out). In a guild of its own: a poster, a hunter,
+-- two members, a herald, a relayer with a second account, another relayer,
+-- a player with two characters, a member on the old rules, a newcomer.
+do
+local function Rules()
+	local guild = "Thorn Vigil"
+	local function Member(number, name, class, rank, tag)
+		return NewClient({ name = name, guid = Guid(number), class = class, guild = guild, lifetime = 10, rank = rank, battleTag = tag })
+	end
+	local Po = Member(501, "Oswin Pike", "PRIEST", 3, "Oswin#5101")
+	local Hu = Member(502, "Hilda Brask", "HUNTER", 3, "Hilda#5102")
+	local Wt = Member(503, "Wynn Corbel", "MAGE", 3, "Wynn#5103")
+	local Th = Member(504, "Thane Ardley", "WARRIOR", 3, "Thane#5104")
+	local He = Member(505, "Hesper Vail", "PALADIN", 1, "Hesper#5105")
+	local R1 = Member(506, "Rook Tamber", "ROGUE", 3, "Rook#5106")
+	local R1b = Member(507, "Rowan Tamber", "DRUID", 3, "Rook#5106")
+	local R2 = Member(508, "Ilse Marrow", "WARLOCK", 3, "Ilse#5107")
+	local Kf = Member(509, "Kade Fenn", "SHAMAN", 3, "Kade#5108")
+	local Kg = Member(510, "Kora Fenn", "HUNTER", 3, "Kade#5108")
+	local Ol = Member(511, "Orla Mott", "PRIEST", 3, "Orla#5110")
+	local Nw = Member(512, "Nell Quarry", "MAGE", 3, "Nell#5109")
+	local cast = { Po, Hu, Wt, Th, He, R1, R1b, R2, Kf, Kg, Ol, Nw }
+	local roster = Mock.GuildRoster()
+	for _, client in ipairs(cast) do roster[#roster + 1] = { guid = client.guid, rank = client == He and 1 or 3 } end
+	Mock.SetGuildRoster(roster)
+	local told = {}
+	local function Listen(client)
+		told[client] = {}
+		client.ns.Hook("BountyFeed", function(kind, item)
+			if kind ~= "posted" then table.insert(told[client], { kind = kind, key = item.key }) end
+		end)
+	end
+	-- Everyone but the member on the old rules and the newcomer, who come later.
+	for _, client in ipairs({ Po, Hu, Wt, Th, He, R1, R1b, R2, Kf, Kg }) do
+		client.login()
+		Listen(client)
+	end
+	advance(120)
+	local Tail = Po.ns.Util.Tail
+	local GOLD = 10000
+	local function Target(number, name, class, race)
+		Mock.AddPlayer(Guid(number), { name = name, class = class, race = race, faction = "Horde" })
+		return { tail = Tail(Guid(number)), name = name, class = class, race = race, level = 60 }
+	end
+	local function Kill(client, target, how)
+		client.state.lifetime = client.state.lifetime + 1
+		client.ns.Records.AppendOwn({ type = "K", t = Mock.Server(), bucket = "w", how = how or "kb", vtail = target.tail,
+			vname = target.name, vclass = target.class, vrace = target.race, vlevel = 60, mapID = 1424, x = 0.45, y = 0.62,
+			guild = guild, lifeHK = client.state.lifetime })
+	end
+	local function Online()
+		local list = {}
+		for _, client in ipairs(cast) do
+			if client.online then list[#list + 1] = client end
+		end
+		return list
+	end
+	local function AllSee(fn, clients)
+		for _, client in ipairs(clients or Online()) do
+			if not fn(client.ns.Bounty, client) then return false end
+		end
+		return true
+	end
+	local function Settled(fn, limit, clients) return (Mock.advanceUntil(function() return AllSee(fn, clients) end, limit or 120)) end
+	local function Open(tail) return function(Bn) return Bn.ForTarget(tail) ~= nil end end
+	local function Claim(id, index) return function(Bn) local b = Bn.Get(id) return b and b.claims[index or 1] end end
+	local function Debt(client, from, to, claim)
+		for _, debt in ipairs((client.ns.Bounty.Debts(Tail(from.guid)))) do
+			if debt.to == Tail(to.guid) and (not claim or debt.claim.key == claim.key) then return debt end
+		end
+		return nil
+	end
+	-- What the feed said of a claim, in order.
+	local function Fed(client, key)
+		local kinds = {}
+		for _, item in ipairs(told[client] or {}) do
+			if item.key == key then kinds[#kinds + 1] = item.kind end
+		end
+		return table.concat(kinds, ",")
+	end
+	-- The seq of the first line of a journal a test finds.
+	local function SeqOf(holder, author, test)
+		local held = holder.db().authors[author.guid]
+		local best
+		for seq, line in pairs(held and held.log or {}) do
+			local decoded = holder.ns.Records.Decode(line)
+			if decoded and test(decoded) and (not best or seq < best) then best = seq end
+		end
+		return best
+	end
+	local function ShownRows(list)
+		local shown = {}
+		for _, row in ipairs(list and list.rows or {}) do
+			if row:IsShown() then shown[#shown + 1] = row end
+		end
+		return shown
+	end
+
+	-- A1. A kill alone fills nothing yet: the claim waits for a word, the
+	-- bounty stays open, what it would pay is pending. A member who misses
+	-- its line hears it later.
+	local heWaits = He.ns.Bounty.Attention().toValidate
+	local tA = Target(551, "Grosh Vane", "WARRIOR", "Orc")
+	local aId = Po.ns.Bounty.Post(tA, 4 * GOLD, 30, "1")
+	Settled(Open(tA.tail))
+	local kfEars = Kf.prefixes.KBS
+	Kf.prefixes.KBS = nil
+	Kill(Hu, tA, "kb")
+	advance(3)
+	Kf.prefixes.KBS = kfEars
+	local hearing = {}
+	for _, client in ipairs(Online()) do
+		if client ~= Kf then hearing[#hearing + 1] = client end
+	end
+	local aloneWaits = Settled(function(Bn)
+		local b = Bn.Get(aId)
+		return b ~= nil and b.status == "open" and #b.claims == 1 and Bn.IsWaiting(b.claims[1]) and b.paidKills == 0
+	end, 120, hearing)
+	local aFirst = Po.ns.Bounty.Get(aId).claims[1]
+	check("A1: a kill alone fills nothing yet: the bounty stays open, the claim waits for a word, what it would pay is pending", aloneWaits
+		and Po.ns.Bounty.DebtStatus(Debt(Po, Po, Hu, aFirst)) == "pending" and He.ns.Bounty.Attention().toValidate == heWaits + 1
+		and Po.ns.Bounty.ForTarget(tA.tail) ~= nil)
+	-- Then a death two players' journals hold: proven at once, it fills the
+	-- bounty, and the claim alone, beaten to it, counts for nothing.
+	advance(30)
+	Kill(Wt, tA, "kb")
+	Kill(Th, tA, "ast")
+	-- The member who missed the kill alone hears these live; then its
+	-- hunter's hello shows it the line it missed: overtaken already.
+	local kfFilled = Settled(function(Bn) local b = Bn.Get(aId) return b ~= nil and b.status == "filled" end, 120, { Kf })
+	advance(5)
+	Hu.ns.Sync.SendHello("guild")
+	local beaten = Settled(function(Bn)
+		local b = Bn.Get(aId)
+		return b ~= nil and b.status == "filled" and #b.claims == 2 and b.claims[1].moot == true and b.claims[2].counted == true
+			and b.paidKills == 1 and not Bn.IsWaiting(b.claims[1])
+	end)
+	-- The feed speaks half a second after a change, not when a state is read.
+	advance(1)
+	local aSecond = Po.ns.Bounty.Get(aId).claims[2]
+	check("A1: a death two players hold fills it at once; the claim alone before it is overtaken: no debt, nobody asked any more", beaten
+		and Debt(Po, Po, Hu) == nil and Debt(Po, Po, Wt, aSecond) ~= nil and He.ns.Bounty.Attention().toValidate == heWaits)
+	check("A1: the feed says the claim alone waits, then that the proven kill fills the bounty, never that the claim alone did",
+		Fed(Po, aFirst.key) == "alone" and Fed(Po, aSecond.key) == "filled" and Fed(He, aFirst.key) == "alone",
+		Fed(Po, aFirst.key) .. " / " .. Fed(Po, aSecond.key))
+	check("A1: a member who missed the kill alone hears the bounty filled, then nothing of the claim overtaken before it", kfFilled
+		and Fed(Kf, aFirst.key) == "" and Fed(Kf, aSecond.key) == "filled", Fed(Kf, aFirst.key) .. " / " .. Fed(Kf, aSecond.key))
+
+	-- The first proof wins, at the time of its validation: of two kills
+	-- alone, the later one validated first fills the bounty.
+	local tB = Target(552, "Murka Tal", "ROGUE", "Troll")
+	local bId = Po.ns.Bounty.Post(tB, 4 * GOLD, 30, "1")
+	Settled(Open(tB.tail))
+	Kill(Hu, tB, "kb")
+	advance(30)
+	Kill(Wt, tB, "kb")
+	Settled(function(Bn) local b = Bn.Get(bId) return b ~= nil and #b.claims == 2 and Bn.IsWaiting(b.claims[2]) end)
+	He.ns.Bounty.Decide(He.ns.Bounty.Get(bId).claims[2], "v")
+	advance(5)
+	He.ns.Bounty.Decide(He.ns.Bounty.Get(bId).claims[1], "v")
+	local byProof = Settled(function(Bn)
+		local b = Bn.Get(bId)
+		return b ~= nil and b.status == "filled" and b.claims[2] ~= nil and b.claims[2].counted == true and b.claims[1].moot == true
+			and b.claims[1].level == "validated"
+	end)
+	-- (The later kill makes no claim if the earlier one filled the bounty first.)
+	local bEarly, bLate = Po.ns.Bounty.Get(bId).claims[1], Po.ns.Bounty.Get(bId).claims[2] or { key = "" }
+	check("A1: the first proof wins, at the time of its validation: the later kill validated first fills it, the earlier one validated after is overtaken",
+		byProof and Debt(Po, Po, Wt, bLate) ~= nil and Debt(Po, Po, Hu, bEarly) == nil)
+	check("A1: a claim heard while it waited is told filled once proven, and only that one", Fed(Po, bLate.key) == "alone,filled"
+		and Fed(Po, bEarly.key) == "alone", Fed(Po, bLate.key) .. " / " .. Fed(Po, bEarly.key))
+
+	-- A kill alone made in time, validated after the bounty ran out: filled.
+	-- A day lasts a minute meanwhile.
+	for _, client in ipairs(Online()) do client.ns.Bounty.DAY = 60 end
+	local tC = Target(553, "Sarnok", "SHAMAN", "Orc")
+	local cId = Po.ns.Bounty.Post(tC, 3 * GOLD, 1, "1")
+	Settled(Open(tC.tail))
+	Kill(Hu, tC, "kb")
+	Settled(function(Bn) local b = Bn.Get(cId) return b ~= nil and #b.claims == 1 end)
+	advance(70)
+	local ranOut = AllSee(function(Bn) local b = Bn.Get(cId) return b ~= nil and b.status == "expired" end)
+	He.ns.Bounty.Decide(He.ns.Bounty.Get(cId).claims[1], "v")
+	local lateFill = Settled(function(Bn) local b = Bn.Get(cId) return b ~= nil and b.status == "filled" and b.claims[1].counted == true end)
+	for _, client in ipairs(Online()) do client.ns.Bounty.DAY = 86400 end
+	check("A1: a kill alone made in time and validated after the bounty ran out fills it: expired, then filled", ranOut and lateFill)
+
+	-- Paid each kill: the ten minutes count from the kills paid. Two kills
+	-- alone five minutes apart, both validated, pay once.
+	local tD = Target(554, "Volkesh", "MAGE", "Troll")
+	local dId = Po.ns.Bounty.Post(tD, 2 * GOLD, 30, "k", 3)
+	Settled(Open(tD.tail))
+	Kill(Hu, tD, "kb")
+	advance(300)
+	Kill(Hu, tD, "kb")
+	Settled(function(Bn) local b = Bn.Get(dId) return b ~= nil and #b.claims == 2 end)
+	He.ns.Bounty.Decide(He.ns.Bounty.Get(dId).claims[1], "v")
+	advance(5)
+	He.ns.Bounty.Decide(He.ns.Bounty.Get(dId).claims[2], "v")
+	local gapKept = Settled(function(Bn)
+		local b = Bn.Get(dId)
+		return b ~= nil and b.status == "open" and b.paidKills == 1 and b.claims[1].counted == true and b.claims[2].moot == true
+	end)
+	Po.ns.UI.SelectBounty(dId)
+	local poDetail = Po.ns.UI.Frame().tabFrames.bounties.detail
+	local modeText = poDetail.mode:GetText() or ""
+	local mootLine = poDetail.claims[2].line:GetText() or ""
+	Po.env.GameTooltip:ClearLines()
+	poDetail.claims[2].hover:GetScript("OnEnter")(poDetail.claims[2].hover)
+	local mootTip = table.concat(Po.env.GameTooltip.tooltipLines or {}, "\n")
+	Po.ns.UI.Hide()
+	check("A1: paid each kill, the ten minutes count from the kills paid: two kills alone five minutes apart, both validated, pay once", gapKept)
+	check("A1: the detail counts the kills paid, and says the claim overtaken, why in its tooltip",
+		modeText == Po.ns.L.BOUNTY_DETAIL_MODE_EACH:format(1, 3) and mootLine:find(Po.ns.L.CLAIM_MOOT, 1, true) ~= nil
+		and mootTip:find(Po.ns.L.CLAIM_MOOT_TIP, 1, true) ~= nil, modeText .. " / " .. mootLine)
+
+	-- B1. The share line round trips; what no honest client writes is refused.
+	local R = Po.ns.Records
+	local sample = { type = "S", seq = 12, t = 1794009160, lifeHK = 12, id = aId, ctail = Tail(Hu.guid), cseq = 9, ptail = Tail(Wt.guid), v = "x" }
+	local function ShareLine(changes)
+		local forged = {}
+		for key, value in pairs(sample) do forged[key] = value end
+		for key, value in pairs(changes or {}) do forged[key] = value end
+		local line = R.Encode(forged)
+		local decoded = line and R.Decode(line)
+		return line, decoded, (decoded and R.Validate(decoded, 1794009200)) and true or false
+	end
+	local sLine, sBack, sValid = ShareLine()
+	local same = sValid
+	for key, value in pairs(sample) do
+		if not sBack or sBack[key] ~= value then same = false end
+	end
+	check("B1: the share line round trips and validates; a value but v or x, a tail or a claim that is none, are refused", same
+		and sLine:sub(1, 3) == "S1;" and not select(3, ShareLine({ v = "y" })) and not select(3, ShareLine({ ptail = "nope" }))
+		and not select(3, ShareLine({ ctail = "x" })) and not select(3, ShareLine({ id = "nope" })))
+
+	-- One share of three, contested by the herald from the detail's list:
+	-- the other two keep theirs and share the pot; given back, the three.
+	local tE = Target(555, "Bruuk", "WARRIOR", "Orc")
+	local eId = Po.ns.Bounty.Post(tE, 6 * GOLD, 30, "1")
+	Settled(Open(tE.tail))
+	Kill(Hu, tE, "kb")
+	Kill(Wt, tE, "ast")
+	Kill(Th, tE, "ast")
+	Settled(function(Bn) local c = Claim(eId)(Bn) return c ~= nil and #c.beneficiaries == 3 and c.counted == true end)
+	local thFirst = Debt(Po, Po, Th, Po.ns.Bounty.Get(eId).claims[1])
+	local offered = He.ns.Bounty.MayDecideShare(He.ns.Bounty.Get(eId).claims[1], Tail(Th.guid))
+		and Po.ns.Bounty.MayDecideShare(Po.ns.Bounty.Get(eId).claims[1], Tail(Th.guid))
+		and not Wt.ns.Bounty.MayDecideShare(Wt.ns.Bounty.Get(eId).claims[1], Tail(Th.guid))
+		and not R2.ns.Bounty.MayDecideShare(R2.ns.Bounty.Get(eId).claims[1], Tail(Th.guid))
+	He.ns.UI.SelectBounty(eId)
+	local heDetail = He.ns.UI.Frame().tabFrames.bounties.detail
+	local sharesButton = heDetail.claims[1].shares
+	local buttonShown = sharesButton:IsShown()
+	sharesButton:GetScript("OnClick")(sharesButton)
+	local thRow
+	local listRows = ShownRows(heDetail.shareList)
+	for _, row in ipairs(listRows) do
+		if row.tail == Tail(Th.guid) then thRow = row end
+	end
+	local listOk = heDetail.shareList ~= nil and heDetail.shareList:IsShown() and #listRows == 3 and thRow ~= nil and thRow.decision == "x"
+	if thRow then thRow:GetScript("OnClick")(thRow) end
+	local closedAfter = not heDetail.shareList:IsShown()
+	local cut = Settled(function(Bn)
+		local c = Claim(eId)(Bn)
+		return c ~= nil and #c.beneficiaries == 2 and c.out ~= nil and c.out[1] == Tail(Th.guid) and c.level == "witnessed" and c.counted == true
+	end)
+	He.ns.UI.Refresh()
+	local outShown = (heDetail.claims[1].line:GetText() or ""):find(He.ns.L.CLAIM_SHARE_OUT:format("Thane Ardley"), 1, true) ~= nil
+	local eNow = Po.ns.Bounty.Get(eId).claims[1]
+	check("B1: the poster and the herald may contest one share, nobody else; the herald's list offers each of the three, and closes on a click",
+		offered and buttonShown and listOk and closedAfter)
+	check("B1: one share of three contested: the other two keep theirs and share the pot, the claim stays witnessed, the line says it",
+		thFirst ~= nil and thFirst.copper == 2 * GOLD and cut and outShown and Debt(Po, Po, Th, eNow) == nil
+		and (Debt(Po, Po, Hu, eNow) or {}).copper == 3 * GOLD and (Debt(Po, Po, Wt, eNow) or {}).copper == 3 * GOLD)
+	sharesButton:GetScript("OnClick")(sharesButton)
+	local backRow
+	for _, row in ipairs(ShownRows(heDetail.shareList)) do
+		if row.tail == Tail(Th.guid) then backRow = row end
+	end
+	local restoreOffered = backRow ~= nil and backRow.decision == "v"
+	if backRow then backRow:GetScript("OnClick")(backRow) end
+	local restored = Settled(function(Bn) local c = Claim(eId)(Bn) return c ~= nil and #c.beneficiaries == 3 and c.out == nil end)
+	He.ns.UI.Hide()
+	check("B1: given back, the share counts again: the three share the pot", restoreOffered and restored
+		and (Debt(Po, Po, Th, Po.ns.Bounty.Get(eId).claims[1]) or {}).copper == 2 * GOLD)
+	-- The herald's word stands over the poster's, whichever came last.
+	Po.ns.Bounty.DecideShare(Po.ns.Bounty.Get(eId).claims[1], Tail(Th.guid), "x")
+	advance(10)
+	check("B1: the herald's word on a share stands over the poster's: the share given back still counts when the poster contests it after",
+		AllSee(function(Bn) local c = Claim(eId)(Bn) return c ~= nil and #c.beneficiaries == 3 and c.out == nil end))
+	-- The Savages card offers the list first, so that it opens inside it.
+	local cardButtons
+	do
+		local card = { y = 0 }
+		for _, name in ipairs({ "Begin", "Section", "Portrait", "Para", "Big", "Check", "Buttons", "Row", "Finish" }) do card[name] = function() end end
+		function card.Line(_, _, buttons) if buttons and #buttons > 0 and not cardButtons then cardButtons = buttons end end
+		He.ns.UI.BountyCard(card, He.ns.Bounty.Get(eId))
+	end
+	check("B1: on the Savages card, the shares come first among a claim's buttons", cardButtons ~= nil and cardButtons[1].text == He.ns.L.CLAIM_SHARES
+		and cardButtons[2].text == He.ns.L.CLAIM_VALIDATE)
+
+	-- Nobody else decides a share: a member, someone the death pays, a word
+	-- written before the death or for another bounty count for nothing.
+	local function RawShare(client, id, claim, tail, v, t)
+		client.ns.Records.AppendOwn({ type = "S", t = t or Mock.Server(), id = id, ctail = claim.ctail, cseq = claim.cseq, ptail = tail, v = v,
+			lifeHK = client.state.lifetime })
+	end
+	local eClaim = He.ns.Bounty.Get(eId).claims[1]
+	RawShare(R2, eId, eClaim, Tail(Wt.guid), "x")
+	RawShare(Hu, eId, eClaim, Tail(Wt.guid), "x")
+	RawShare(He, eId, eClaim, Tail(Wt.guid), "x", eClaim.t - 5)
+	RawShare(He, aId, eClaim, Tail(Wt.guid), "x")
+	advance(10)
+	check("B1: a share contested by a member, by someone the death pays, before the death or for another bounty, counts for nothing",
+		AllSee(function(Bn) local c = Claim(eId)(Bn) return c ~= nil and #c.beneficiaries == 3 and c.out == nil end))
+	-- Nor by a herald the death pays. The herald's kill as the game says it,
+	-- its counter moving with it: it logs out and in later, and a counter
+	-- moved behind its client's back reads as a crash at login.
+	local tP = Target(560, "Rask Moor", "ROGUE", "Orc")
+	local pId = Po.ns.Bounty.Post(tP, 2 * GOLD, 30, "1")
+	Settled(Open(tP.tail))
+	Kill(Hu, tP, "ast")
+	He.state.target = Guid(560)
+	He.fire("PARTY_KILL", He.guid, Guid(560))
+	He.fire("UNIT_DIED", Guid(560))
+	GainHK(He)
+	advance(5)
+	Settled(function(Bn) local c = Claim(pId)(Bn) return c ~= nil and #c.beneficiaries == 2 and c.counted == true end)
+	local pClaim = He.ns.Bounty.Get(pId).claims[1]
+	local paidOffered = He.ns.Bounty.MayDecideShare(pClaim, Tail(Hu.guid))
+	RawShare(He, pId, pClaim, Tail(Hu.guid), "x")
+	advance(10)
+	check("B1: a herald the death pays is never offered a share, and its word on one counts for nothing", not paidOffered
+		and AllSee(function(Bn) local c = Claim(pId)(Bn) return c ~= nil and #c.beneficiaries == 2 and c.out == nil end))
+
+	-- The only other player's share contested: the claim is alone, the
+	-- bounty opens again and waits; the last share is never offered.
+	local tF = Target(556, "Gazrah", "HUNTER", "Orc")
+	local fId = Po.ns.Bounty.Post(tF, 4 * GOLD, 30, "1")
+	Settled(Open(tF.tail))
+	Kill(Hu, tF, "kb")
+	Kill(Wt, tF, "ast")
+	Settled(function(Bn) local b = Bn.Get(fId) return b ~= nil and b.status == "filled" and b.claims[1] and b.claims[1].level == "witnessed" end)
+	He.ns.Bounty.DecideShare(He.ns.Bounty.Get(fId).claims[1], Tail(Wt.guid), "x")
+	local lone = Settled(function(Bn)
+		local b = Bn.Get(fId)
+		local c = b and b.claims[1]
+		return c ~= nil and c.level == "alone" and Bn.IsWaiting(c) and #c.beneficiaries == 1 and b.status == "open"
+	end)
+	local fClaim = He.ns.Bounty.Get(fId).claims[1]
+	check("B1: the only other player's share contested, the claim is alone: the bounty opens again and waits for a word", lone)
+	check("B1: the last share left is never offered nor written: that is the claim, contested whole",
+		not He.ns.Bounty.MayDecideShare(fClaim, Tail(Hu.guid)) and He.ns.Bounty.DecideShare(fClaim, Tail(Hu.guid), "x") == nil
+		and He.ns.Bounty.MayDecideShare(fClaim, Tail(Wt.guid)))
+
+	-- C2. The witness by name: in the claim's line of the detail, its
+	-- tooltip, and the line of the Savages card.
+	local tG = Target(557, "Ulgra", "PRIEST", "Troll")
+	local gId = Po.ns.Bounty.Post(tG, 3 * GOLD, 30, "1")
+	Settled(Open(tG.tail))
+	Kill(Hu, tG, "kb")
+	advance(2)
+	Wt.ns.Bounty.Witness(tG.tail, 1424, 0.45, 0.62)
+	Settled(function(Bn) local c = Claim(gId)(Bn) return c ~= nil and c.level == "witnessed" and c.witness == Tail(Wt.guid) end)
+	He.ns.UI.SelectBounty(gId)
+	local gDetail = He.ns.UI.Frame().tabFrames.bounties.detail
+	local gLine = gDetail.claims[1].line:GetText() or ""
+	He.env.GameTooltip:ClearLines()
+	gDetail.claims[1].hover:GetScript("OnEnter")(gDetail.claims[1].hover)
+	local gTip = table.concat(He.env.GameTooltip.tooltipLines or {}, "\n")
+	He.ns.UI.Hide()
+	local byName = He.ns.L.CLAIM_WITNESSED_BY:format("Wynn Corbel")
+	local cardLine
+	do
+		local card = { y = 0 }
+		for _, name in ipairs({ "Begin", "Section", "Portrait", "Para", "Big", "Check", "Buttons", "Row", "Finish" }) do card[name] = function() end end
+		function card.Line(_, said) cardLine = cardLine or said end
+		He.ns.UI.BountyCard(card, He.ns.Bounty.Get(gId))
+	end
+	check("C2: the witness by name in the claim's line of the detail, in its tooltip with the hunter, and in the card's line",
+		gLine:find(byName, 1, true) ~= nil and gTip:find(byName, 1, true) ~= nil and gTip:find("Hilda Brask", 1, true) ~= nil
+		and (cardLine or ""):find(byName, 1, true) ~= nil, gLine .. " / " .. gTip)
+
+	-- D1. A bounty, a kill alone and the herald's validation, all heard live;
+	-- and the two characters of one player killing a priced target together.
+	local tH = Target(558, "Drokk", "WARRIOR", "Orc")
+	local hId = Po.ns.Bounty.Post(tH, 5 * GOLD, 30, "1")
+	Settled(Open(tH.tail))
+	Kill(Hu, tH, "kb")
+	Settled(function(Bn) local c = Claim(hId)(Bn) return c ~= nil and Bn.IsWaiting(c) end)
+	He.ns.Bounty.Decide(He.ns.Bounty.Get(hId).claims[1], "v")
+	Settled(function(Bn) local b = Bn.Get(hId) return b ~= nil and b.status == "filled" end)
+	local tK = Target(559, "Hexa", "MAGE", "Troll")
+	local kId = Po.ns.Bounty.Post(tK, 4 * GOLD, 30, "1")
+	Settled(Open(tK.tail))
+	Kill(Kf, tK, "kb")
+	Kill(Kg, tK, "ast")
+	Settled(function(Bn) local c = Claim(kId)(Bn) return c ~= nil and #c.beneficiaries == 2 and c.level == "alone" end)
+	advance(30)
+	-- Everyone leaves but the relayer and its second account.
+	local heads = {}
+	for _, client in ipairs({ Po, Hu, He, Kf, Kg }) do heads[client] = client.db().authors[client.guid].head end
+	for _, client in ipairs({ Po, Hu, Wt, Th, He, R2, Kf, Kg }) do client.logout() end
+	advance(10)
+
+	-- A member on the old rules (1.0.11, which knows no S1 line) takes the
+	-- herald's journal from them: the share lines kept as text, no hole.
+	Ol.onBoot = function(ons)
+		local decode = ons.Records.Decode
+		ons.Records.Decode = function(line)
+			if type(line) == "string" and line:sub(1, 3) == "S1;" then return nil end
+			return decode(line)
+		end
+	end
+	Ol.login()
+	local olHas = Mock.advanceUntil(function() local copy = Ol.db().authors[He.guid] return copy ~= nil and copy.head == heads[He] end, 400)
+	local asText, shareLines, holes = true, 0, 0
+	for seq = 1, heads[He] do
+		local relayedLine = R1.db().authors[He.guid].log[seq]
+		local kept = Ol.db().authors[He.guid] and Ol.db().authors[He.guid].log[seq]
+		if not kept then holes = holes + 1 end
+		if relayedLine and relayedLine:sub(1, 3) == "S1;" then
+			shareLines = shareLines + 1
+			if kept ~= relayedLine then asText = false end
+		end
+	end
+	check("a member on 1.0.11, which knows no S1 line, keeps the herald's share lines as text: its copy has no hole", olHas and shareLines >= 4
+		and asText and holes == 0 and Ol.counter("sync.unknownKept") >= shareLines, ("%s %d %s %d"):format(tostring(olHas), shareLines,
+		tostring(asText), holes))
+	Ol.onBoot = nil
+	Ol.logout()
+	advance(5)
+
+	-- The newcomer takes every journal from the relayer or its second
+	-- account, one player's word: none of their bounty lines counts for it,
+	-- and nobody can say them again yet. Both characters answer it, as when
+	-- their pauses end together and neither hears the other's list in time:
+	-- each says who it is first, so the newcomer knows them for one player.
+	local function DeafToList(client, other)
+		local fire = client.fire
+		client.fire = function(event, prefix, message, channel, sender)
+			if event == "CHAT_MSG_ADDON" and sender == other.name and type(message) == "string" and message:sub(1, 2) == "A^" then return end
+			return fire(event, prefix, message, channel, sender)
+		end
+		return function() client.fire = fire end
+	end
+	local hearR1, hearR1b = DeafToList(R1, R1b), DeafToList(R1b, R1)
+	local said = { R1.counter("sync.advance"), R1b.counter("sync.advance"), R1.counter("sync.presence"), R1b.counter("sync.presence") }
+	Nw.login()
+	local bothSaid = Mock.advanceUntil(function() return R1.counter("sync.advance") > said[1] and R1b.counter("sync.advance") > said[2] end, 60)
+	hearR1()
+	hearR1b()
+	local withKeys = R1.counter("sync.presence") > said[3] and R1b.counter("sync.presence") > said[4]
+	local nwHas = Mock.advanceUntil(function()
+		for _, client in ipairs({ Po, Hu, He, Kf, Kg }) do
+			local held = Nw.db().authors[client.guid]
+			if not held or held.head ~= heads[client] then return false end
+		end
+		return true
+	end, 600)
+	advance(30)
+	local nwSees = Nw.ns.Bounty.Get(hId)
+	local toConfirm = Nw.ns.Bounty.ToConfirm()
+	check("D1: a newcomer whose pages came from one player's two characters, both saying who they are before what they hold, counts none of"
+		.. " their bounty lines, and finds nobody to confirm them", bothSaid and withKeys and nwHas and nwSees == nil and Nw.ns.Bounty.Get(aId) == nil
+		and #toConfirm >= 3 and Nw.counter("sync.confirmAsked") == 0 and R1.ns.Bounty.Get(hId).status == "filled",
+		("%s %s %s %s %d %d"):format(tostring(bothSaid), tostring(withKeys), tostring(nwHas), tostring(nwSees ~= nil), #toConfirm,
+		Nw.counter("sync.confirmAsked")))
+
+	-- The poster plays a moment (a bounty posted and withdrawn) while the
+	-- newcomer and the character that relayed it the poster's journal hear
+	-- nothing; the relayer's other character takes the new lines and says
+	-- so. The newcomer takes the grown page from that other character: the
+	-- same player's word again, it makes none of the lines held on it sure.
+	-- Neither character has a journal of its own, so no profile: the player
+	-- key of each is the one it said last, in its hello or its presence
+	-- message, kept across sessions.
+	local firstName = Nw.ns.Records.Unsure(Po.guid, 1)
+	local firstRelayer = firstName == Nw.ns.Identity.Canon(R1b.name) and R1b or R1
+	local otherRelayer = firstRelayer == R1 and R1b or R1
+	local tL = Target(561, "Vosh Krag", "ROGUE", "Orc")
+	local function PosterPlays()
+		local heldBy = {}
+		for seq = 1, Nw.db().authors[Po.guid].head do heldBy[seq] = Nw.ns.Records.Unsure(Po.guid, seq) end
+		local nwEars, firstEars = Nw.prefixes.KBS, firstRelayer.prefixes.KBS
+		Nw.prefixes.KBS, firstRelayer.prefixes.KBS = nil, nil
+		Po.login()
+		Po.ns.Bounty.Withdraw(Po.ns.Bounty.Post(tL, GOLD, 30, "1"))
+		local poHead = Po.db().authors[Po.guid].head
+		Mock.advanceUntil(function() return otherRelayer.db().authors[Po.guid].head == poHead end, 60)
+		Po.logout()
+		advance(2)
+		Nw.prefixes.KBS, firstRelayer.prefixes.KBS = nwEars, firstEars
+		otherRelayer.ns.Sync.SendRaw(("A^%s=%d/%d"):format(Tail(Po.guid), poHead, otherRelayer.db().authors[Po.guid].count), "GUILD")
+		local grown = Mock.advanceUntil(function() return Nw.db().authors[Po.guid].head == poHead end, 60)
+		advance(2)
+		local kept, held = true, 0
+		for seq, by in pairs(heldBy) do
+			held = held + 1
+			if Nw.ns.Records.Unsure(Po.guid, seq) ~= by then kept = false end
+		end
+		return grown and held > 0 and kept and Nw.ns.Records.Unsure(Po.guid, poHead) ~= nil, ("%s %s %d"):format(tostring(grown), tostring(kept), held)
+	end
+	-- Their presence: the newcomer logs in again, what it heard gone and
+	-- what it kept forgotten (the key each said, db.playerKeys), and hears
+	-- each say who it is within ten minutes.
+	Nw.logout()
+	advance(5)
+	Nw.saved.playerKeys = nil
+	Nw.login()
+	advance(610)
+	local byPresence, presenceSay = PosterPlays()
+	-- Their hellos: both characters away, the newcomer logs in again, then
+	-- they do (their last hello ten minutes old and more), heard by it; the
+	-- page comes before their first presence message, a minute after a login.
+	firstRelayer.logout()
+	otherRelayer.logout()
+	advance(5)
+	Nw.logout()
+	advance(5)
+	Nw.saved.playerKeys = nil
+	Nw.login()
+	advance(5)
+	-- What a hello says is kept the moment it is heard, before any list
+	-- that could bring the same key with a presence message.
+	local firstCanon = Nw.ns.Identity.Canon(firstRelayer.name)
+	local helloKept
+	Nw.ns.Hook("PeerSeen", function(canon)
+		if canon == firstCanon and helloKept == nil then helloKept = (Nw.db().playerKeys or {})[canon] ~= nil end
+	end)
+	firstRelayer.login()
+	otherRelayer.login()
+	local helloAt = Mock.Server()
+	local sent = { R1.counter("sync.hello.login"), R1b.counter("sync.hello.login") }
+	local hellosOut = Mock.advanceUntil(function()
+		return R1.counter("sync.hello.login") > sent[1] and R1b.counter("sync.hello.login") > sent[2]
+	end, 45)
+	advance(1)
+	local byHello, helloSay = PosterPlays()
+	local beforePresence = Mock.Server() - helloAt < 60
+	check("D1: the grown page from the relayer's other character, its player known by its presence, then by its hello: no line held turns sure",
+		byPresence and hellosOut and helloKept == true and byHello and beforePresence, ("%s | %s %s %s %s"):format(presenceSay, tostring(hellosOut),
+		tostring(helloKept), helloSay, tostring(beforePresence)))
+	-- What each said is kept: the character that relayed the first lines
+	-- away, the newcomer logs in again (what it heard this session gone,
+	-- what it kept not); the other character's grown page makes none of the
+	-- lines held on the first one's word sure.
+	firstRelayer.logout()
+	advance(5)
+	Nw.logout()
+	advance(5)
+	Nw.login()
+	advance(5)
+	local firstKept = (Nw.db().playerKeys or {})[Nw.ns.Identity.Canon(firstRelayer.name)] ~= nil
+	local byMemory, memorySay = PosterPlays()
+	check("D1: the first relayer away and the newcomer back, the key it said in an earlier session kept: the other character's grown page"
+		.. " makes no line held turn sure", firstKept and byMemory, ("%s %s"):format(tostring(firstKept), memorySay))
+	firstRelayer.login()
+	advance(30)
+
+	-- The poster comes back: asked again for its page, its copy confirms its
+	-- lines. The bounty shows; its kill and the validation, to confirm.
+	Po.login()
+	local posterSaid = Mock.advanceUntil(function()
+		local b = Nw.ns.Bounty.Get(hId)
+		return b ~= nil and (b.unsure or 0) >= 2
+	end, 300)
+	local oSeq = SeqOf(Nw, Po, function(r) return r.type == "O" and r.ttail == tH.tail end)
+	local nwH = Nw.ns.Bounty.Get(hId)
+	Nw.ns.UI.SelectBounty(hId)
+	local nwTitle = Nw.ns.UI.Frame().tabFrames.bounties.detail.claimsTitle:GetText() or ""
+	Nw.ns.UI.Hide()
+	check("D1: the poster back is asked again for its page: its copy confirms its lines; the bounty shows, its kill and validation to confirm",
+		posterSaid and nwH ~= nil and #nwH.claims == 0 and nwH.status == "open" and oSeq ~= nil and Nw.ns.Records.Unsure(Po.guid, oSeq) == nil
+		and Nw.counter("sync.confirmAsked") >= 1 and nwTitle:find(Nw.ns.L.BOUNTY_UNSURE_MANY:format(nwH.unsure), 1, true) ~= nil,
+		("%s %s %s"):format(tostring(posterSaid), tostring(nwH and nwH.unsure), nwTitle))
+
+	-- A holder of another player comes: asked again for the pages, its copy
+	-- says the same: the kill and the validation count. Asked for that, it
+	-- is not set aside for bringing nothing new.
+	local nothingNew = Nw.counter("sync.pageNothingNew")
+	R2.login()
+	local confirmed = Mock.advanceUntil(function()
+		local b = Nw.ns.Bounty.Get(hId)
+		return b ~= nil and b.status == "filled" and b.claims[1] ~= nil and b.claims[1].level == "validated"
+	end, 300)
+	check("D1: a holder of another player says the same: the kill and the herald's validation count, the bounty fills",
+		confirmed and Nw.counter("sync.madeSure") >= 2 and (Nw.ns.Bounty.Get(hId).unsure or 0) == 0)
+	check("D1: a holder asked to confirm a page is not set aside for bringing nothing new", Nw.counter("sync.pageNothingNew") == nothingNew,
+		Nw.counter("sync.pageNothingNew") - nothingNew)
+
+	-- D2, weighed and left out: the profiles of the two characters of one
+	-- player came relayed (they never met the newcomer online), and still
+	-- link them: their kill together is a claim alone for it too.
+	local kfHeld = Nw.db().authors[Kf.guid]
+	local stillAlone = Settled(function(Bn) local c = Claim(kId)(Bn) return c ~= nil and #c.beneficiaries == 2 and c.level == "alone" end, 120,
+		{ Nw })
+	check("the profiles a holder relays still link one player's characters: their kill together is a claim alone for the newcomer too",
+		kfHeld ~= nil and kfHeld.profileVerified ~= true and stillAlone)
+
+	-- A copy in dispute: the newcomer holds another text of the herald's
+	-- validation, on the relayer's word; the holder of another player has
+	-- the true one: the line stays to confirm, neither counts. The herald
+	-- back, its copy settles it.
+	local vSeq = SeqOf(Nw, He, function(r) return r.type == "V" and r.id == hId end)
+	local trueLine = Nw.db().authors[He.guid].log[vSeq]
+	local forged = trueLine:gsub(";v$", ";x")
+	Nw.db().authors[He.guid].log[vSeq] = forged
+	Nw.ns.Records.MarkUnsure(He.guid, { vSeq }, Nw.ns.Identity.Canon(R1.name))
+	Nw.ns.Fire("JournalChanged", He.guid)
+	advance(610)
+	local disputed = Nw.ns.Records.Unsure(He.guid, vSeq) ~= nil and Nw.db().authors[He.guid].log[vSeq] == forged
+		and Nw.ns.Bounty.IsWaiting((Nw.ns.Bounty.Get(hId) or { claims = {} }).claims[1])
+	He.login()
+	local settled = Mock.advanceUntil(function()
+		local b = Nw.ns.Bounty.Get(hId)
+		return Nw.ns.Records.Unsure(He.guid, vSeq) == nil and b ~= nil and b.claims[1] ~= nil and b.claims[1].level == "validated"
+	end, 700)
+	check("D1: a copy in dispute stays to confirm and counts for nothing; the author back, its copy settles it", forged ~= trueLine and disputed
+		and settled and Nw.db().authors[He.guid].log[vSeq] == trueLine)
+
+	-- A line its author says live makes the copy held on a relayer's word sure.
+	local lastSeq = Nw.db().authors[He.guid].head
+	Nw.ns.Records.MarkUnsure(He.guid, { lastSeq }, Nw.ns.Identity.Canon(R1.name))
+	Nw.fire("CHAT_MSG_ADDON", "KBS", ("R^%s^%d^%s"):format(Tail(He.guid), lastSeq, Nw.db().authors[He.guid].log[lastSeq]), "GUILD", He.name)
+	advance(2)
+	check("D1: the author's live line makes the copy held on a relayer's word sure", Nw.ns.Records.Unsure(He.guid, lastSeq) == nil)
+
+	-- A validation forged in the herald's name, above its head, announced by
+	-- one holder once the herald is away: it validates nothing, and above the
+	-- head the herald last said it waits even once made sure, a second holder
+	-- that took it from the first saying it again. Members who saw the herald
+	-- online take nothing above its head for half an hour (ONLINE_WINDOW).
+	-- (Online, the herald's own client took it into its journal before
+	-- 1.0.12, and served it as its own: see "Sync: our own journal from
+	-- holders".)
+	He.logout()
+	advance(5)
+	local kClaim = R1.ns.Bounty.Get(kId).claims[1]
+	local heHeld = R1.db().authors[He.guid]
+	local lastRecord = R1.ns.Records.Decode(heHeld.log[heHeld.head])
+	local forgedSeq = heHeld.head + 1
+	local forgedV = R1.ns.Records.Encode({ type = "V", seq = forgedSeq, t = Mock.Server(), lifeHK = R1.ns.Records.LifeAfter(lastRecord), id = kId,
+		ctail = kClaim.ctail, cseq = kClaim.cseq, v = "v" })
+	R1.ns.Records.Store(He.guid, forgedSeq, forgedV, "page")
+	advance(1810)
+	for _, client in ipairs({ Nw, R2, Po }) do client.fire("GUILD_ROSTER_UPDATE") end
+	R1.ns.Sync.SendRaw(("A^%s=%d/%d"):format(Tail(He.guid), forgedSeq, R1.db().authors[He.guid].count), "GUILD")
+	local spread = Mock.advanceUntil(function() return Nw.db().authors[He.guid].log[forgedSeq] == forgedV end, 300)
+	advance(10)
+	local notValidated = AllSee(function(Bn) local c = Claim(kId)(Bn) return c ~= nil and c.level == "alone" end, { Nw, R2, Po })
+	Nw.ns.Records.MakeSure(He.guid, forgedSeq, forgedSeq)
+	Nw.ns.Fire("SureChanged", He.guid)
+	advance(2)
+	local stillWaits = (Nw.db().authors[He.guid].provisional or {})[forgedSeq] == true
+		and Nw.ns.Bounty.Get(kId).claims[1].level == "alone"
+	check("D1: a validation forged in the herald's name above its head, relayed by one holder, validates nothing; above the head it waits even made sure",
+		forgedV ~= nil and spread and notValidated and stillWaits, ("%s %s %s"):format(tostring(spread), tostring(notValidated), tostring(stillWaits)))
+
+	-- The lines held on one relayer's word are kept as ranges.
+	do
+		local Rn = Nw.ns.Records
+		local unsureJournal = Guid(599)
+		Rn.Author(unsureJournal)
+		Rn.MarkUnsure(unsureJournal, { 3, 4, 5, 9 }, "a")
+		Rn.MarkUnsure(unsureJournal, { 6, 7 }, "a")
+		Rn.MarkUnsure(unsureJournal, { 8 }, "b")
+		local ranges = Nw.db().authors[unsureJournal].unsure or {}
+		local merged = #ranges == 3 and ranges[1][1] == 3 and ranges[1][2] == 7 and ranges[2][1] == 8 and ranges[2][3] == "b" and ranges[3][1] == 9
+		local split = Rn.MakeSure(unsureJournal, 5, 5) and Rn.Unsure(unsureJournal, 4) == "a" and Rn.Unsure(unsureJournal, 5) == nil and Rn.Unsure(unsureJournal, 6) == "a"
+		local untouched = not Rn.MakeSure(unsureJournal, 20, 30)
+		Rn.MakeSure(unsureJournal, 1, 100)
+		local gone = Nw.db().authors[unsureJournal].unsure == nil
+		Nw.db().authors[unsureJournal] = nil
+		check("D1: lines held on one relayer's word are kept as ranges: a relayer's neighbours merge, a line made sure splits its range, the last goes",
+			merged and split and untouched and gone)
+	end
+
+	local errors = 0
+	for _, client in ipairs(Online()) do
+		errors = errors + #client.db().errors
+		if not pcall(Serialize, client.db()) then errors = errors + 1 end
+	end
+	check("this guild saved cleanly, with no error", errors == 0)
+	for _, client in ipairs(Online()) do client.logout() end
+end
+Rules()
+end
+
+--------------------------------------------------------------------------------
+section("Sync: our own journal from holders (1.0.12)")
+--------------------------------------------------------------------------------
+
+-- A holder could write in an author's name: announced above its head, a
+-- line went into the author's own journal, and its hellos and pages then
+-- confirmed it to everyone (found on 06/12/2026). Since 1.0.12 our own
+-- journals take from holders only what a crash lost (up to the count the
+-- counter jumped to) or what the guild holds of a journal the saved data
+-- did not hold (its restore); the account's other characters take nothing.
+do
+local function OwnJournals()
+	local guild = "Ember Watch"
+	local function Member(number, name, class, tag, lifetime)
+		return NewClient({ name = name, guid = Guid(number), class = class, guild = guild, lifetime = lifetime or 10, rank = 3, battleTag = tag })
+	end
+	local Au = Member(601, "Alder Quist", "WARRIOR", "Alder#6101")
+	local Au2 = Member(602, "Alma Quist", "PRIEST", "Alder#6101")        -- another character of Au's account
+	local Fo = Member(603, "Fenn Rusk", "ROGUE", "Fenn#6103")             -- edits its saved data
+	local Ho = Member(604, "Hale Brook", "MAGE", "Hale#6104")
+	local Rs = Member(605, "Rhosyn Vell", "DRUID", "Rhosyn#6105", 5)      -- lost its saved data
+	local Nb = Member(606, "Nils Barrow", "HUNTER", "Nils#6106")          -- new to the addon
+	local Nc = Member(607, "Nessa Cole", "MAGE", "Nessa#6107")            -- new to the addon too
+	local Rt = Member(608, "Ruth Tallow", "PALADIN", "Ruth#6108")         -- lost its saved data, a short journal
+	local cast = { Au, Au2, Fo, Ho, Rs, Nb, Nc, Rt }
+	local roster = Mock.GuildRoster()
+	for _, client in ipairs(cast) do roster[#roster + 1] = { guid = client.guid, rank = 3 } end
+	Mock.SetGuildRoster(roster)
+	local Tail                     -- set once the first client is in
+	local function Online()
+		local list = {}
+		for _, client in ipairs(cast) do
+			if client.online then list[#list + 1] = client end
+		end
+		return list
+	end
+	-- A kill and a death of the client's own, as Detect writes them.
+	local function Kill(client, victim)
+		client.state.lifetime = client.state.lifetime + 1
+		client.db().characters[client.guid].lifeHK = client.state.lifetime
+		client.ns.Records.AppendOwn({ type = "K", t = Mock.Server(), bucket = "w", how = "kb", vtail = Tail(Guid(650)),
+			vname = victim or "Grath Ironjaw", vclass = "WARRIOR", vrace = "Orc", vlevel = 60, mapID = 1424, x = 0.45, y = 0.62,
+			guild = guild, lifeHK = client.state.lifetime })
+	end
+	local function Death(client)
+		client.ns.Records.AppendOwn({ type = "D", t = Mock.Server(), bucket = "w", kkind = "p", spell = "Frappe mortelle",
+			lifeHK = client.state.lifetime })
+	end
+	local function Own(client, author) return client.db().authors[(author or client).guid] end
+	-- A line a holder's player writes into its copy of an author's journal,
+	-- as an edited save holds it, chained on the line before: a death, or
+	-- with extra HKs (a kill, a counter record).
+	local function Forge(client, author, seq, extra)
+		local Rn = client.ns.Records
+		local held = client.db().authors[author.guid]
+		local prior = held and held.log[seq - 1] and Rn.Decode(held.log[seq - 1])
+		local life = prior and Rn.LifeAfter(prior) or 0
+		local made = { type = "D", seq = seq, t = Mock.Server() - 60, bucket = "w", kkind = "p", spell = "Frappe mortelle", lifeHK = life }
+		if extra == 1 then
+			made = { type = "K", seq = seq, t = Mock.Server() - 60, bucket = "w", how = "kb", vtail = Tail(Guid(651)), vname = "Uzgar Bloodfist",
+				vclass = "ROGUE", vrace = "Orc", vlevel = 60, mapID = 1424, x = 0.4, y = 0.6, guild = guild, lifeHK = life + 1 }
+		elseif extra then
+			made.lifeHK = life + extra
+		end
+		local line = Rn.Encode(made)
+		Rn.Store(author.guid, seq, line, "page")
+		return line
+	end
+	local function Announce(client, author)
+		local held = client.db().authors[author.guid]
+		client.ns.Sync.SendRaw(("A^%s=%d/%d"):format(Tail(author.guid), held.head, held.count), "GUILD")
+	end
+	-- The pages of an author's journal a client asked for since a mark.
+	local function AskedFor(client, author, since)
+		local n, prefix = 0, "Q^" .. Tail(author.guid) .. "^"
+		for index = since + 1, #Mock.network.sent do
+			local sent = Mock.network.sent[index]
+			if sent.from == client.name and sent.text:sub(1, #prefix) == prefix then n = n + 1 end
+		end
+		return n
+	end
+	-- What a client heard a holder announce of an author's journal.
+	local function Heard(client, author, holder)
+		local list = client.ns.Sync.State().holders[Tail(author.guid)] or {}
+		local info = list[client.ns.Identity.Canon(holder.name)]
+		return info and info.head or 0
+	end
+	-- A page asked for although the client's Schedule would not ask it (a
+	-- request left over from a recovery, say): what it brings goes through
+	-- the page's checks all the same.
+	local function AskAnyway(client, author, page, holder)
+		local tail = Tail(author.guid)
+		client.ns.Sync.State().requests[tail .. ":" .. page] = { tail = tail, page = page, holder = holder.name,
+			sentAt = Mock.Server(), deadline = Mock.Server() + 45 }
+		client.ns.Sync.Tell("Q", ("Q^%s^%d"):format(tail, page), holder.name, 2)
+	end
+	-- A client that does not hear one kind of message from another; returns
+	-- what gives its hearing back.
+	local function Deaf(client, other, kind)
+		local fire = client.fire
+		client.fire = function(event, prefix, message, channel, sender)
+			if event == "CHAT_MSG_ADDON" and sender == other.name and type(message) == "string" and message:sub(1, 2) == kind .. "^" then return end
+			return fire(event, prefix, message, channel, sender)
+		end
+		return function() client.fire = fire end
+	end
+
+	for _, client in ipairs({ Au, Fo, Ho }) do client.login() end
+	Tail = Au.ns.Util.Tail
+	advance(120)
+	Kill(Au)
+	advance(5)
+	Kill(Au)
+	advance(10)
+	-- A second session: the saved data holds Au's journal from now on.
+	Au.logout()
+	advance(5)
+	Au.login()
+	advance(60)
+	local auHead = Own(Au).head
+
+	-- A line forged above the author's head and announced by one holder:
+	-- the author's journal neither asks for it nor takes it, even early in
+	-- a session; a page that brings it anyway is refused; the author's next
+	-- record takes its seq back, the holder's copy included.
+	local sentMark = #Mock.network.sent
+	local refused = Au.counter("sync.ownRefused")
+	local fSeq = auHead + 1
+	local forged = Forge(Fo, Au, fSeq)
+	Announce(Fo, Au)
+	advance(60)
+	check("a line forged above an author's head, announced by one holder: the author's journal neither asks for it nor takes it",
+		forged ~= nil and Heard(Au, Au, Fo) == fSeq and Own(Au).log[fSeq] == nil and Own(Au).head == auHead and AskedFor(Au, Au, sentMark) == 0,
+		("heard %d, head %d, asked %d"):format(Heard(Au, Au, Fo), Own(Au).head, AskedFor(Au, Au, sentMark)))
+	AskAnyway(Au, Au, 1, Fo)
+	local served = Mock.advanceUntil(function() return Au.counter("sync.ownRefused") > refused end, 60)
+	check("a page that brings it anyway is refused", served and Own(Au).log[fSeq] == nil and Own(Au).head == auHead)
+	Kill(Au)
+	local retook = Mock.advanceUntil(function() return Own(Fo, Au).log[fSeq] == Own(Au).log[fSeq] end, 60)
+	check("the author's next record takes the seq back, and the holder's copy follows it", retook and Own(Au).head == fSeq
+		and Au.ns.Records.Decode(Own(Au).log[fSeq]).type == "K" and Own(Fo, Au).log[fSeq] ~= forged)
+
+	-- A crash: the two kills of the lost session come back from the guild,
+	-- up to the count the counter jumped to; a kill a holder slips above
+	-- them, one HK more, does not. The holder is the only one around, and
+	-- edits its copy once the author's hello is out (its client, hearing
+	-- the hello, would purge a line the counter cannot cover).
+	Au.logout()
+	advance(5)
+	Au.login()
+	advance(60)
+	Kill(Au)
+	advance(5)
+	Kill(Au)
+	advance(10)
+	local lostHead = Own(Au).head
+	Au.crash()
+	Ho.logout()
+	local hear = Deaf(Fo, Au, "H")
+	advance(5)
+	Au.login()
+	local recovered, refusedNow = Au.counter("sync.recovered"), Au.counter("sync.ownRefused")
+	advance(10)
+	local kSeq = lostHead + 1
+	local forgedKill = Forge(Fo, Au, kSeq, 1)
+	Announce(Fo, Au)
+	local done = Mock.advanceUntil(function() return Au.ns.Sync.State().recovery == nil and Own(Au).head >= lostHead end, 200)
+	hear()
+	check("after a crash the lost kills come back from a holder; a kill it slips above them, beyond the counter, does not",
+		forgedKill ~= nil and done and Own(Au).head == lostHead and Own(Au).log[kSeq] == nil and Au.counter("sync.recovered") == recovered + 1
+		and Au.counter("sync.ownRefused") > refusedNow, ("head %d of %d, refused %d"):format(Own(Au).head, lostHead, Au.counter("sync.ownRefused") - refusedNow))
+	Kill(Au)
+	local retaken = Mock.advanceUntil(function() return Own(Fo, Au).log[kSeq] == Own(Au).log[kSeq] end, 60)
+	check("and the next kill takes that seq back", retaken and Own(Au).head == kSeq and Own(Fo, Au).log[kSeq] ~= forgedKill)
+	Ho.login()
+	advance(60)
+
+	-- The price: a lost session without an HK (a death) is not taken back,
+	-- no counter jump saying it was ours; the next record takes its seq.
+	Au.logout()
+	advance(5)
+	Au.login()
+	advance(60)
+	Death(Au)
+	advance(10)
+	local dSeq = Own(Au).head
+	local heldDeath = Own(Ho, Au).log[dSeq]
+	Au.crash()
+	advance(5)
+	local starts = (Au.saved.counters or {})["sync.recoveryStart"] or 0
+	Au.login()
+	advance(90)
+	check("a lost session without an HK is not taken back from the guild", heldDeath ~= nil and Own(Au).head == dSeq - 1
+		and Own(Au).log[dSeq] == nil and Au.counter("sync.recoveryStart") == starts, Own(Au).head)
+	Kill(Au)
+	local over = Mock.advanceUntil(function() return Own(Ho, Au).log[dSeq] == Own(Au).log[dSeq] end, 60)
+	check("its seq goes to the next record, everywhere", over and Au.ns.Records.Decode(Own(Ho, Au).log[dSeq]).type == "K")
+
+	-- Another character of the account on the same saved data: Au's
+	-- journal is the account's own there too, and takes nothing.
+	Au.logout()
+	advance(5)
+	Au2.saved = Mock.Roundtrip(Au.saved)
+	Au2.login()
+	advance(60)
+	local altHead = Own(Au2, Au).head
+	sentMark = #Mock.network.sent
+	refused = Au2.counter("sync.ownRefused")
+	local forgedAlt = Forge(Fo, Au, altHead + 1)
+	Announce(Fo, Au)
+	advance(60)
+	check("another character of the account neither asks for nor takes a line forged in the first's name",
+		forgedAlt ~= nil and Own(Au2, Au).own == true and Heard(Au2, Au, Fo) == altHead + 1 and Own(Au2, Au).log[altHead + 1] == nil
+		and AskedFor(Au2, Au, sentMark) == 0, AskedFor(Au2, Au, sentMark))
+	AskAnyway(Au2, Au, 1, Fo)
+	served = Mock.advanceUntil(function() return Au2.counter("sync.ownRefused") > refused end, 60)
+	check("nor from a page that brings it", served and Own(Au2, Au).log[altHead + 1] == nil and Own(Au2, Au).head == altHead)
+	Au2.logout()
+
+	-- A save lost: the guild holds the character's journal, three pages of
+	-- it. It comes back, newest page first; a /reload in the middle goes on
+	-- with it, no higher than the head the first page brought, though a
+	-- holder announces a line above it meanwhile; the next record takes
+	-- that seq.
+	for _, client in ipairs({ Ho, Fo }) do
+		local log = {}
+		for seq = 1, 450 do
+			log[seq] = client.ns.Records.Encode({ type = "D", seq = seq, t = Mock.Server() - 200000 + seq * 60, bucket = "w", kkind = "p",
+				spell = "Frappe mortelle", lifeHK = 5 })
+		end
+		client.db().authors[Rs.guid] = { head = 450, count = 450, log = log, pages = {}, missing = {} }
+		client.ns.Records.Rescope()
+		client.ns.Fire("JournalChanged", Rs.guid)
+	end
+	Rs.login()
+	local firstPage = Mock.advanceUntil(function() return (Own(Rs) or { count = 0 }).count >= 50 end, 200)
+	Rs.logout()
+	local kept = ((Rs.saved.characters or {})[Rs.guid] or {}).restore
+	check("a lost save: the newest page of the journal comes back first, and the restore is kept for the next session",
+		firstPage and type(kept) == "table" and kept.head == 450 and Own(Rs).head == 450 and Own(Rs).count < 450,
+		("count %d, head %s"):format(Own(Rs).count, tostring(kept and kept.head)))
+	local above = Forge(Fo, Rs, 451)
+	advance(5)
+	Rs.login()
+	refused = Rs.counter("sync.ownRefused")
+	local whole = Mock.advanceUntil(function() return Own(Rs).count >= 450 end, 400)
+	advance(30)
+	check("after the /reload the rest comes back, no higher than that head, though a holder announced a line above it",
+		above ~= nil and whole and Own(Rs).head == 450 and Own(Rs).log[451] == nil and Rs.counter("sync.ownRefused") == refused
+		and Heard(Rs, Rs, Fo) == 451 and Rs.db().characters[Rs.guid].restore == nil and Rs.counter("sync.restored") >= 1,
+		("count %d, refused %d"):format(Own(Rs).count, Rs.counter("sync.ownRefused") - refused))
+	-- While a restore runs, a page that brings a line above its head is
+	-- refused all the same (a holder with holes is asked for the top page).
+	Rs.db().characters[Rs.guid].restore = { head = 450, at = Mock.Server() }
+	refused = Rs.counter("sync.ownRefused")
+	AskAnyway(Rs, Rs, 3, Fo)
+	local capped = Mock.advanceUntil(function() return Rs.counter("sync.ownRefused") > refused end, 60)
+	Rs.db().characters[Rs.guid].restore = nil
+	check("while a restore runs, a page that brings a line above its head is refused", capped and Own(Rs).log[451] == nil)
+	Death(Rs)
+	local takenBack = Mock.advanceUntil(function() return Own(Fo, Rs).log[451] == Own(Rs).log[451] end, 60)
+	check("and its next record takes the seq above", takenBack and Own(Rs).head == 451 and Own(Fo, Rs).log[451] ~= above)
+	-- A restore that never finishes ends after a week.
+	Rs.db().characters[Rs.guid].restore = { head = 999, at = Mock.Server() - 8 * 86400 }
+	Rs.ns.Sync.Schedule()
+	check("a restore older than a week is over", Rs.db().characters[Rs.guid].restore == nil and Rs.counter("sync.restoreExpired") >= 1)
+
+	-- A character new to the addon: past its first ten minutes nothing of
+	-- its journal is asked for; in them, never beyond its counter.
+	Nb.login()
+	advance(610)
+	local lateForged = Forge(Fo, Nb, 1)
+	sentMark = #Mock.network.sent
+	Announce(Fo, Nb)
+	advance(60)
+	check("a character new to the addon asks for nothing of its journal past its first ten minutes", lateForged ~= nil
+		and Heard(Nb, Nb, Fo) == 1 and AskedFor(Nb, Nb, sentMark) == 0 and (Own(Nb) or { head = 0 }).head == 0)
+	Nc.login()
+	advance(30)
+	refused = Nc.counter("sync.ownRefused")
+	local tooMany = Forge(Fo, Nc, 1, 40)
+	Announce(Fo, Nc)
+	local checked = Mock.advanceUntil(function() return Nc.counter("sync.ownRefused") > refused end, 120)
+	check("in them it refuses a journal claiming more HKs than its counter", tooMany ~= nil and checked and (Own(Nc) or { head = 0 }).head == 0)
+	sentMark = #Mock.network.sent
+	Announce(Fo, Nc)
+	advance(30)
+	check("and does not ask for it again", AskedFor(Nc, Nc, sentMark) == 0)
+
+	-- A short journal comes back in one page, in the first minutes: the
+	-- restore is done, and what a holder announces above it afterwards, in
+	-- those minutes still, is not asked for.
+	for _, client in ipairs({ Ho, Fo }) do
+		local log = {}
+		for seq = 1, 3 do
+			log[seq] = client.ns.Records.Encode({ type = "D", seq = seq, t = Mock.Server() - 5000 + seq, bucket = "w", kkind = "p",
+				spell = "Frappe mortelle", lifeHK = 10 })
+		end
+		client.db().authors[Rt.guid] = { head = 3, count = 3, log = log, pages = {}, missing = {} }
+		client.ns.Records.Rescope()
+		client.ns.Fire("JournalChanged", Rt.guid)
+	end
+	Rt.login()
+	local small = Mock.advanceUntil(function() return (Own(Rt) or { count = 0 }).count >= 3 end, 120)
+	local forgedRt = Forge(Fo, Rt, 4)
+	sentMark = #Mock.network.sent
+	Announce(Fo, Rt)
+	advance(60)
+	check("a short journal back in one page: what a holder announces above it next, still in the first minutes, is not asked for",
+		small and forgedRt ~= nil and Own(Rt).head == 3 and Rt.db().characters[Rt.guid].restore == nil and Heard(Rt, Rt, Fo) == 4
+		and AskedFor(Rt, Rt, sentMark) == 0 and Own(Rt).log[4] == nil, ("head %d, asked %d"):format(Own(Rt).head, AskedFor(Rt, Rt, sentMark)))
+
+	local errors = 0
+	for _, client in ipairs(Online()) do
+		errors = errors + #client.db().errors
+		if not pcall(Serialize, client.db()) then errors = errors + 1 end
+	end
+	check("this guild saved cleanly, with no error", errors == 0)
+	for _, client in ipairs(Online()) do client.logout() end
+end
+OwnJournals()
+end
+
+--------------------------------------------------------------------------------
+section("Sync: a holder vouches only for what it holds sure (1.0.12)")
+--------------------------------------------------------------------------------
+
+-- A bounty line counted once two holders of different players had served
+-- the same text, even when the second held it on the first one's word only:
+-- a journal one holder made up, in the name of a member who never ran the
+-- addon, ended up counted (found on 06/12/2026). Since 1.0.12 a holder says
+-- before a page which of its lines it does not hold sure itself (U): a line
+-- counts once its author's copy, or two holders of different players that
+-- vouch for it, say the same. A holder before 1.0.12 says nothing before a
+-- page, and vouches for nothing.
+do
+local function Vouching()
+	local guild = "Ash Lantern"
+	local function Member(number, name, class, tag)
+		return NewClient({ name = name, guid = Guid(number), class = class, guild = guild, lifetime = 10, rank = 3, battleTag = tag })
+	end
+	local Gh = Member(701, "Gilda Thorne", "PALADIN", "Gilda#7101")      -- a member who never runs the addon
+	local Fo = Member(702, "Fenn Marlow", "ROGUE", "Fenn#7102")          -- edits its saved data
+	local Ab = Member(703, "Abel Marsh", "MAGE", "Abel#7103")            -- holds lines on another's word
+	local Na = Member(704, "Nora Quill", "HUNTER", "Nora#7104")
+	local Nb = Member(705, "Nico Pell", "WARRIOR", "Nico#7105")
+	local Po = Member(706, "Perrin Hale", "PRIEST", "Perrin#7106")       -- posts a bounty
+	local Va = Member(707, "Vera Lusk", "DRUID", "Vera#7107")            -- online when it is posted
+	local Wr = Member(708, "Wren Ashby", "SHAMAN", "Wren#7108")          -- online when it is posted too
+	local Od = Member(709, "Odo Fairweather", "WARLOCK", "Odo#7109")     -- on an addon before 1.0.12
+	local Nc = Member(710, "Nell Garrow", "MAGE", "Nell#7110")           -- comes later
+	local cast = { Gh, Fo, Ab, Na, Nb, Po, Va, Wr, Od, Nc }
+	local roster = Mock.GuildRoster()
+	for _, client in ipairs(cast) do roster[#roster + 1] = { guid = client.guid, rank = 3 } end
+	Mock.SetGuildRoster(roster)
+	-- Odo's addon says nothing before a page.
+	Od.onBoot = function(ons)
+		local send = ons.Sync.SendRaw
+		ons.Sync.SendRaw = function(message, channel, target)
+			if type(message) == "string" and message:sub(1, 2) == "U^" then return "Success" end
+			return send(message, channel, target)
+		end
+	end
+	local Tail                     -- set once the first client is in
+	local GOLD = 10000
+	local function Online()
+		local list = {}
+		for _, client in ipairs(cast) do
+			if client.online then list[#list + 1] = client end
+		end
+		return list
+	end
+	local function Target(number, name, class, race)
+		Mock.AddPlayer(Guid(number), { name = name, class = class, race = race, faction = "Horde" })
+		return { tail = Tail(Guid(number)), name = name, class = class, race = race, level = 60 }
+	end
+	local function Canon(client) return Va.ns.Identity.Canon(client.name) end   -- Vera stays in from the start
+	local function Announce(client, author)
+		local held = client.db().authors[author.guid]
+		client.ns.Sync.SendRaw(("A^%s=%d/%d"):format(Tail(author.guid), held.head, held.count), "GUILD")
+	end
+	-- A client that does not hear some kinds of message from some members;
+	-- returns what gives its hearing back.
+	local function DeafTo(client, others, kinds)
+		local names = {}
+		for _, other in ipairs(others) do names[other.name] = true end
+		local fire = client.fire
+		client.fire = function(event, prefix, message, channel, sender)
+			if event == "CHAT_MSG_ADDON" and names[sender] and type(message) == "string" and message:sub(2, 2) == "^"
+				and kinds:find(message:sub(1, 1), 1, true) then
+				return
+			end
+			return fire(event, prefix, message, channel, sender)
+		end
+		return function() client.fire = fire end
+	end
+	local function Holds(client, author, seq, line)
+		local held = client.db().authors[author.guid]
+		return held ~= nil and held.log[seq] ~= nil and (line == nil or held.log[seq] == line)
+	end
+	local function ConfirmsAsked(client) return client.counter("sync.confirmAsked") end
+
+	-- A bounty posted with Vera, Wren, Odo and Abel online: each holds its
+	-- line from its author. Abel's copy, for this test, came from a page of
+	-- Vera's: it holds it on Vera's word.
+	for _, client in ipairs({ Po, Va, Wr, Od, Ab }) do client.login() end
+	Tail = Po.ns.Util.Tail
+	advance(120)
+	local tP = Target(751, "Grisk Vael", "ROGUE", "Orc")
+	local pId = Po.ns.Bounty.Post(tP, 5 * GOLD, 7, "1")
+	local _, oSeq = Po.ns.Bounty.SplitId(pId or "")
+	local posted = Mock.advanceUntil(function()
+		for _, client in ipairs({ Va, Wr, Od, Ab }) do
+			if not client.ns.Bounty.Get(pId) then return false end
+		end
+		return true
+	end, 60)
+	Ab.ns.Records.MarkUnsure(Po.guid, { oSeq }, Ab.ns.Identity.Canon(Va.name))
+	local poHead = Po.db().authors[Po.guid].head
+	Po.logout()
+	advance(5)
+
+	-- Nell comes and hears only Odo say what it holds: the bounty's line
+	-- comes from Odo's page, with no word before it, on nobody's word.
+	local hear = DeafTo(Nc, { Va, Wr, Ab }, "IA")
+	local asked = 0                -- Odo is asked to say it again before the others are heard
+	Nc.login()
+	advance(20)
+	Announce(Od, Po)
+	local fromOdo = Mock.advanceUntil(function() return Holds(Nc, Po, poHead) end, 300)
+	advance(10)
+	local odoSaid = 0
+	for _, sent in ipairs(Mock.network.sent) do
+		if sent.from == Od.name and sent.text:sub(1, 2) == "U^" then odoSaid = odoSaid + 1 end
+	end
+	check("a page from a holder before 1.0.12, with no word before it, vouches for nothing: the bounty's line waits on nobody's word, the bounty hidden",
+		posted and fromOdo and odoSaid == 0 and Nc.ns.Records.Unsure(Po.guid, oSeq) == "" and Nc.ns.Bounty.Get(pId) == nil
+		and Nc.counter("sync.unvouched") >= 1, ("%s %s %d %s"):format(tostring(posted), tostring(fromOdo), odoSaid,
+		tostring(Nc.ns.Records.Unsure(Po.guid, oSeq))))
+
+	-- Nell hears the others now. Asked in turn, the one asked longest ago
+	-- first: Abel holds the line on a word and says so, Odo says nothing,
+	-- Vera vouches for it (its first word), Wren, another player, too: it counts.
+	hear()
+	for _, client in ipairs({ Ab, Va, Wr }) do Announce(client, Po) end
+	local worded = Mock.advanceUntil(function() return Nc.ns.Records.Unsure(Po.guid, oSeq) == Canon(Va) end, 1500)
+	local failed = Nc.ns.Sync.State().failedBy[Tail(Po.guid)] or {}
+	check("holders that hold the line on a word themselves, or say nothing before their page, vouch for none of it; the next is asked, and the"
+		.. " first that vouches gives the line its first word: it still waits", worded and ConfirmsAsked(Nc) - asked >= 3
+		and Nc.ns.Bounty.Get(pId) == nil and failed[Canon(Od)] ~= nil,
+		("%s %d %s"):format(tostring(worded), ConfirmsAsked(Nc) - asked, tostring(Nc.ns.Records.Unsure(Po.guid, oSeq))))
+	check("the holder that gave a first word is not set aside for bringing nothing new", worded and failed[Canon(Va)] == nil)
+	local sureBefore = Nc.counter("sync.madeSure")
+	local counted = Mock.advanceUntil(function() return Nc.ns.Records.Unsure(Po.guid, oSeq) == nil end, 900)
+	advance(2)
+	check("a holder of another player that vouches for it too makes it count: the bounty shows", counted
+		and Nc.counter("sync.madeSure") > sureBefore and Nc.ns.Bounty.Get(pId) ~= nil)
+
+	-- Fenn writes a journal for Gilda, who never runs the addon: a bounty
+	-- of hers. Abel takes it from Fenn's page, on Fenn's word.
+	Fo.login()
+	advance(30)
+	local tG = Target(752, "Morg Ashfang", "WARRIOR", "Orc")
+	local forged = Fo.ns.Records.Encode({ type = "O", seq = 1, t = Mock.Server() - 120, lifeHK = 10, ttail = tG.tail, tname = tG.name,
+		tclass = tG.class, trace = tG.race, tlevel = 60, copper = 8 * GOLD, days = 7, mode = "1" })
+	Fo.db().authors[Gh.guid] = { head = 1, count = 1, log = { [1] = forged }, pages = {}, missing = {} }
+	Fo.ns.Records.Rescope()
+	Fo.ns.Fire("JournalChanged", Gh.guid)
+	local gId = Fo.ns.Bounty.IdOf(Tail(Gh.guid), 1)
+	Announce(Fo, Gh)
+	local abelHas = Mock.advanceUntil(function() return Holds(Ab, Gh, 1, forged) end, 120)
+	advance(30)
+	check("a journal made up for a member who never runs the addon: a holder takes it on its maker's word, and counts none of it",
+		abelHas and Ab.ns.Records.Unsure(Gh.guid, 1) == Canon(Fo) and Ab.ns.Bounty.Get(gId) == nil and Ab.ns.Sync.Unvouched(Tail(Gh.guid), 1) == "1",
+		tostring(Ab.ns.Records.Unsure(Gh.guid, 1)))
+
+	-- Nora takes it from Fenn, then hears the others: asked to say it again,
+	-- they hold it on a word or say nothing; it never counts.
+	-- (Who answers a newcomer's list is whoever's pause ends first: Fenn
+	-- says it again for Nora, Abel for Nico.)
+	hear = DeafTo(Na, { Ab, Va, Wr, Od, Nc }, "IA")
+	Na.login()
+	advance(20)
+	Announce(Fo, Gh)
+	local noraHas = Mock.advanceUntil(function() return Holds(Na, Gh, 1, forged) end, 300)
+	advance(10)
+	hear()
+	asked = ConfirmsAsked(Na)
+	local sentMark = #Mock.network.sent
+	for _, client in ipairs({ Ab, Va, Wr, Od, Nc }) do
+		if client.db().authors[Gh.guid] then Announce(client, Gh) end
+	end
+	advance(1300)
+	local abelToNora = false
+	for index = sentMark + 1, #Mock.network.sent do
+		local sent = Mock.network.sent[index]
+		if sent.from == Ab.name and sent.target == Na.name and sent.text == ("U^%s^1^1"):format(Tail(Gh.guid)) then abelToNora = true end
+	end
+	check("taken from its maker: holders that took it from it, asked to say it again, say they do not vouch for it; it never counts",
+		noraHas and ConfirmsAsked(Na) - asked >= 2 and abelToNora and Na.ns.Records.Unsure(Gh.guid, 1) == Canon(Fo) and Na.ns.Bounty.Get(gId) == nil,
+		("%s %d %s %s"):format(tostring(noraHas), ConfirmsAsked(Na) - asked, tostring(abelToNora), tostring(Na.ns.Records.Unsure(Gh.guid, 1))))
+
+	-- Nico takes it from Abel first, then hears Fenn: Fenn's word is its
+	-- first, and nobody gives a second.
+	hear = DeafTo(Nb, { Fo }, "IA")
+	Nb.login()
+	advance(20)
+	Announce(Ab, Gh)
+	local nicoHas = Mock.advanceUntil(function() return Holds(Nb, Gh, 1, forged) end, 300)
+	advance(10)
+	local firstHeld = Nb.ns.Records.Unsure(Gh.guid, 1)
+	hear()
+	Announce(Fo, Gh)
+	local fennWord = Mock.advanceUntil(function() return Nb.ns.Records.Unsure(Gh.guid, 1) == Canon(Fo) end, 1500)
+	advance(1300)
+	check("taken from a holder that does not vouch for it, then from its maker: the maker's word is its first, and nobody gives a second",
+		nicoHas and firstHeld == "" and fennWord and Nb.ns.Records.Unsure(Gh.guid, 1) == Canon(Fo) and Nb.ns.Bounty.Get(gId) == nil,
+		("%s %s %s %s"):format(tostring(nicoHas), tostring(firstHeld), tostring(fennWord), tostring(Nb.ns.Records.Unsure(Gh.guid, 1))))
+
+	-- The word before a page, read: the seqs of the page it names, nothing
+	-- outside it; one that does not read vouches for nothing; one from a
+	-- member that was not asked for that page is not heard.
+	do
+		local key = Tail(Gh.guid) .. ":1"
+		local inFlight = Na.ns.Sync.State().requests
+		inFlight[key] = { tail = Tail(Gh.guid), page = 1, holder = Fo.name, sentAt = Mock.Server(), deadline = Mock.Server() + 45 }
+		local function Word(from, body)
+			Na.fire("CHAT_MSG_ADDON", "KBS", ("U^%s^1^%s"):format(Tail(Gh.guid), body), "WHISPER", from.name)
+			return inFlight[key] and inFlight[key].vouch
+		end
+		local named = Word(Fo, "3-5,9,199-250")
+		local read = named ~= nil and named[3] and named[4] and named[5] and named[9] and named[199] and named[200]
+			and not named[2] and not named[6] and not named[201]
+		local bad = Na.counter("sync.vouchBad")
+		local unread = Word(Fo, "4-x") == nil and Word(Fo, "9-3") == nil and Na.counter("sync.vouchBad") == bad + 2
+		local whole = Word(Fo, "")
+		local everything = whole ~= nil and next(whole) == nil
+		local unexpected = Na.counter("sync.vouchUnexpected")
+		local fromAbel = Word(Ab, "1")
+		local notHeard = Na.counter("sync.vouchUnexpected") == unexpected + 1 and fromAbel ~= nil and next(fromAbel) == nil
+		inFlight[key] = nil
+		check("the word before a page names seqs of that page only; one that does not read vouches for nothing; one from a member not asked"
+			.. " is not heard", read and unread and everything and notHeard, ("%s %s %s %s"):format(tostring(read), tostring(unread),
+			tostring(everything), tostring(notHeard)))
+	end
+
+	-- What a holder says it does not vouch for: lines held on a relayer's
+	-- word or above their author's head, as ranges, page by page; nothing
+	-- of its own journal, nor of a journal it holds sure. A first word goes
+	-- to the lines it names, not their neighbours.
+	do
+		local Rn, Sn = Ab.ns.Records, Ab.ns.Sync
+		local madeUp = Guid(799)
+		local tail = Tail(madeUp)
+		Rn.Author(madeUp)
+		Rn.MarkUnsure(madeUp, { 3, 4, 5, 9 }, "x")
+		local held = Ab.db().authors[madeUp]
+		held.provisional = { [12] = true, [250] = true }
+		local ranges = Sn.Unvouched(tail, 1) == "3-5,9,12" and Sn.Unvouched(tail, 2) == "250" and Sn.Unvouched(tail, 3) == ""
+		local abelOwn = Ab.db().authors[Ab.guid]
+		local abelProvisional = abelOwn.provisional
+		abelOwn.provisional = { [2] = true }
+		local own = Sn.Unvouched(Tail(Ab.guid), 1) == "" and Fo.ns.Sync.Unvouched(Tail(Gh.guid), 1) == ""
+		abelOwn.provisional = abelProvisional
+		Rn.MarkUnsure(madeUp, { 20, 21, 22 }, "")
+		Rn.FirstWord(madeUp, { 21 }, "y")
+		local first = Rn.Unsure(madeUp, 20) == "" and Rn.Unsure(madeUp, 21) == "y" and Rn.Unsure(madeUp, 22) == ""
+		Ab.db().authors[madeUp] = nil
+		check("a holder names the lines it does not vouch for, as ranges, page by page: held on a word or above their author's head; none of"
+			.. " its own journal or of one it holds sure; a first word goes to the lines given, not their neighbours", ranges and own and first,
+			("%s %s %s"):format(tostring(ranges), tostring(own), tostring(first)))
+	end
+
+	local errors = 0
+	for _, client in ipairs(Online()) do
+		errors = errors + #client.db().errors
+		if not pcall(Serialize, client.db()) then errors = errors + 1 end
+	end
+	check("this guild saved cleanly, with no error", errors == 0)
+	for _, client in ipairs(Online()) do client.logout() end
+end
+Vouching()
+end
+
+--------------------------------------------------------------------------------
+section("Players on an older addon, under the main they chose (1.0.12)")
+--------------------------------------------------------------------------------
+
+-- The list of the players on an older addon was one line per player
+-- already (characters grouped by player key), but it named each under its
+-- alias, else under its character with the most kills ever: an alt, for a
+-- player who had chosen another main, so it read as one line per
+-- character. Since 1.0.12 it names the main the player chose, read as the
+-- players ranking reads it (the character that stated its profile last
+-- says which), when that main is one of its characters on the list; else
+-- as before.
+do
+local function OutdatedMains()
+	local guild = "Fern Hollow"
+	local function Member(number, name, class, tag, version)
+		local client = NewClient({ name = name, guid = Guid(number), class = class, guild = guild, lifetime = 10, rank = 3, battleTag = tag })
+		client.version = version
+		return client
+	end
+	local Xr = Member(801, "Xara Wynd", "MAGE", "Xara#8101", "0.1.19")           -- reads the list
+	local Pa = Member(802, "Pellam Rook", "ROGUE", "Pell#8102", "0.1.16")        -- an alt, with the most kills
+	local Pb = Member(803, "Pellara Rook", "PRIEST", "Pell#8102", "0.1.16")      -- the main its player chose
+	local Qs = Member(804, "Quinn Sorrel", "HUNTER", "Quinn#8104", "0.1.16")     -- names another player's character
+	local Rd = Member(805, "Rafe Dunmore", "WARRIOR", "Rafe#8105", "0.1.16")     -- an alias, no main
+	local cast = { Xr, Pa, Pb, Qs, Rd }
+	local roster = Mock.GuildRoster()
+	for _, client in ipairs(cast) do roster[#roster + 1] = { guid = client.guid, rank = 3 } end
+	Mock.SetGuildRoster(roster)
+	local function Kill(client)
+		client.state.lifetime = client.state.lifetime + 1
+		client.db().characters[client.guid].lifeHK = client.state.lifetime
+		client.ns.Records.AppendOwn({ type = "K", t = Mock.Server(), bucket = "w", how = "kb", vtail = client.ns.Util.Tail(Guid(850)),
+			vname = "Grath Ironjaw", vclass = "WARRIOR", vrace = "Orc", vlevel = 60, mapID = 1424, x = 0.45, y = 0.62,
+			guild = guild, lifeHK = client.state.lifetime })
+	end
+	local function ListedNow()
+		Xr.ns.Identity.UpdateRoster(true)
+		local byName, pell = {}, 0
+		for _, player in ipairs(Xr.ns.Sync.Outdated().players) do
+			byName[player.name] = player
+			if player.name == Pa.name or player.name == Pb.name or player.name == "Pellou" then pell = pell + 1 end
+		end
+		return byName, pell
+	end
+	local function Ever(client) return Xr.ns.Stats.Character(client.guid, "all", "all").kills end
+
+	-- One account plays one character at a time: Pellara names itself the
+	-- main, then Pellam, on the same account, says so too and takes an
+	-- alias; Pellam has the kills.
+	Xr.login()
+	advance(30)
+	Pb.login()
+	advance(30)
+	Pb.ns.Identity.SetMain(Pb.guid)
+	advance(5)
+	Pb.logout()
+	advance(5)
+	Pa.login()
+	advance(30)
+	Pa.ns.Identity.SetMain(Pb.guid)
+	Pa.ns.Identity.SetAlias("Pellou")
+	Kill(Pa)
+	Kill(Pa)
+	advance(5)
+	Qs.login()
+	advance(30)
+	Qs.ns.Identity.SetMain(Pa.guid)
+	Rd.login()
+	advance(30)
+	Rd.ns.Identity.SetAlias("Rafale")
+	advance(5)
+	local rows, pell = ListedNow()
+	local pellRow = rows[Pb.name]
+	check("a player on an older addon is one line, under the main it chose, before its alias and its character with the most kills",
+		pell == 1 and pellRow ~= nil and pellRow.version == "0.1.16" and Ever(Pa) > Ever(Pb)
+		and Xr.db().authors[Pa.guid].profile.main == Pa.ns.Util.Tail(Pb.guid),
+		("%d %s %d/%d"):format(pell, tostring(pellRow and pellRow.name), Ever(Pa), Ever(Pb)))
+	check("a main that is another player's character is not taken: that player shows under its own name, as before",
+		rows[Qs.name] ~= nil and Xr.db().authors[Qs.guid].profile.main == Qs.ns.Util.Tail(Pa.guid))
+	check("with no main, the alias, as before", rows.Rafale ~= nil and rows[Rd.name] == nil)
+
+	-- The main is the last word of the player's characters: Pellara, back
+	-- on the account later, names Pellam.
+	Pa.logout()
+	advance(5)
+	Pb.login()
+	advance(30)
+	Pb.ns.Identity.SetMain(Pa.guid)
+	advance(5)
+	rows, pell = ListedNow()
+	check("the main a player's characters named last is the one shown", pell == 1 and rows[Pa.name] ~= nil, pell)
+
+	-- Pellam leaves the guild: the main named is no longer one of the
+	-- player's characters, and the name goes back to the rule before.
+	for index = #roster, 1, -1 do
+		if roster[index].guid == Pa.guid then table.remove(roster, index) end
+	end
+	Mock.SetGuildRoster(roster)
+	RefreshRosters()
+	rows, pell = ListedNow()
+	check("a main gone from the guild is not shown: the name goes back to the rule before", pell == 1 and rows[Pb.name] ~= nil
+		and rows[Pa.name] == nil, pell)
+
+	local errors = 0
+	for _, client in ipairs(cast) do
+		if client.online then
+			errors = errors + #client.db().errors
+			if not pcall(Serialize, client.db()) then errors = errors + 1 end
+		end
+	end
+	check("this guild saved cleanly, with no error", errors == 0)
+	for _, client in ipairs(cast) do
+		if client.online then client.logout() end
+	end
+end
+OutdatedMains()
+end
+
+--------------------------------------------------------------------------------
+section("Sync: a journal's lines held unsure, past the cap (1.0.12)")
+--------------------------------------------------------------------------------
+
+-- A journal keeps its lines held unsure as ranges, at most
+-- Records.MAX_UNSURE_RANGES (2000). Past it the oldest ranges went, and
+-- their lines turned sure: a journal made up with a gap between each line,
+-- or a holder vouching for every other line, could push a bounty line out
+-- of the list (found on 06/12/2026). Since then the closest ranges join,
+-- the lines between them included, on nobody's word: lines held sure there
+-- wait again, never the reverse.
+do
+local function UnsureCap()
+	local guild = "Briar Gate"
+	local function Member(number, name, class, tag)
+		return NewClient({ name = name, guid = Guid(number), class = class, guild = guild, lifetime = 10, rank = 3, battleTag = tag })
+	end
+	local Gx = Member(911, "Gisla Moor", "PALADIN", "Gisla#9111")    -- never runs the addon
+	local Fx = Member(912, "Faris Venn", "ROGUE", "Faris#9112")      -- makes up her journal
+	local Rx = Member(913, "Rina Holt", "MAGE", "Rina#9113")         -- reads it
+	local cast = { Gx, Fx, Rx }
+	local roster = Mock.GuildRoster()
+	for _, client in ipairs(cast) do roster[#roster + 1] = { guid = client.guid, rank = 3 } end
+	Mock.SetGuildRoster(roster)
+	Fx.login()
+	Rx.login()
+	advance(60)
+	local TailOf = Fx.ns.Util.Tail
+	local Rn = Rx.ns.Records
+	local cap = Rn.MAX_UNSURE_RANGES
+
+	-- With the real cap: a bounty line on a forger's word, then 2000 lines
+	-- with a gap between each, every one a range of its own.
+	do
+		local filler = Guid(898)
+		Rn.Author(filler)
+		local seqs = {}
+		for seq = 3, 4001, 2 do seqs[#seqs + 1] = seq end
+		Rn.MarkUnsure(filler, { 1 }, "forger")
+		Rn.MarkUnsure(filler, seqs, "")
+		local allWait = Rn.Unsure(filler, 1) == ""
+		for _, seq in ipairs(seqs) do
+			if Rn.Unsure(filler, seq) == nil then allWait = false end
+		end
+		local kept = #Rx.db().authors[filler].unsure
+		Rx.db().authors[filler] = nil
+		check("past the cap no line held unsure turns sure: the closest ranges join, on nobody's word", allWait and kept <= (cap or 2000),
+			("%s %d"):format(tostring(allWait), kept))
+	end
+
+	-- Which ranges join: the closest first, the line between them waits
+	-- too, the others keep their first word, lines far from them stay sure.
+	do
+		Rn.MAX_UNSURE_RANGES = 3
+		local near = Guid(897)
+		Rn.Author(near)
+		Rn.MarkUnsure(near, { 1 }, "a")
+		Rn.MarkUnsure(near, { 10 }, "b")
+		Rn.MarkUnsure(near, { 12 }, "c")
+		local atCap = #Rx.db().authors[near].unsure == 3 and Rn.Unsure(near, 10) == "b" and Rn.Unsure(near, 11) == nil
+		Rn.MarkUnsure(near, { 100 }, "d")
+		local joined = #Rx.db().authors[near].unsure == 3 and Rn.Unsure(near, 1) == "a" and Rn.Unsure(near, 10) == ""
+			and Rn.Unsure(near, 11) == "" and Rn.Unsure(near, 12) == "" and Rn.Unsure(near, 100) == "d" and Rn.Unsure(near, 50) == nil
+		Rn.MakeSure(near, 11, 11)
+		local alone = Rn.Unsure(near, 11) == nil and Rn.Unsure(near, 10) == "" and Rn.Unsure(near, 12) == ""
+		Rn.MAX_UNSURE_RANGES = cap
+		Rx.db().authors[near] = nil
+		check("the closest ranges join first, the line between them waits too, the others keep their first word, lines far away stay"
+			.. " sure; a line made sure comes out of a joined range alone", atCap and joined and alone,
+			("%s %s %s"):format(tostring(atCap), tostring(joined), tostring(alone)))
+	end
+
+	-- Through a page: Faris makes up a journal for Gisla, a bounty then
+	-- twelve deaths, and says it does not vouch for one line in two. Rina,
+	-- with a cap of 4, holds every line on a word, the bounty's waiting.
+	local target = Guid(961)
+	Mock.AddPlayer(target, { name = "Brakk Venom", class = "WARRIOR", race = "Orc", faction = "Horde" })
+	local Rf = Fx.ns.Records
+	local stamp = Mock.Server()
+	local lines = { [1] = Rf.Encode({ type = "O", seq = 1, t = stamp - 120, lifeHK = 10, ttail = TailOf(target), tname = "Brakk Venom",
+		tclass = "WARRIOR", trace = "Orc", tlevel = 60, copper = 8 * 10000, days = 7, mode = "1" }) }
+	for seq = 2, 13 do
+		lines[seq] = Rf.Encode({ type = "D", seq = seq, t = stamp - 100 + seq, bucket = "w", kkind = "p", spell = "Frappe mortelle",
+			lifeHK = 10 })
+	end
+	Fx.db().authors[Gx.guid] = { head = 13, count = 13, log = lines, pages = {}, missing = {} }
+	Rf.Rescope()
+	Fx.ns.Fire("JournalChanged", Gx.guid)
+	local gId = Fx.ns.Bounty.IdOf(TailOf(Gx.guid), 1)
+	local unvouched = Fx.ns.Sync.Unvouched
+	Fx.ns.Sync.Unvouched = function(tail, page)
+		if tail == TailOf(Gx.guid) then return "3,5,7,9,11,13" end
+		return unvouched(tail, page)
+	end
+	Rn.MAX_UNSURE_RANGES = 4
+	Fx.ns.Sync.SendRaw(("A^%s=13/13"):format(TailOf(Gx.guid)), "GUILD")
+	local got = Mock.advanceUntil(function()
+		local held = Rx.db().authors[Gx.guid]
+		return held ~= nil and held.log[13] ~= nil
+	end, 300)
+	advance(5)
+	local heldJournal = Rx.db().authors[Gx.guid]
+	local ranges = heldJournal and heldJournal.unsure and #heldJournal.unsure or 0
+	local allWait = got
+	for seq = 1, 13 do
+		if Rn.Unsure(Gx.guid, seq) == nil then allWait = false end
+	end
+	local bountyHidden = Rx.ns.Bounty.Get(gId) == nil
+	Rn.MAX_UNSURE_RANGES = cap
+	Fx.ns.Sync.Unvouched = unvouched
+	-- The control: the same lines made sure, the bounty shows.
+	Rn.MakeSure(Gx.guid, 1, 13)
+	Rx.ns.Fire("SureChanged", Gx.guid)
+	advance(2)
+	local shows = Rx.ns.Bounty.Get(gId) ~= nil
+	check("through a page: lines vouched for one in two, past the cap, all still wait and the bounty stays hidden (made sure, it shows)",
+		got and ranges <= 4 and allWait and bountyHidden and shows, ("%s %d %s %s %s"):format(tostring(got), ranges, tostring(allWait),
+		tostring(bountyHidden), tostring(shows)))
+
+	local errors = 0
+	for _, client in ipairs(cast) do
+		if client.online then
+			errors = errors + #client.db().errors
+			if not pcall(Serialize, client.db()) then errors = errors + 1 end
+		end
+	end
+	check("this guild saved cleanly, with no error", errors == 0)
+	for _, client in ipairs(cast) do
+		if client.online then client.logout() end
+	end
+end
+UnsureCap()
+end
+
+--------------------------------------------------------------------------------
 section("Nothing went wrong anywhere")
 --------------------------------------------------------------------------------
 
@@ -10181,7 +11768,9 @@ end
 -- one more death to a pet for the feed's score, with their counters,
 -- about 300 bytes. 40500 also since 1.0.10: ten deaths to pets for the
 -- strict rule of the recap, their counters and trail, about 1400 bytes.
-check("the saved data stays small", #Serialize(A.db()) < 40500, #Serialize(A.db()))
+-- 41200 since 1.0.12: the player key each member said last in a hello or
+-- a presence message (playerKeys), about 350 bytes for the members heard.
+check("the saved data stays small", #Serialize(A.db()) < 41200, #Serialize(A.db()))
 check("records are stored as strings, not tables", (function()
 	for _, entry in pairs(A.db().authors[Guid(1)].log) do
 		if type(entry) ~= "string" then return false end

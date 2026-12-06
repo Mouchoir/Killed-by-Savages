@@ -116,12 +116,13 @@ local CX = 380                    -- the middle of the banners' canvas
 Views.CX = CX
 
 -- The families of alerts and their size: the frames the placing moves.
-Views.SIZES = { banner = { 460, 240 }, band = { 500, 110 }, window = { 480, 230 } }
+Views.SIZES = { banner = { 460, 240 }, band = { 500, 110 }, window = { 480, 230 }, claim = { 300, 104 } }
 Views.FAMILY = {
 	kill = "banner", spree = "banner", nemesis = "banner", prey = "banner", podiumUp = "banner", podiumDown = "banner",
 	bountyWon = "banner", stamp = "banner", targetFallen = "banner",
 	near = "band", seen = "band", zone = "band",
-	camp = "window", join = "window", plates = "window", claim = "window",
+	camp = "window", join = "window", plates = "window",
+	claim = "claim",
 }
 
 --------------------------------------------------------------------------------
@@ -754,6 +755,7 @@ function View:Hide()
 	self:StopFade()
 	self.frame:Hide()
 	self.shown = false
+	if self.onHide then self.onHide(self) end
 end
 
 -- The whole view fades away (its frame); Show brings it back.
@@ -1754,8 +1756,9 @@ end
 -- The windows: they wait for the end of a fight
 --------------------------------------------------------------------------------
 
--- A window of tanned leather, a bronze edge, a seam inside.
-local function Panel(view, width, height)
+-- A window of tanned leather, a bronze edge, a seam inside; it pops in,
+-- unless another way in is given.
+local function Panel(view, width, height, comeIn)
 	local panel = CreateFrame("Frame", nil, view.frame)
 	panel:SetSize(width, height)
 	panel:SetPoint("TOP", view.frame, "TOP", 0, 0)
@@ -1777,7 +1780,7 @@ local function Panel(view, width, height)
 		seam:Hide()
 		Border(panel, 0.48, 0.35, 0.21, 1)
 	end
-	view:Anim(panel, PopIn(0, 0.3))
+	view:Anim(panel, comeIn or PopIn(0, 0.3))
 	view.panel = panel
 	return panel
 end
@@ -1895,29 +1898,63 @@ FILL.plates = function(view)
 	view:Set("note", view.note, L.ALERT_PLATES_NOTE)
 end
 
--- A claim to validate, for its poster and the heralds: who claims it, when,
--- what should make one doubt; Valider, Contester, Plus tard.
+--------------------------------------------------------------------------------
+-- The claim card: small, in the bottom right corner by default, never shown
+-- during a fight (1.0.12; a window of 420 x 200 above the middle before)
+--------------------------------------------------------------------------------
+
+-- The card in full, on hover: who claims which head, when, and each doubt
+-- as a sentence. Above the card: it stands at the bottom of the screen.
+local function ClaimTip(view)
+	local data = view.data or {}
+	if not Theme.TooltipStart(view.panel, L.CLAIM_TO_VALIDATE, "ANCHOR_TOP") then return end
+	Theme.TooltipLine(L.ALERT_CLAIM_TEXT:format(data.hunter or "?", data.name or "?"), C.bone[1], C.bone[2], C.bone[3])
+	if data.t then Theme.TooltipLine(L.ALERT_CLAIM_WHEN:format(Views.When(data.t)), C.sand[1], C.sand[2], C.sand[3]) end
+	for _, doubt in ipairs(data.doubts or {}) do Theme.TooltipLine(doubt, C.blood[1], C.blood[2], C.blood[3]) end
+	Theme.TooltipShow()
+end
+
+local function ClaimTipOff(view)
+	if not view.tipOn then return end
+	view.tipOn = false
+	Theme.TooltipHide()
+end
+
+-- A claim to validate, for its poster and the heralds: who claims which
+-- head and when, the doubts in a few words (in full on hover); Valider,
+-- Contester, Plus tard. It slides in from the right.
 BUILD.claim = function(view)
-	local panel = Panel(view, 420, 200)
-	view.title = Text(panel, 20, C.gold, true, 372, "LEFT")
-	TL(view.title, panel, 24, 22)
-	view.text = Para(panel, 24, 50, 372, 12, C.bone)
-	view.when = Text(panel, 11, C.sand, false, 372, "LEFT")
-	TL(view.when, panel, 24, 70)
-	view.doubts = Para(panel, 24, 90, 372, 11, C.muted)
-	Button(view, panel, "validate", L.CLAIM_VALIDATE, true, 40, 156, 104, 24)
-	Button(view, panel, "contest", L.CLAIM_CONTEST, false, 158, 156, 104, 24)
-	Button(view, panel, "later", L.ALERT_LATER, false, 276, 156, 104, 24)
-	Tag(view, "TOPRIGHT", "TOPRIGHT", -46, -12)
+	local panel = Panel(view, 300, 104, Slide(0, 30, 0, 0.3))
+	view.title = Text(panel, 13, C.gold, true, 180, "LEFT")
+	TL(view.title, panel, 14, 11)
+	view.when = Text(panel, 10, C.sand, false, 88, "RIGHT")
+	view.when:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -14, -13)
+	view.text = Para(panel, 14, 29, 272, 11, C.bone)
+	view.text:SetHeight(26)
+	view.doubts = Text(panel, 10, C.blood, false, 272, "LEFT")
+	TL(view.doubts, panel, 14, 57)
+	Button(view, panel, "validate", L.CLAIM_VALIDATE, true, 14, 74, 84, 20)
+	Button(view, panel, "contest", L.CLAIM_CONTEST, false, 108, 74, 84, 20)
+	Button(view, panel, "later", L.ALERT_LATER, false, 202, 74, 84, 20)
+	-- "Essai" where the date goes: a test has none.
+	Tag(view, "TOPRIGHT", "TOPRIGHT", -12, -9)
+	panel:SetScript("OnEnter", function()
+		view.tipOn = true
+		Util.Guard("alerts-claim-tip", ClaimTip, view)
+	end)
+	panel:SetScript("OnLeave", function() ClaimTipOff(view) end)
+	view.onHide = ClaimTipOff
 end
 
 FILL.claim = function(view, data)
 	view:Set("title", view.title, L.CLAIM_TO_VALIDATE)
+	view:Set("when", view.when, (data.t and not data.test) and Views.When(data.t) or "")
 	view:Set("text", view.text, L.ALERT_CLAIM_TEXT:format(data.hunter or "?", data.name or "?"))
-	view:Set("when", view.when, data.t and L.ALERT_CLAIM_WHEN:format(Views.When(data.t)) or "")
-	local lines = {}
-	for _, doubt in ipairs(data.doubts or {}) do lines[#lines + 1] = doubt end
-	view:Set("doubts", view.doubts, table.concat(lines, "\n"))
+	local short = {}
+	for _, doubt in ipairs(data.short or {}) do short[#short + 1] = doubt end
+	view:Set("doubts", view.doubts, Views.Capitalize(table.concat(short, ", ")))
+	-- The tooltip open on the card says the claim as it stands.
+	if view.tipOn then Util.Guard("alerts-claim-tip", ClaimTip, view) end
 end
 
 --------------------------------------------------------------------------------

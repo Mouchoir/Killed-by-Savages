@@ -510,14 +510,15 @@ local function Click(kind, action)
 	local button = view and view.buttons[action]
 	if button and button.scripts.OnClick then button.scripts.OnClick(button) end
 end
--- Every banner and band done, every window answered.
+-- Every banner and band done, every window and claim card answered.
 local function Drain()
 	for _ = 1, 60 do
 		local current = A.Current()
 		if current.window then Click(current.window.kind, current.window.kind == "join" and "refuse" or (current.window.kind == "plates" and "no" or "later")) end
+		if current.claim then Click("claim", "later") end
 		local waiting = A.Waiting()
-		if not current.banner and not current.band and not current.window and #waiting.banner == 0 and #waiting.band == 0
-			and #waiting.window == 0 then
+		if not current.banner and not current.band and not current.window and not current.claim and #waiting.banner == 0
+			and #waiting.band == 0 and #waiting.window == 0 and #waiting.claim == 0 then
 			break
 		end
 		advance(1)
@@ -1039,8 +1040,8 @@ Click("plates", "no")
 check("Non merci closes it", Kind("window") == nil)
 
 -- A claim to validate: a member's kill, alone, on a bounty of mine. The
--- window asks from the bounties as they stand, and Valider or Contester
--- decides the claim of now (1.0.11).
+-- claim card (a window before 1.0.12) asks from the bounties as they stand,
+-- and Valider or Contester decides the claim of now (1.0.11).
 local Bn = ns.Bounty
 -- A record of another member's, come in by the sync (as StoreKill does).
 local function StoreRecord(member, record)
@@ -1070,57 +1071,60 @@ local first = Bn.Post(Head(E[5]), 20 * GOLD, 7, "1")
 advance(2)
 KillBy(MEMBERS[4], E[5], "kb", nil, { vcon = "E" })
 advance(1)
-check("a member's kill alone on a bounty of mine: asked once, who claims which head, and the doubts", asked == 1
-	and Kind("window") == "claim" and Texts("window").title == "Réclamation à valider"
-	and Texts("window").text == "Corentin Daumal réclame la prime sur Ozruk Stonefang."
-	and (Texts("window").doubts or ""):find("Personne d'autre n'a vu cette mort.", 1, true) ~= nil
-	and (Texts("window").doubts or ""):find("La cible était verte pour le chasseur.", 1, true) ~= nil, Texts("window").text)
+local firstDoubts = A.Current().claim and A.Current().claim.data.doubts or {}
+check("a member's kill alone on a bounty of mine: asked once, a claim card, who claims which head, and the doubts", asked == 1
+	and Kind("claim") == "claim" and Kind("window") == nil and Texts("claim").title == "Réclamation à valider"
+	and Texts("claim").text == "Corentin Daumal réclame la prime sur Ozruk Stonefang."
+	and Texts("claim").doubts == "Sans témoin, chasseur toujours seul, cible verte", Texts("claim").doubts)
+check("each doubt kept as a sentence too, for the card's tooltip", #firstDoubts == 3
+	and firstDoubts[1] == "Personne d'autre n'a vu cette mort." and firstDoubts[2] == "Ce chasseur n'a jamais de témoin."
+	and firstDoubts[3] == "La cible était verte pour le chasseur.", table.concat(firstDoubts, " | "))
 Click("claim", "validate")
 advance(1)
-check("Valider writes the decision: the claim validated, the window gone", (Bn.Get(first).claims[1] or {}).level == "validated"
-	and Kind("window") == nil)
+check("Valider writes the decision: the claim validated, the card gone", (Bn.Get(first).claims[1] or {}).level == "validated"
+	and Kind("claim") == nil)
 
 local second = Bn.Post(Head(E[6]), 20 * GOLD, 7, "1")
 advance(2)
 KillBy(MEMBERS[4], E[6])
 advance(1)
-local contestShown = Kind("window") == "claim"
+local contestShown = Kind("claim") == "claim"
 Click("claim", "contest")
 advance(1)
 check("Contester writes it too: the kill no longer counts, the bounty is open again", contestShown
-	and Bn.Get(second).status == "open" and #Bn.Get(second).claims == 0 and Kind("window") == nil)
+	and Bn.Get(second).status == "open" and #Bn.Get(second).claims == 0 and Kind("claim") == nil)
 
--- A second player's journal holds the death while its window is up: there
--- is nothing to ask any more, the window closes.
+-- A second player's journal holds the death while its card is up: there is
+-- nothing to ask any more, the card goes.
 local third = Bn.Post(Head(E[7]), 20 * GOLD, 7, "1")
 advance(2)
 local t3 = Mock.Server()
 KillBy(MEMBERS[4], E[7], "kb", t3)
 advance(1)
-local asking = Kind("window") == "claim"
+local asking = Kind("claim") == "claim"
 KillBy(MEMBERS[1], E[7], "ast", t3 + 1)
 advance(1)
-check("the death held by a second player while its window is up: witnessed, the window closes", asking
-	and (Bn.Get(third).claims[1] or {}).level == "witnessed" and Kind("window") == nil)
+check("the death held by a second player while its card is up: witnessed, the card goes", asking
+	and (Bn.Get(third).claims[1] or {}).level == "witnessed" and Kind("claim") == nil)
 
--- The same while the window waits out a fight: dropped, never shown.
+-- The same while the card waits out a fight: dropped, never shown.
 local fourth = Bn.Post(Head(E[3]), 20 * GOLD, 7, "1")
 advance(2)
 Fight(true)
 local t4 = Mock.Server()
 KillBy(MEMBERS[4], E[3], "kb", t4)
 advance(1)
-local waits = Kind("window") == nil and Waiting("window"):find("claim", 1, true) ~= nil
+local waits = Kind("claim") == nil and Waiting("claim") == "claim"
 KillBy(MEMBERS[2], E[3], "ast", t4 + 1)
 advance(1)
-local droppedInFight = Waiting("window") == ""
+local droppedInFight = Waiting("claim") == ""
 Fight(false)
 advance(1)
-check("a claim window waiting out a fight while a second player came to hold the death: dropped, the fight still on", waits
-	and droppedInFight and (Bn.Get(fourth).claims[1] or {}).level == "witnessed" and Kind("window") == nil and Waiting("window") == "",
-	("%s %s"):format(tostring(droppedInFight), Waiting("window")))
+check("a claim card waiting out a fight while a second player came to hold the death: dropped, the fight still on", waits
+	and droppedInFight and (Bn.Get(fourth).claims[1] or {}).level == "witnessed" and Kind("claim") == nil and Waiting("claim") == "",
+	("%s %s"):format(tostring(droppedInFight), Waiting("claim")))
 
--- The second journal comes in as the fight ends: the window is picked before
+-- The second journal comes in as the fight ends: the card is picked before
 -- the bounties say they changed, and dropped all the same.
 local lastFight = Bn.Post(Head(E[4]), 20 * GOLD, 7, "1")
 advance(2)
@@ -1128,31 +1132,31 @@ Fight(true)
 local tLastFight = Mock.Server()
 KillBy(MEMBERS[4], E[4], "kb", tLastFight)
 advance(1)
-local queued = Kind("window") == nil and Waiting("window"):find("claim", 1, true) ~= nil
+local queued = Kind("claim") == nil and Waiting("claim") == "claim"
 KillBy(MEMBERS[2], E[4], "ast", tLastFight + 1)
 Fight(false)
 advance(0.35)
-local pickedNone = Kind("window") == nil
+local pickedNone = Kind("claim") == nil
 advance(1)
-check("a claim window waiting out a fight while a second player holds the death as it ends: never shown", queued and pickedNone
-	and (Bn.Get(lastFight).claims[1] or {}).level == "witnessed" and Kind("window") == nil and Waiting("window") == "",
-	("%s %s %s"):format(tostring(queued), tostring(pickedNone), Waiting("window")))
+check("a claim card waiting out a fight while a second player holds the death as it ends: never shown", queued and pickedNone
+	and (Bn.Get(lastFight).claims[1] or {}).level == "witnessed" and Kind("claim") == nil and Waiting("claim") == "",
+	("%s %s %s"):format(tostring(queued), tostring(pickedNone), Waiting("claim")))
 
 -- A decision on a claim that pays me now (my own kill of that death came
--- in): refused, nothing written, its window gone.
+-- in): refused, nothing written, its card gone.
 local fifth = Bn.Post(Head(E[2]), 20 * GOLD, 7, "1")
 advance(2)
 local t5 = Mock.Server()
 KillBy(MEMBERS[4], E[2], "kb", t5)
 advance(1)
 local fifthClaim = Bn.Get(fifth).claims[1]
-local shownFifth = Kind("window") == "claim"
+local shownFifth = Kind("claim") == "claim"
 Kill(Me, E[2], "ast", t5 + 1)
 advance(1)
 local refused, why = Bn.Decide(fifthClaim, "v")
 advance(1)
-check("a decision on a claim that pays me now: refused, nothing written, its window gone", shownFifth and refused == nil
-	and why == "right" and (Bn.Get(fifth).claims[1] or {}).level ~= "validated" and Kind("window") == nil, tostring(why))
+check("a decision on a claim that pays me now: refused, nothing written, its card gone", shownFifth and refused == nil
+	and why == "right" and (Bn.Get(fifth).claims[1] or {}).level ~= "validated" and Kind("claim") == nil, tostring(why))
 Drain()
 
 -- For honour, then gold given before the kill comes in after it: the claim,
@@ -1163,14 +1167,165 @@ local t6 = Mock.Server()
 local askedBefore = asked
 KillBy(MEMBERS[4], E[1], "kb", t6)
 advance(1)
-local free = (Bn.Get(sixth).claims[1] or {}).level == "free" and asked == askedBefore and Kind("window") == nil
+local free = (Bn.Get(sixth).claims[1] or {}).level == "free" and asked == askedBefore and Kind("claim") == nil
 StoreRecord(MEMBERS[2], { type = "O", t = t6 - 1, ttail = Tail(E[1].guid), tname = E[1].name, tclass = E[1].class, trace = E[1].race,
 	copper = 10 * GOLD, days = 7, mode = "1" })
 advance(1)
 check("a bounty for honour given gold before its kill: the claim, alone now, is asked about", free
-	and (Bn.Get(sixth).claims[1] or {}).level == "alone" and asked == askedBefore + 1 and Kind("window") == "claim",
+	and (Bn.Get(sixth).claims[1] or {}).level == "alone" and asked == askedBefore + 1 and Kind("claim") == "claim",
 	("%s %s %s"):format(tostring(free), tostring((Bn.Get(sixth).claims[1] or {}).level), tostring(asked - askedBefore)))
 Drain()
+
+--------------------------------------------------------------------------------
+section("The claim card: small, bottom right, never during a fight (1.0.12)")
+--------------------------------------------------------------------------------
+
+-- The bounty Contester opened again takes a new kill each time: a claim
+-- alone of a hunter never witnessed, on a target green for her.
+local claimSound = 0
+local realSound = A.Sound
+A.Sound = function(kind, ...)
+	if kind == "claim" then claimSound = claimSound + 1 end
+	return realSound(kind, ...)
+end
+local screenWidth, screenHeight = Me.env.UIParent.width, Me.env.UIParent.height
+Me.env.UIParent:SetSize(2133.33349609375, 1200)
+Me.fire("DISPLAY_SIZE_CHANGED")
+local tCard = Mock.Server()
+KillBy(MEMBERS[3], E[6], "kb", tCard, { vcon = "E" })
+advance(1)
+local cardView = ns.AlertViews.Peek("claim")
+local cardHolder = A.Holder("claim")
+local cardPlace = A.Applied("claim")
+check("a claim card: 300 x 104, no window", Kind("claim") == "claim" and Kind("window") == nil and cardView.frame.width == 300
+	and cardView.frame.height == 104 and cardHolder.width == 300 and cardHolder.height == 104)
+-- 2133 x 1200 (a player's screen): the corner holds it beside the game's bars.
+check("by default in the bottom right corner, 12 from both edges", cardPlace.x == 904 and cardPlace.y == -536 and cardPlace.scale == 1
+	and 2133.33349609375 / 2 - (cardPlace.x + 150) >= 12 and 2133.33349609375 / 2 - (cardPlace.x + 150) < 13
+	and 600 + (cardPlace.y - 52) == 12, ("%s %s"):format(tostring(cardPlace.x), tostring(cardPlace.y)))
+check("under the game's frames (open bags, menus, tooltips): MEDIUM, the windows DIALOG", cardHolder:GetFrameStrata() == "MEDIUM"
+	and A.Holder("window"):GetFrameStrata() == "DIALOG" and A.Holder("banner"):GetFrameStrata() == "HIGH", tostring(cardHolder:GetFrameStrata()))
+check("who claims which head, the kill's date and time, the doubts in a few words",
+	Texts("claim").text == "Ilse Varrow réclame la prime sur Teshka Brightfur." and Texts("claim").when == os.date("%d/%m à %H:%M", tCard)
+	and Texts("claim").doubts == "Sans témoin, chasseur toujours seul, cible verte" and Texts("claim").tag == nil,
+	("%s | %s | %s"):format(tostring(Texts("claim").text), tostring(Texts("claim").when), tostring(Texts("claim").doubts)))
+check("its sound, once", claimSound == 1, claimSound)
+-- On hover, the card in full, above it; gone with the mouse.
+local tip = Me.env.GameTooltip
+cardView.panel.scripts.OnEnter(cardView.panel)
+local tipLines = table.concat(tip.tooltipLines or {}, " | ")
+check("on hover, the tooltip says it in full, above the card", tip.shown and tip.tooltipOwner == cardView.panel
+	and tip.tooltipAnchor == "ANCHOR_TOP" and tipLines == "Réclamation à valider | Ilse Varrow réclame la prime sur Teshka Brightfur."
+	.. " | Le kill : " .. os.date("%d/%m à %H:%M", tCard) .. ". | Personne d'autre n'a vu cette mort. | Ce chasseur n'a jamais de témoin."
+	.. " | La cible était verte pour le chasseur.", tipLines)
+cardView.panel.scripts.OnLeave(cardView.panel)
+check("gone when the mouse leaves", not tip.shown)
+
+-- A fight: the card goes at once, waits first in line, and comes back after
+-- the fight as it was, without its sound.
+cardView.panel.scripts.OnEnter(cardView.panel)
+Fight(true)
+check("a fight starts: the card goes at once and waits, its tooltip with it", Kind("claim") == nil and Waiting("claim") == "claim"
+	and not cardView.shown and not tip.shown)
+advance(30)
+check("never during the fight", Kind("claim") == nil and Waiting("claim") == "claim")
+Fight(false)
+local backAt = Kind("claim")
+advance(0.5)
+check("back after the fight, as it was, without its sound", backAt == nil and Kind("claim") == "claim" and cardView.shown
+	and Texts("claim").text == "Ilse Varrow réclame la prime sur Teshka Brightfur." and claimSound == 1, claimSound)
+
+-- Beside a window: each in its own place, one does not wait for the other.
+ns.Fire("BountyPlatesPrompt")
+advance(0.5)
+check("a window and the card at once, each in its place", Kind("window") == "plates" and Kind("claim") == "claim")
+Click("plates", "no")
+advance(0.5)
+check("the window answered, the card stays", Kind("window") == nil and Kind("claim") == "claim")
+
+-- The same claim heard again: the card says it, nothing more waits.
+local cardItem = A.Current().claim
+ns.Fire("ClaimToValidate", { claim = cardItem.data.claim, doubts = { "DOUBT_NO_WITNESS" } })
+advance(0.5)
+check("the same claim heard again: the card shown says the newest word, nothing waits, no sound",
+	Kind("claim") == "claim" and Waiting("claim") == "" and Texts("claim").doubts == "Sans témoin" and claimSound == 1,
+	("%s %s %d"):format(tostring(Texts("claim").doubts), Waiting("claim"), claimSound))
+-- Its tooltip, open as the bounties change, says the claim as it stands.
+cardView.panel.scripts.OnEnter(cardView.panel)
+ns.Fire("BountiesChanged")
+advance(0.5)
+tipLines = table.concat(tip.tooltipLines or {}, " | ")
+check("the tooltip open as the bounties change says the claim of now", tip.shown and tipLines:find("Ce chasseur n'a jamais de témoin.", 1, true) ~= nil
+	and Texts("claim").doubts == "Sans témoin, chasseur toujours seul, cible verte", tipLines)
+cardView.panel.scripts.OnLeave(cardView.panel)
+
+-- Out of the world (an instance): the card goes, and comes back in it.
+Me.state.bucket = "instance"
+Me.fire("ZONE_CHANGED_NEW_AREA")
+advance(0.5)
+local inInstance = Kind("claim") == nil and Waiting("claim") == "claim"
+Me.state.bucket = "world"
+Me.fire("ZONE_CHANGED_NEW_AREA")
+advance(0.5)
+check("in an instance the card waits; back in the world, there it is", inInstance and Kind("claim") == "claim")
+
+Click("claim", "later")
+advance(0.5)
+check("Plus tard: the card goes, the claim stays to decide on the board", Kind("claim") == nil and Waiting("claim") == ""
+	and (Bn.Get(second).claims[1] or {}).level == "alone")
+
+-- A fight while a card shows and another waits: the one shown waits first
+-- in line and is the first back; a word on a claim that waits takes its
+-- place in line.
+A.Claim({ test = true, key = "line-1", hunter = MEMBERS[2].name, name = E[1].name, t = Mock.Server() })
+A.Claim({ test = true, key = "line-2", hunter = MEMBERS[2].name, name = E[2].name, t = Mock.Server() })
+A.Claim({ test = true, key = "line-2", hunter = MEMBERS[1].name, name = E[2].name, t = Mock.Server() })
+local reworded = Waiting("claim")
+Fight(true)
+local inLine = Waiting("claim")
+Fight(false)
+advance(0.5)
+check("a fight while a card shows and another waits: the one shown first back; a new word on the other in its place",
+	reworded == "claim" and inLine == "claim,claim" and A.Current().claim and A.Current().claim.data.key == "line-1"
+	and Waiting("claim") == "claim",
+	("%s %s %s"):format(reworded, inLine, tostring(A.Current().claim and A.Current().claim.data.key)))
+Click("claim", "later")
+advance(0.5)
+check("then the other, as last said", A.Current().claim and A.Current().claim.data.key == "line-2"
+	and Texts("claim").text == "Tamsin Corvel réclame la prime sur Sarnai Lowtide.", tostring(Texts("claim").text))
+Drain()
+
+-- Claims come faster than they are answered: one card at a time, the next
+-- after an answer; at most 5 wait, the newest let go.
+for index = 1, 7 do
+	A.Claim({ test = true, key = "cap-" .. index, hunter = MEMBERS[2].name, name = E[index].name, t = Mock.Server() })
+end
+local capWaiting = Waiting("claim")
+local firstCap = A.Current().claim and A.Current().claim.data.key
+Click("claim", "later")
+advance(0.1)
+local capGap = Kind("claim")
+advance(0.5)
+local nextCap = A.Current().claim and A.Current().claim.data.key
+check("one card at a time, the next after an answer; at most 5 wait, the newest let go", firstCap == "cap-1"
+	and capWaiting == "claim,claim,claim,claim,claim" and capGap == nil and nextCap == "cap-2",
+	("%s %s %s"):format(tostring(firstCap), capWaiting, tostring(nextCap)))
+Drain()
+check("each answered in turn, none left", Kind("claim") == nil and Waiting("claim") == "")
+
+-- A screen too narrow to hold the card beside the game's bars: above them.
+Me.env.UIParent:SetSize(1920, 1080)
+Me.fire("DISPLAY_SIZE_CHANGED")
+cardPlace = A.Applied("claim")
+check("1920 x 1080: above the bars, 125 up, 12 from the right edge", cardPlace.x == 798 and cardPlace.y == -363
+	and 540 + (cardPlace.y - 52) == 125, ("%s %s"):format(tostring(cardPlace.x), tostring(cardPlace.y)))
+Me.env.UIParent:SetSize(2560, 1440)
+Me.fire("DISPLAY_SIZE_CHANGED")
+cardPlace = A.Applied("claim")
+check("2560 x 1440: the corner again", cardPlace.x == 1118 and cardPlace.y == -656, ("%s %s"):format(tostring(cardPlace.x), tostring(cardPlace.y)))
+A.Sound = realSound
+Me.env.UIParent:SetSize(screenWidth, screenHeight)
+Me.fire("DISPLAY_SIZE_CHANGED")
 
 --------------------------------------------------------------------------------
 section("A head taken: the banner, the stamp, the screenshot")
@@ -1354,9 +1509,25 @@ default = Defaults(1920, 1080)
 Fight(true)
 check("not during a fight", A.StartPlacement() == false and not A.Placing() and Said(Me, "Pas pendant un combat"))
 Fight(false)
+A.Claim({ test = true, key = "placing", hunter = MEMBERS[2].name, name = E[1].name, t = Mock.Server() })
+local cardBeforePlacing = Kind("claim")
 check("out of combat: the placing mode", A.StartPlacement() == true and A.Placing())
 check("an example of each family where it goes", ns.AlertViews.Peek("kill").shown and ns.AlertViews.Peek("near").shown
-	and ns.AlertViews.Peek("camp").shown)
+	and ns.AlertViews.Peek("camp").shown and ns.AlertViews.Peek("claim").shown)
+local claimLabel = false
+for _, region in ipairs(Me.frames) do
+	if region.kind == "FontString" and region.text == "Réclamations" and region.shown then claimLabel = true end
+end
+check("the claim card shown waits while placing; its example, named, over the darkened screen", cardBeforePlacing == "claim"
+	and Kind("claim") == nil and Waiting("claim") == "claim" and claimLabel and A.Holder("claim"):GetFrameStrata() == "HIGH"
+	and A.Holder("claim"):GetFrameLevel() == 20
+	and ns.AlertViews.Peek("claim").texts.text == "Brom Ferrecuir réclame la prime sur Grokmar Sangfroid.",
+	tostring(ns.AlertViews.Peek("claim").texts.text))
+A.SetPlace("claim", 0, 0, 1.2)
+local claimMoved = A.Applied("claim").x == 0 and A.Applied("claim").scale == 1.2
+A.ResetPlace("claim")
+check("the claim card moved and resized, then Par défaut: back to the bottom right", claimMoved and A.Applied("claim").x == 798
+	and A.Applied("claim").y == -363 and A.Applied("claim").scale == 1, tostring(A.Applied("claim").x))
 A.Banner("nemesis", { name = E[6].name, kills = 3, killsBefore = 2, deaths = 4 })
 advance(1)
 check("alerts wait while placing", Kind("banner") == nil and Waiting("banner") == "nemesis")
@@ -1382,6 +1553,9 @@ check("a fight closes the placing, keeping what was done", not A.Placing() and p
 Fight(false)
 advance(0.5)
 check("the alerts that waited come", Kind("banner") == "nemesis")
+check("the claim card too, under the game's frames again", Kind("claim") == "claim" and A.Current().claim.data.key == "placing"
+	and A.Holder("claim"):GetFrameStrata() == "MEDIUM" and A.Holder("claim"):GetFrameLevel() == 1
+	and not ns.AlertViews.Peek("claim").texts.text:find("Brom", 1, true))
 Drain()
 check("Terminer closes it", A.StartPlacement() and A.StopPlacement() and not A.Placing())
 -- A smaller screen: what is off it comes back to the edge, the saved place stays.
@@ -1454,7 +1628,7 @@ for _, test in ipairs(names) do
 	if not ok then failed[#failed + 1] = test.name end
 	advance(0)
 	local current = A.Current()
-	local shown = current.banner or current.band or current.window
+	local shown = current.banner or current.band or current.window or current.claim
 	-- The demo and the test payment are the bounty screens' (the Bounties tab, the mailbox), wired by UI/Mailbox.lua.
 	if didPlay and test.name ~= "raid" and test.name ~= "claim" and not test.name:find("^feed") and test.name ~= "guildkill"
 		and test.name ~= "demo" and test.name ~= "mail" then
@@ -1552,6 +1726,16 @@ check("Un raid: the first two killing blows in one banner", Kind("banner") == "k
 advance(25)
 Drain()
 check("and the feed keeps every kill", Said(Me, "Tarzhul Mordelame"))
+A.Test("claim")
+advance(3)
+check("Réclamation à valider: the card after its stamp, Essai where its date goes", Kind("claim") == "claim"
+	and A.Current().claim.data.test == true and Texts("claim").tag == "Essai" and Texts("claim").when == ""
+	and Texts("claim").text == "Brom Ferrecuir réclame la prime sur Grokmar Sangfroid."
+	and Texts("claim").doubts == "Sans témoin, chasseur toujours seul", tostring(Texts("claim").text))
+local chatClaim = #Me.chat
+Click("claim", "validate")
+check("and its Valider does nothing", Said(Me, "Essai : ce bouton ne fait rien ici.", chatClaim) and Kind("claim") == nil)
+Drain()
 
 -- The real target.
 check("the real target: none, it says so", select(2, A.Test("mytarget")) == false and Said(Me, "Prends d'abord un joueur pour cible"))
@@ -1631,6 +1815,55 @@ do
 	end
 	table.sort(absent)
 	check("every texture of the views is shipped, 32-bit uncompressed TGA", #absent == 0, table.concat(absent, ","))
+end
+
+--------------------------------------------------------------------------------
+section("The claim card: every text whole and inside it, in both languages")
+--------------------------------------------------------------------------------
+
+-- The fake client measures here (Mock.MEASURE, tests/layout.lua): a text is
+-- cut when one line is wider than its room or its lines higher than its
+-- height. The longest names (12 letters, the widest ones), the three doubts,
+-- a card of a test (its mark) and one of a claim (its date), in French and
+-- in English (a player of the guild who plays the game in English).
+do
+	local Layout = dofile("tests/layout.lua")(Mock)
+	Mock.MEASURE = true
+	local En = Mock.NewClient({
+		name = "Brena Holt", guid = Guid(612), class = "PRIEST", race = "Dwarf", guild = GUILD, lifetime = 5, rank = 3,
+		battleTag = "Brena#1202", addon = Mock.ADDON, locale = "enUS",
+	})
+	En.login()
+	advance(5)
+	local troubles = {}
+	for _, client in ipairs({ Me, En }) do
+		local strings = client.ns.L
+		local language = client == Me and "fr" or "en"
+		local view = client.ns.AlertViews.Get("claim", client.ns.Alerts.Holder("claim"))
+		for _, test in ipairs({ false, true }) do
+			view:Show({
+				test = test or nil, key = "layout", hunter = "Mwmwmwmwmwmw", name = "Wmwmwmwmwmwm", t = Mock.Server(),
+				doubts = { strings.DOUBT_NO_WITNESS, strings.DOUBT_NEVER_WITNESSED, strings.DOUBT_LOW_TARGET },
+				short = { strings.DOUBT_NO_WITNESS_SHORT, strings.DOUBT_NEVER_WITNESSED_SHORT, strings.DOUBT_LOW_TARGET_SHORT },
+			}, true)
+			for _, entry in ipairs(Layout.Problems(view.frame, client.frames, view.frame)) do
+				troubles[#troubles + 1] = language .. (test and " test: " or ": ") .. entry
+			end
+			view:Hide()
+		end
+		-- A button's word within its button.
+		for action, button in pairs(view.buttons) do
+			local wide = Mock.TextWidth(button.kbsText.text, Mock.FontSize(button.kbsText))
+			if wide > button.width - 8 then troubles[#troubles + 1] = ("%s: button %s, %d px in %d"):format(language, action, wide, button.width) end
+		end
+		if view.texts.doubts == "" or view.texts.when == nil then troubles[#troubles + 1] = language .. ": (nothing measured)" end
+	end
+	check("the claim card: every text whole and inside it, the longest names, three doubts, in French and in English", #troubles == 0,
+		table.concat(troubles, " | "))
+	local enErrors = En.db().errors or {}
+	check("(the English player's client: no error)", #enErrors == 0, #enErrors)
+	Mock.MEASURE = nil
+	En.logout()
 end
 
 --------------------------------------------------------------------------------

@@ -99,6 +99,8 @@ Look.ART = {
 	slashes = MEDIA .. "slashes",
 	talk = MEDIA .. "icon-talk",
 	medals = { MEDIA .. "medal-gold", MEDIA .. "medal-silver", MEDIA .. "medal-bronze" },
+	-- The chevron of a rank to give, in the lists of both looks (ListView).
+	rankUp = MEDIA .. "rank-up",
 	icons = {
 		players = MEDIA .. "icon-players", characters = MEDIA .. "icon-characters", guild = MEDIA .. "icon-guild",
 		hunt = MEDIA .. "icon-hunt", bounties = MEDIA .. "icon-primes", me = MEDIA .. "icon-me", news = MEDIA .. "icon-news",
@@ -1003,7 +1005,7 @@ function Card:Buttons(list, gap)
 			local new = Look.Button(child, "", nil, 22)
 			new:SetScript("OnClick", function(clicked)
 				if clicked.resting or not clicked.onClick then return end
-				Util.Guard("card-button", clicked.onClick)
+				Util.Guard("card-button", clicked.onClick, clicked)
 			end)
 			return new
 		end)
@@ -1027,6 +1029,8 @@ function Card:Buttons(list, gap)
 end
 
 -- A line of text with small buttons after it (a claim to decide, a debt).
+-- Their onClick, as the row's, gets the button clicked: a list may hang
+-- from it (a claim's shares, 1.0.12).
 function Card:Line(value, buttons, color)
 	local y = self.y
 	local text = self:Text(value, 11, color or "bone", false, 0, INNER, true)
@@ -1038,7 +1042,7 @@ function Card:Line(value, buttons, color)
 				local new = Look.Button(child, "", nil, 18)
 				new:SetScript("OnClick", function(clicked)
 					if clicked.resting or not clicked.onClick then return end
-					Util.Guard("card-button", clicked.onClick)
+					Util.Guard("card-button", clicked.onClick, clicked)
 				end)
 				return new
 			end)
