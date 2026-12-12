@@ -7,7 +7,10 @@ local _, ns = ...
 -- the accents, and on the lists of characters a toggle per class, two
 -- bounds for the level and a toggle per role. Nothing set shows everything.
 -- A row a filter cannot judge (no level known, no role chosen) is left out
--- while that filter is set: the list never shows a guess.
+-- while that filter is set: the list never shows a guess. The ranks to give
+-- are no filter: their button opens a list of its own (see the players tab),
+-- which the search still narrows; the clear button and the count leave it
+-- alone.
 --
 -- Buttons and edit boxes only. No dropdown and no menu anywhere in the
 -- addon: the client's own trips a menu assertion on Forever.
@@ -215,9 +218,9 @@ function Filters.New(parent, parts, read, onChange)
 	end
 
 	if parts.ranks then
-		-- Only the rows marked for a guild rank to give. The button shows
-		-- for the members allowed to see those marks (SetRanksShown), and
-		-- says how many rows that is (SetRanksCount).
+		-- The list of the ranks to give, in place of the tab's own while the
+		-- button is lit. The button shows for the members allowed to see it
+		-- (SetRanksShown), and says how many lines it holds (SetRanksCount).
 		local button = SmallButton(frame, L.FILTER_RANKS, RANKS_WIDTH)
 		Place(button, 10)
 		button:SetScript("OnClick", function()
@@ -247,11 +250,11 @@ function Filters.New(parent, parts, read, onChange)
 
 	function bar:Active()
 		return self.text ~= "" or next(self.classes) ~= nil or next(self.roles) ~= nil
-			or self.minLevel ~= nil or self.maxLevel ~= nil or self.ranks == true
+			or self.minLevel ~= nil or self.maxLevel ~= nil
 	end
 
 	-- The rank button comes and goes with the right to see the marks; gone,
-	-- it takes its filter with it.
+	-- it takes its list with it.
 	function bar:SetRanksShown(shown)
 		if not self.ranksButton then return end
 		if shown then
@@ -264,10 +267,10 @@ function Filters.New(parent, parts, read, onChange)
 		self:Update()
 	end
 
-	-- How many rows are marked, said on the button while there are any:
-	-- who may see them knows on opening the board that someone waits for a
-	-- rank, wherever that row sits on the list. The button grows with its
-	-- text, never under the width its name alone has.
+	-- How many ranks there are to give, said on the button while there are
+	-- any: who may see them knows on opening the board that someone waits
+	-- for a rank. The button grows with its text, never under the width its
+	-- name alone has.
 	function bar:SetRanksCount(marked)
 		local button = self.ranksButton
 		if not button then return end
@@ -352,7 +355,6 @@ function Filters.New(parent, parts, read, onChange)
 			local keep = true
 			if anyClass and not self.classes[ReadClass(row) or false] then keep = false end
 			if keep and anyRole and not self.roles[ReadRole(row) or false] then keep = false end
-			if keep and self.ranks and not row.rankMark then keep = false end
 			if keep and (low or high) then
 				local level = ReadLevel(row)
 				if type(level) ~= "number" or (low and level < low) or (high and level > high) then keep = false end
@@ -394,7 +396,8 @@ function Filters.New(parent, parts, read, onChange)
 
 	function bar:Reset()
 		self.classes, self.roles = {}, {}
-		self.minLevel, self.maxLevel, self.ranks = nil, nil, nil
+		-- The ranks to give stay open: a list, not a filter.
+		self.minLevel, self.maxLevel = nil, nil
 		self.text = ""
 		-- The boxes say it too; their handlers then find nothing new.
 		if self.searchBox then self.searchBox:SetText("") end
@@ -576,7 +579,7 @@ function Filters.NewSavages(parent, parts, read, onChange)
 
 	function bar:Active()
 		return self.text ~= "" or next(self.classes) ~= nil or next(self.roles) ~= nil
-			or self.minLevel ~= nil or self.maxLevel ~= nil or self.ranks == true
+			or self.minLevel ~= nil or self.maxLevel ~= nil
 	end
 
 	function bar:SetRanksShown(shown)
@@ -668,7 +671,6 @@ function Filters.NewSavages(parent, parts, read, onChange)
 			local keep = true
 			if anyClass and not self.classes[ReadClass(row) or false] then keep = false end
 			if keep and anyRole and not self.roles[ReadRole(row) or false] then keep = false end
-			if keep and self.ranks and not row.rankMark then keep = false end
 			if keep and (low or high) then
 				local level = ReadLevel(row)
 				if type(level) ~= "number" or (low and level < low) or (high and level > high) then keep = false end
@@ -706,7 +708,8 @@ function Filters.NewSavages(parent, parts, read, onChange)
 
 	function bar:Reset()
 		self.classes, self.roles = {}, {}
-		self.minLevel, self.maxLevel, self.ranks = nil, nil, nil
+		-- The ranks to give stay open: a list, not a filter.
+		self.minLevel, self.maxLevel = nil, nil
 		self.text = ""
 		if self.searchBox then self.searchBox:SetText("") end
 		if self.minBox then self.minBox:SetText("") end

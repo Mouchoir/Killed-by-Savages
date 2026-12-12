@@ -7,11 +7,15 @@ local _, ns = ...
 -- kills on that enemy against the enemy's on the member, in the world,
 -- from the member's own journal.
 --
--- Off by default. Ticked, the lines go to the chat tab named after the feed;
--- while the character has no such tab they are not shown, and the player is
--- told how to make it (25 seconds after login, each time the board opens,
--- and at the first line that finds no tab). The second option sends them to
--- the main chat instead. Closing that tab turns the feed off.
+-- On by default (since 1.0.13; from 1.0.7 for the members of Savages only).
+-- Ticked, the lines go to the chat tab named after the feed; while the
+-- character has no such tab they are not shown. Once per character, at
+-- login, the addon makes that tab ready in the character's chat setup and
+-- the client builds it at the next load (see "The tab made ready at
+-- login"); short of that, the player is told how to make it (25 seconds
+-- after login, each time the board opens, and at the first line that finds
+-- no tab). The second option sends the lines to the main chat instead.
+-- Closing that tab turns the feed off.
 --
 -- The addon never opens, closes or selects a chat window. Run from an
 -- addon, Blizzard's chat window code (FCF_OpenNewWindow, FCF_Close,
@@ -19,12 +23,13 @@ local _, ns = ...
 -- every chat line and slash command the player types afterwards runs
 -- tainted, for the rest of the session. In 12.x a message to the group then
 -- fails on a secret value and /invite is refused as a protected call (both
--- seen in game with 1.0.0). So the player makes the tab, from the General
--- tab's menu, and the addon says how, once per session; it only reads the
--- chat windows and adds lines to them. One exception, asked for by the
--- player with a button of the Options tab: CreateTab opens the tab and
--- reloads the interface in the same breath, so the session that carries
--- the mark ends there and the next one starts clean, the tab in place.
+-- seen in game with 1.0.0). So the addon only reads the chat windows and
+-- adds lines to them; it makes the tab ready through the client's own
+-- setters of the saved chat setup, which run none of that code. One
+-- exception, asked for by the player with a button of the Options tab:
+-- CreateTab opens the tab and reloads the interface in the same breath, so
+-- the session that carries the mark ends there and the next one starts
+-- clean, the tab in place.
 --
 -- In Forever's chat code (1.60.1) a closed window keeps its name, hidden
 -- and out of the dock, and a docked tab behind another is hidden but still
@@ -54,7 +59,10 @@ local CONFIRM = 10               -- seconds between two looks at a tab that seem
 local PATIENCE = 6               -- looks that tell nothing clear, before the lines leave the tab
 local TRAIL_CAP = 8              -- looks kept in the saved data
 local MATCH_NEWS = 900           -- seconds after its end a match still gets a line
-local REMIND_DELAY = 25          -- seconds after login, the missing tab is recalled
+local REMIND_DELAY = 25          -- seconds after login, the missing tab is made ready or recalled
+-- The client's setters of the saved chat setup, all needed to make the tab ready.
+local SETTERS = { "SetChatWindowName", "SetChatWindowDocked", "SetChatWindowShown", "GetChatWindowMessages",
+	"RemoveChatWindowMessages", "GetChatWindowChannels", "RemoveChatWindowChannel" }
 
 local tab                        -- the feed's tab, once a line went to it
 local held = {}                  -- lines waiting for the chat windows
@@ -66,6 +74,8 @@ local doubt                      -- the tab seems gone: { state, looks, waits },
 local setups = 0                 -- times the client set its chat windows up, this session
 local lastSetup                  -- when it last did, in client uptime
 local lastWorld                  -- when the character last entered the world, in client uptime
+local prepared                   -- the window made ready this session: its frame is built at the next load
+local readyFailed                -- making it ready stopped half-way, this session
 
 local function Settings()
 	return ns.db and ns.db.settings or {}
@@ -96,6 +106,9 @@ local function WindowCount()
 end
 
 local function Window(index)
+	-- The window made ready this session holds the tab's setup, but its
+	-- frame is not built before the next load: it is no tab yet.
+	if index == prepared then return nil end
 	local window = _G["ChatFrame" .. index]
 	if type(window) == "table" and window.AddMessage and window.GetID then return window end
 	return nil
@@ -261,10 +274,14 @@ end
 -- button of the Options tab or by hand, in the client's own words (the
 -- General tab's name and the entry of its menu that opens a new window).
 -- Said once per session when a line finds no tab; forced at login and each
--- time the board opens.
+-- time the board opens. A tab made ready this session: when it shows.
 local function Hint(force)
 	if hinted and not force then return end
 	hinted = true
+	if prepared and not readyFailed then
+		ns.Print(L.KILLFEED_READY:format(L.KILLFEED_TAB))
+		return
+	end
 	local general = NameOf(1)
 	if type(general) ~= "string" or general == "" then general = L.KILLFEED_GENERAL end
 	local entry = type(NEW_CHAT_WINDOW) == "string" and NEW_CHAT_WINDOW or L.KILLFEED_NEW_WINDOW
@@ -589,14 +606,250 @@ function Killfeed.Remind()
 	return true
 end
 
+--------------------------------------------------------------------------------
+-- The tab made ready at login
+--
+-- A character whose feed is on, in its tab, with no such tab gets one, once.
+-- 25 seconds after login the addon writes the tab in the character's chat
+-- setup, what the client keeps of each window and saves in chat-cache.txt
+-- (named after the feed, receiving no chat channel, docked after the last
+-- tab, shown), with the client's own setters, the ones Blizzard's chat code
+-- calls. That chat code does not run, so nothing is marked as the addon's
+-- (see the top of this file), and nothing reloads: at the next load, /reload
+-- or login, the client builds the tab from its setup as it builds every tab.
+-- Until then this session leaves that window alone, and the lines are not
+-- shown, as without a tab.
+--
+-- Only when the tab is missing beyond doubt: two looks CONFIRM seconds apart
+-- (put off while the client sets its chat windows up), every window's name
+-- read and none the feed's, in use or closed, no tab in doubt; and out of
+-- combat, of instances and of the chat lockdown. The attempt is written down
+-- before anything else, so it never comes twice on a character: a tab that
+-- could not be made, or that the player closed, stays the player's to make.
+-- Short of all that: the reminder, as before.
+--------------------------------------------------------------------------------
+
+-- What may keep the client from taking a new tab now, or nil.
+local function Restricted()
+	if Util.Get(InCombatLockdown) ~= false then return "combat" end
+	if Util.Get(IsInInstance) ~= false then return "instance" end
+	if type(C_ChatInfo) == "table" and Util.Fn(C_ChatInfo.InChatMessagingLockdown)
+		and Util.Get(C_ChatInfo.InChatMessagingLockdown) ~= false then
+		return "chat lockdown"
+	end
+	return nil
+end
+
+-- Why the tab is not made ready now, or nil. "settling": not yet, the
+-- client is not done with its chat windows; anything else: not this session.
+local function Blocked()
+	if not ns.db or prepared then return "done" end
+	if Settings().killfeed ~= true or not InTab() then return "off" end
+	local character = Character()
+	if not character then return "no character" end
+	if character.feedTabPrepared then return "done" end
+	if not setupDone or not lastSetup or Util.Clock() - lastSetup < CONFIRM then return "settling" end
+	if doubt then return "doubt" end
+	for _, name in ipairs(SETTERS) do
+		if not Util.Fn(_G[name]) then return "no setter" end
+	end
+	return Restricted()
+end
+
+-- No chat window carries the feed's name, in use or closed, and every name
+-- was read: the tab is missing beyond doubt.
+local function Missing()
+	for index = 1, WindowCount() do
+		local info = Util.Call(GetChatWindowInfo, index)
+		if info.error or info.missing then return false end
+		local name = info[1]
+		if name == L.KILLFEED_TAB or name == Util.SECRET or (name ~= nil and type(name) ~= "string") then return false end
+	end
+	return true
+end
+
+-- The window the client would open next (FCF_GetNextOpenChatWindowIndex):
+-- the first past its own ones that is neither shown nor docked, by its
+-- saved setup and by its frame. And the dock position after the last one
+-- taken, never the first, the General tab's. Else nil and why: "full", or
+-- "unreadable" when a value cannot be read.
+local function FreeWindow()
+	local reserved = type(C_ChatInfo) == "table" and Util.Get(C_ChatInfo.GetNumReservedChatWindows) or nil
+	if type(reserved) ~= "number" then reserved = 3 end
+	local free, last = nil, 1
+	for index = 1, WindowCount() do
+		local info = Util.Call(GetChatWindowInfo, index)
+		if info.error or info.missing then return nil, "unreadable" end
+		local shown, docked = info[7], info[9]
+		if shown == Util.SECRET or docked == Util.SECRET then return nil, "unreadable" end
+		if type(docked) == "number" and docked > last then last = docked end
+		local window = Window(index)
+		local frameDocked = window and Util.Safe(window.isDocked) or nil
+		if frameDocked == Util.SECRET then return nil, "unreadable" end
+		if not free and index > reserved and No(shown) and No(docked) and No(frameDocked) then free = index end
+	end
+	if not free then return nil, "full" end
+	return free, last + 1
+end
+
+-- What making the tab ready writes, all read before anything is written:
+-- the window, its dock position and the steps; else nil and why ("full",
+-- "unreadable"). The tab as the button's would be left: named after the
+-- feed, receiving no chat channel, docked after the last tab, shown.
+local function Plan()
+	local index, position = FreeWindow()
+	if not index then return nil, position end
+	local groups = Util.Call(GetChatWindowMessages, index)
+	local channels = Util.Call(GetChatWindowChannels, index)
+	if groups.error or groups.missing or channels.error or channels.missing then return nil, "unreadable" end
+	local steps = {}
+	for i = 1, groups.n do
+		local group = groups[i]
+		if type(group) ~= "string" or group == Util.SECRET then return nil, "unreadable" end
+		steps[#steps + 1] = { "RemoveChatWindowMessages", function() RemoveChatWindowMessages(index, group) end }
+	end
+	for i = 1, channels.n, 2 do
+		local channel = channels[i]
+		if type(channel) ~= "string" or channel == Util.SECRET then return nil, "unreadable" end
+		steps[#steps + 1] = { "RemoveChatWindowChannel", function() RemoveChatWindowChannel(index, channel) end }
+	end
+	local color, alpha = DEFAULT_CHATFRAME_COLOR, DEFAULT_CHATFRAME_ALPHA
+	if Util.Fn(SetChatWindowColor) and type(color) == "table" and type(color.r) == "number"
+		and type(color.g) == "number" and type(color.b) == "number" then
+		local r, g, b = color.r, color.g, color.b
+		steps[#steps + 1] = { "SetChatWindowColor", function() SetChatWindowColor(index, r, g, b) end }
+	end
+	if Util.Fn(SetChatWindowAlpha) and type(alpha) == "number" then
+		steps[#steps + 1] = { "SetChatWindowAlpha", function() SetChatWindowAlpha(index, alpha) end }
+	end
+	-- Docked before shown: stopped between the two, it is still a docked tab.
+	steps[#steps + 1] = { "SetChatWindowName", function() SetChatWindowName(index, L.KILLFEED_TAB) end }
+	steps[#steps + 1] = { "SetChatWindowDocked", function() SetChatWindowDocked(index, position) end }
+	steps[#steps + 1] = { "SetChatWindowShown", function() SetChatWindowShown(index, true) end }
+	return index, position, steps
+end
+
+-- The tab written in the character's chat setup. Its frame is built at the
+-- next load.
+local function Prepare()
+	local index, position, steps = Plan()
+	if position == "unreadable" then
+		-- Nothing written, nothing spent: looked at again at the next login.
+		ns.Count("killfeed.readyUnreadable")
+		Trail("ready: windows unreadable")
+		Killfeed.Remind()
+		return false
+	end
+	local character = Character()
+	-- Written before anything is: whatever follows, never twice here.
+	character.feedTabPrepared = Util.Now()
+	hinted = true                    -- the line said below is this session's reminder
+	if not index then
+		ns.Count("killfeed.readyNoWindow")
+		Trail("ready: no window free")
+		ns.Print(L.KILLFEED_NO_WINDOW:format(L.KILLFEED_TAB))
+		return false
+	end
+	-- From here this session leaves that window alone, whatever its setup says.
+	prepared = index
+	character.feedTabPending = true
+	for _, step in ipairs(steps) do
+		local ok, message = pcall(step[2])
+		if not ok then
+			readyFailed = true
+			ns.Count("killfeed.readyFailed")
+			Trail("ready failed: " .. step[1] .. ", " .. tostring(message):sub(1, 80))
+			ns.Print(L.KILLFEED_CANNOT_CREATE:format(L.KILLFEED_TAB))
+			return false
+		end
+	end
+	ns.Count("killfeed.tabReady")
+	Trail(("made ready: window %d, dock position %d"):format(index, position))
+	ns.Print(L.KILLFEED_READY:format(L.KILLFEED_TAB))
+	return true
+end
+
+-- The feed turned off, or sent to the main chat, in the session its tab
+-- was made ready: the setup is taken back to what the client leaves of a
+-- closed window (its name kept, neither shown nor docked), so no tab comes
+-- at the next load. The attempt stays written: the tab is the player's.
+local function Unready()
+	if not prepared then return end
+	local index = prepared
+	prepared, readyFailed = nil, nil
+	local character = Character()
+	if character then character.feedTabPending = nil end
+	local shown = pcall(SetChatWindowShown, index, false)
+	local docked = pcall(SetChatWindowDocked, index, nil)
+	ns.Count("killfeed.readyTakenBack")
+	Trail(("ready taken back: window %d%s"):format(index, (shown and docked) and "" or ", not all"))
+end
+
+-- The session after: the client built the tab from its setup, or not.
+-- Kept in the trail and the counters (/kbs debug). A tab in place is the
+-- feed's from now on: closing it turns the feed off, as for any.
+local function Arrival()
+	local character = Character()
+	if not character or not character.feedTabPending then return end
+	character.feedTabPending = nil
+	local found, look = FindTab()
+	if found then
+		tab = found
+		Used(true)
+		ns.Count("killfeed.readyTabCame")
+		Trail("made ready, came", look)
+	else
+		ns.Count("killfeed.readyTabMissing")
+		Trail("made ready, missing")
+	end
+end
+
+-- 25 seconds after login: the tab made ready in an earlier session is
+-- looked for; then a tab wanted and missing is made ready when a second
+-- look, CONFIRM seconds later, still finds no window of its name. Short of
+-- that, the player is reminded, as before.
+local function AtLogin()
+	Arrival()
+	local waits = 0
+	local function Next(second)
+		local why = Blocked()
+		if why == "settling" and waits < PATIENCE then
+			waits = waits + 1
+			Util.After(CONFIRM, "killfeed-ready", Next, second)
+			return
+		end
+		if why or not Missing() then
+			Killfeed.Remind()
+		elseif second then
+			Prepare()
+		else
+			Util.After(CONFIRM, "killfeed-ready", Next, true)
+		end
+	end
+	Next(false)
+end
+
 -- Asked for by the player: the addon opens the tab, then reloads the
 -- interface at once. A chat window opened by an addon leaves the chat edit
 -- box marked as the addon's until the session ends (see the top of this
 -- file): the reload ends it there. Nothing is opened when the client has
--- no way to reload, or no chat window to spare.
+-- no way to reload, or no chat window to spare. A tab made ready at this
+-- login needs no window opened: the reload alone builds it.
 function Killfeed.CreateTab()
 	if FindTab() then return true end
 	local reload = (type(C_UI) == "table" and Util.Fn(C_UI.Reload)) or Util.Fn(ReloadUI)
+	if prepared and not readyFailed then
+		if not reload then
+			ns.Print(L.KILLFEED_READY:format(L.KILLFEED_TAB))
+			return false
+		end
+		ns.Count("killfeed.readyReloaded")
+		ns.Print(L.KILLFEED_CREATED:format(L.KILLFEED_TAB))
+		pcall(reload)
+		return true
+	end
+	-- Made ready half-way: taken back first, so that only one tab comes.
+	Unready()
 	if not Util.Fn(FCF_OpenNewWindow) or not reload then
 		ns.Print(L.KILLFEED_CANNOT_CREATE:format(L.KILLFEED_TAB))
 		return false
@@ -624,15 +877,19 @@ function Killfeed.CreateTab()
 end
 
 -- The second option: the feed's tab, when the player has one, or the main
--- chat. The tab itself is the player's: it stays as it is.
+-- chat. The tab itself is the player's: it stays as it is. One made ready
+-- at this login and not built yet is taken back.
 function Killfeed.SetTab(value)
 	Settings().killfeedTab = value and true or false
+	if not value then Unready() end
 	if Settings().killfeed then Killfeed.Enable() end
 end
 
--- Unticked: no more lines. The tab, if any, is the player's to close.
+-- Unticked: no more lines. The tab, if any, is the player's to close; one
+-- made ready at this login and not built yet is taken back.
 function Killfeed.Disable()
 	Settings().killfeed = false
+	Unready()
 	tab, doubt = nil, nil
 	held = {}
 end
@@ -711,20 +968,8 @@ end
 ns.Hook("RecordStored", function(guid, seq, record) Feed(guid, seq, record) end)
 ns.Hook("RecordAdded", function(guid, seq, _, record, source) Feed(guid, seq, record, source) end)
 
--- Since 1.0.7 the members of Savages have the feed on by default, in its
--- tab (it still waits for the tab the player makes). Applied once, when the
--- roster says the guild; a choice made in the Options tab stays the player's.
-local function GuildDefault()
-	local settings = ns.db and ns.db.settings
-	if not settings or settings.killfeedChosen or settings.killfeedDefaulted then return end
-	if not (ns.Prefs and ns.Prefs.IsSavages()) then return end
-	settings.killfeedDefaulted = true
-	if settings.killfeed ~= true then
-		settings.killfeed, settings.killfeedTab = true, true
-		ns.Count("killfeed.guildDefault")
-	end
-end
-ns.Hook("RosterRead", GuildDefault)
+-- The feed on by default is the saved data's (Db.Init): since 1.0.13 for
+-- every player, from 1.0.7 for the members of Savages only.
 
 local function ChatSetup()
 	setups = setups + 1
@@ -745,13 +990,17 @@ ns.Hook("EnteringWorld", function()
 	if entered then return end
 	entered = true
 	Util.After(chatReady and SETUP_DELAY or SETUP_LATEST, "killfeed", Setup)
-	Util.After(REMIND_DELAY, "killfeed-remind", Killfeed.Remind)
+	Util.After(REMIND_DELAY, "killfeed-login", AtLogin)
 end)
 
 ns.Hook("Debug", function()
-	ns.Print(("kill feed: on %s, in its tab %s, tab %s, expected %s, in doubt %s, held %d, chat setups %d"):format(
+	local character = Character()
+	local ready = character and character.feedTabPrepared
+	ns.Print(("kill feed: on %s, in its tab %s, tab %s, expected %s, in doubt %s, held %d, chat setups %d, made ready %s"):format(
 		tostring(Settings().killfeed), tostring(InTab()), tab and tostring(tab:GetID()) or "none", tostring(Expected()),
-		doubt and (doubt.state .. " x" .. doubt.looks) or "no", #held, setups))
+		doubt and (doubt.state .. " x" .. doubt.looks) or "no", #held, setups,
+		prepared and ("window " .. prepared .. (readyFailed and ", stopped half-way" or ", this session"))
+			or (type(ready) == "number" and Util.Stamp(ready) .. (character.feedTabPending and ", pending" or "") or "no")))
 	local trail = ns.db.debug.killfeed
 	if type(trail) ~= "table" then return end
 	for index = 1, #trail do

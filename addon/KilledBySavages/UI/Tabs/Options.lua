@@ -139,8 +139,8 @@ local function BuildSavages(frame)
 	slider:SetPoint("TOPLEFT", scaleLabel, "BOTTOMLEFT", 0, -14)
 	scaleValue:SetPoint("LEFT", slider, "RIGHT", 12, 0)
 
-	-- The kill feed: off by default outside Savages; when on, in a tab of
-	-- its own unless the box under it sends the lines to the main chat.
+	-- The kill feed: on by default (since 1.0.13); when on, in a tab of its
+	-- own unless the box under it sends the lines to the main chat.
 	Section(L.LOOK_SEC_FEED, RIGHT, 0)
 	local killfeed = Look.Check(page, L.OPTIONS_KILLFEED, L.LOOK_HINT_FEED,
 		function() return Settings().killfeed end,
@@ -269,8 +269,8 @@ ns.UI.RegisterTab({
 		if slider.High then slider.High:SetText("140%") end
 		frame.slider, frame.scaleValue = slider, scaleValue
 
-		-- The chat: the kill feed, off by default; when on, in a tab of its
-		-- own unless the box under it sends the lines to the main chat.
+		-- The chat: the kill feed, on by default (since 1.0.13); when on, in a
+		-- tab of its own unless the box under it sends the lines to the main chat.
 		local killfeed = Checkbox(chat, L.OPTIONS_KILLFEED,
 			function() return Settings().killfeed end,
 			function(value)

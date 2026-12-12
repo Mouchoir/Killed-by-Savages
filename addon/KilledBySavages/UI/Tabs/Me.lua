@@ -2,7 +2,8 @@ local _, ns = ...
 
 --------------------------------------------------------------------------------
 -- Me tab: my display name, my characters with the role each one plays and
--- which of them is my main, my own hunting board.
+-- which of them is my main, my own hunting board. Naming none, I still
+-- see which one is my main by default (since 1.0.13): grey, not gold.
 --
 -- In the Savages look the same, as the design keeps it: the name, the
 -- summary of the period, my characters (the star of my main, the name in
@@ -34,6 +35,20 @@ local function ShownName()
 		if row.me then return row.name end
 	end
 	return nil
+end
+
+-- My main by default, while I name none (or one no longer in the guild):
+-- the one the boards and the ranks take for my main (Stats.Mains). None
+-- while every character of mine holds the rank of alts: the ranks see no
+-- main there, whatever name the boards give my player.
+local function DefaultMain()
+	local main = Stats.Mains()[MyPlayerKey() or ""]
+	return main and not main.named and not main.alts and main.guid or nil
+end
+
+-- The main column's tooltip: which of the two its row is.
+local function MainTip(data)
+	return data and data.guid == DefaultMain() and L.ME_MAIN_DEFAULT or L.ME_MAIN, L.ME_MAIN_TIP
 end
 
 -- Every character of mine the board knows, with or without a kill in the
@@ -119,7 +134,8 @@ local function Build(frame)
 		box:ClearFocus()
 		ns.UI.Refresh()
 	end
-	-- The character I call my main; the one named again names none.
+	-- The character I call my main; the one named again names none, which
+	-- leaves the main by default.
 	local function SetMain(data)
 		Identity.SetMain(data.guid ~= Identity.Main() and data.guid or nil)
 		ns.UI.Refresh()
@@ -133,9 +149,10 @@ local function Build(frame)
 		{ key = "kb", title = L.COL_KB_SHORT, width = 50, align = "RIGHT", sort = "number", format = Theme.Number },
 		{ key = "deaths", title = L.COL_DEATHS, width = 50, align = "RIGHT", sort = "number", format = Theme.Number },
 		{ key = "main", title = "", width = 104, button = {
-			text = L.ME_MAIN_SET, selectedText = L.ME_MAIN, again = true, onClick = SetMain,
+			text = L.ME_MAIN_SET, selectedText = L.ME_MAIN, defaultText = L.ME_MAIN_DEFAULT, again = true, onClick = SetMain,
 			selected = function(data) return data.guid == Identity.Main() end,
-			tip = function() return L.ME_MAIN, L.ME_MAIN_TIP end,
+			byDefault = function(data) return data.guid == DefaultMain() end,
+			tip = MainTip,
 		} },
 		{ key = "useName", title = "", width = 124, button = {
 			text = L.ME_USE_NAME, selectedText = L.ME_NAME_IN_USE, onClick = UseName,
@@ -267,8 +284,9 @@ local function BuildSavages(frame)
 		{ key = "deaths", title = L.COL_DEATHS, width = 56, align = "RIGHT", kind = "num", sort = "number", format = Theme.Number },
 		{ key = "main", title = L.ME_MAIN, width = 52, kind = "star", star = {
 			selected = function(data) return data.guid == Identity.Main() end,
+			byDefault = function(data) return data.guid == DefaultMain() end,
 			onClick = SetMain,
-			tip = function() return L.ME_MAIN, L.ME_MAIN_TIP end,
+			tip = MainTip,
 		} },
 		{ key = "useName", title = L.ME_ALIAS_LABEL, width = 124, kind = "button", doneText = true, button = {
 			text = L.ME_USE_NAME, selectedText = L.ME_NAME_IN_USE, onClick = UseName,

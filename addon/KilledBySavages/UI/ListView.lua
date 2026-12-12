@@ -58,8 +58,10 @@ end
 --   button = { text, onClick = fn(data), selected = fn(data), selectedText }: an action on the row's
 --   item, a dark button lit and inert on the rows where it is already done, saying selectedText there;
 --   again = true lets a lit button act once more (to undo), enabled = fn(data) rests it on the rows
---   it cannot act on, tip = fn(data) gives its tooltip's title and line }
+--   it cannot act on, tip = fn(data) gives its tooltip's title and line, byDefault = fn(data) and
+--   defaultText say defaultText, unlit, on a row where it is done by default (a main by default) }
 -- fill(row, data) is the caller's; rows carry one FontString per column.
+-- options.caption: a title inside the border, over the heads (view.caption).
 -- options.savages: the list of the Savages look (see SavagesView below).
 function ListView.New(parent, columns, options)
 	options = options or {}
@@ -72,10 +74,20 @@ function ListView.New(parent, columns, options)
 	if panel.SetClipsChildren then panel:SetClipsChildren(true) end
 	view.panel = panel
 
+	-- A title inside the border, over the column heads.
+	local top = 0
+	if options.caption then
+		top = 20
+		local caption = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+		caption:SetPoint("TOPLEFT", 10, -7)
+		caption:SetText(options.caption)
+		view.caption = caption
+	end
+
 	-- Column header band
 	local band = CreateFrame("Frame", nil, panel)
-	band:SetPoint("TOPLEFT", 4, -4)
-	band:SetPoint("TOPRIGHT", -4, -4)
+	band:SetPoint("TOPLEFT", 4, -4 - top)
+	band:SetPoint("TOPRIGHT", -4, -4 - top)
 	band:SetHeight(HEADER)
 	local bandBg = band:CreateTexture(nil, "BACKGROUND")
 	bandBg:SetAllPoints()
@@ -227,8 +239,9 @@ function ListView.New(parent, columns, options)
 			if cell.button then
 				local spec = column.button
 				local done = spec.selected ~= nil and spec.selected(data) == true
+				local byDefault = not done and spec.byDefault ~= nil and spec.byDefault(data) == true
 				cell.button:SetSelected(done)
-				cell.button:SetLabel(done and spec.selectedText or spec.text)
+				cell.button:SetLabel(done and spec.selectedText or byDefault and spec.defaultText or spec.text)
 				-- A button that cannot act on this row rests, dimmed.
 				cell.button.resting = spec.enabled ~= nil and spec.enabled(data) ~= true
 				if cell.button.SetAlpha then cell.button:SetAlpha(cell.button.resting and 0.35 or 1) end
@@ -400,7 +413,8 @@ end
 --             skull of a level the game hid
 --   "button"  button = { ... } as above; doneText = true writes selectedText
 --             in gold in place of a lit button
---   "star"    star = { selected = fn(data), onClick = fn(data), tip = fn(data) }
+--   "star"    star = { selected = fn(data), onClick = fn(data), tip = fn(data), byDefault = fn(data) }:
+--             gold where selected, grey but whole where byDefault, faint elsewhere
 --   "toggles" toggles = { { role, selected = fn(data), enabled = fn(data),
 --             onClick = fn(data), tip = fn(data) }, ... }
 -- options as above, plus rowHeight, selected = fn(data) (the row lit),
@@ -533,14 +547,17 @@ local function MakeCell(row, column, cx)
 			star:SetScript("OnEnter", function(self) ShowTip(self, spec.tip, row.data) end)
 			star:SetScript("OnLeave", function() Theme.TooltipHide() end)
 		end
-		function star:SetSelected(on)
+		-- byDefault: a main by default, its player naming none: the star
+		-- grey, but whole.
+		function star:SetSelected(on, byDefault)
 			self.selected = on and true or false
+			self.byDefault = not on and byDefault == true
 			if self.icon then
-				self.icon:SetAlpha(on and 1 or 0.28)
+				self.icon:SetAlpha(on and 1 or self.byDefault and 0.9 or 0.28)
 				if self.icon.SetDesaturated then self.icon:SetDesaturated(not on) end
 			else
-				self.label:SetTextColor(Look.Rgb(on and "gold" or "muted"))
-				self:SetAlpha(on and 1 or 0.6)
+				self.label:SetTextColor(Look.Rgb(on and "gold" or self.byDefault and "sec" or "muted"))
+				self:SetAlpha((on or self.byDefault) and 1 or 0.6)
 			end
 		end
 		cell.star = star
@@ -675,7 +692,8 @@ local function FillCell(view, cell, column, data)
 			cell.done:Hide()
 		end
 	elseif kind == "star" then
-		cell.star:SetSelected(column.star.selected(data) == true)
+		local spec = column.star
+		cell.star:SetSelected(spec.selected(data) == true, spec.byDefault ~= nil and spec.byDefault(data) == true)
 	elseif kind == "toggles" then
 		for position, spec in ipairs(column.toggles) do
 			local toggle = cell.toggles[position]

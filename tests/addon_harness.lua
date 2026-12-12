@@ -18,7 +18,23 @@ local function NewClient(spec)
 	-- These checks are the Classic look's: since 1.0.7 a member of Savages
 	-- gets the Savages look by default (tests/look_harness.lua checks it).
 	if spec.saved == nil then spec.saved = { settings = { look = "classic" } } end
-	return Mock.NewClient(spec)
+	local client = Mock.NewClient(spec)
+	-- These checks were written before 1.0.13, when no chat tab was made
+	-- ready at login: for their characters that attempt counts as made, set
+	-- at each login before its first look (25 s in). The section "the tab
+	-- made ready at login" checks that path (spec.tabAtLogin).
+	if not spec.tabAtLogin then
+		local login = client.login
+		function client.login()
+			login()
+			local ns = client.ns
+			if ns and ns.db and ns.Db and ns.db.characters then
+				local character = ns.Db.Character(client.guid)
+				if character.feedTabPrepared == nil then character.feedTabPrepared = 0 end
+			end
+		end
+	end
+	return client
 end
 
 local function count(table_)
@@ -1624,8 +1640,9 @@ for _, key in ipairs({ "characters", "guild", "hunt", "me", "options" }) do
 	UI.SelectTab(key)
 	check("the " .. key .. " tab builds and fills", window.tabFrames[key] ~= nil and window.tabFrames[key].shown == true)
 end
--- Since 1.0.7 a member of Savages has the kill feed on by default, once.
-check("the options tab reads the settings: in Savages the kill feed is on by default", window.tabFrames.options.boxes[1].checked == true
+-- Since 1.0.13 every player has the kill feed on by default, once (from
+-- 1.0.7 the members of Savages only).
+check("the options tab reads the settings: the kill feed is on by default", window.tabFrames.options.boxes[1].checked == true
 	and window.tabFrames.options.boxes[2].checked == true and A.db().settings.killfeedDefaulted == true)
 -- From here on A's player chose the feed off, as it was before 1.0.7.
 A.db().settings.killfeed, A.db().settings.killfeedChosen = false, true
@@ -1782,7 +1799,8 @@ section("Kill feed")
 -- straight here, so each line is exact.
 local function FeedWindow(client)
 	for _, w in pairs(client.windows) do
-		if w.name == client.ns.L.KILLFEED_TAB and (w.shown or w.docked) then return w end
+		-- A window only written in the saved setup is no tab before the next load.
+		if w.name == client.ns.L.KILLFEED_TAB and (w.shown or w.docked) and not w.setupOnly then return w end
 	end
 	return nil
 end
@@ -4130,17 +4148,27 @@ local function RanksToGive()
 		A.ns.Ranks.CanSee() == true and B.ns.Ranks.CanSee() == true and D.ns.Ranks.CanSee() == false
 		and #D.ns.Ranks.Issues() == 0 and D.ns.Ranks.Issue(C.guid) == nil)
 
-	-- No main named: nothing is guessed.
+	-- No main named: a main by default (1.0.13), held to the expected rank,
+	-- the player's other characters to the rank of alts. C plays one
+	-- character, at the rank of alts: no main, as before 1.0.13.
 	local issue = A.ns.Ranks.Issue(C.guid)
-	check("no main named: a player none of whose characters holds the expected rank falls short, a rank more", issue ~= nil
-		and issue.kind == "nomain" and issue.have == "Squire" and issue.want == "Scout" and issue.down == false
-		and A.ns.Ranks.Line(issue) == L.RANKS_ISSUE_NOMAIN:format(issue.name, "Squire", "Scout"), issue and issue.kind)
-	check("no main named: a player with a character at the expected rank is fine, its low-ranked character too",
-		A.db().authors[alt.guid].profile ~= nil and A.ns.Ranks.Issue(B.guid) == nil and A.ns.Ranks.Issue(alt.guid) == nil)
+	check("no main named, every character at the rank of alts: no main, a player none of whose characters holds the expected rank falls short, a rank more",
+		issue ~= nil and issue.kind == "nomain" and issue.have == "Squire" and issue.want == "Scout" and issue.down == false
+		and issue.byDefault == nil and A.ns.Ranks.Line(issue) == L.RANKS_ISSUE_NOMAIN:format(issue.name, "Squire", "Scout"),
+		issue and issue.kind)
+	issue = A.ns.Ranks.Issue(alt.guid)
+	check("no main named: its character at the expected rank is its main by default, fine; its other one an alt that must hold the rank of alts, a rank more",
+		A.db().authors[alt.guid].profile ~= nil and A.ns.Ranks.Issue(B.guid) == nil and issue ~= nil and issue.kind == "reroll"
+		and issue.have == "Prey" and issue.want == "Squire" and issue.down == false and issue.byDefault == "Brenna Ironvale"
+		and A.ns.Ranks.Line(issue) == L.RANKS_ISSUE_REROLL_DEFAULT:format("Bryn Ironvale", "Prey", "Squire", "Brenna Ironvale")
+		and PlayerRow(A, B.guid).mainGuid == B.guid and PlayerRow(A, B.guid).mainDeclared == false, issue and A.ns.Ranks.Line(issue))
 	SetRank(B.guid, 5)
 	SetRank(alt.guid, 4)
-	check("no main named, none at the expected rank: the character at the rank of alts is left alone, the other falls short",
-		A.ns.Ranks.Issue(alt.guid) == nil and (A.ns.Ranks.Issue(B.guid) or {}).kind == "nomain")
+	issue = A.ns.Ranks.Issue(B.guid)
+	check("no main named, none at the expected rank: the character at the rank of alts is left alone, the other is the main by default and falls short",
+		A.ns.Ranks.Issue(alt.guid) == nil and issue ~= nil and issue.kind == "main" and issue.have == "Prey" and issue.want == "Scout"
+		and issue.down == false and A.ns.Ranks.Line(issue) == L.RANKS_ISSUE_MAIN_DEFAULT:format("Brenna Ironvale", "Prey", "Scout")
+		and PlayerRow(A, B.guid).mainGuid == B.guid, issue and A.ns.Ranks.Line(issue))
 	SetRank(B.guid, 2)
 	SetRank(alt.guid, 5)
 
@@ -4181,8 +4209,11 @@ local function RanksToGive()
 		and PlayerRow(A, B.guid).mainGuid == alt.guid and PlayerRow(A, B.guid).mainDeclared == true)
 	alt.ns.Identity.SetMain(nil)
 	advance(5)
-	check("none named last, the player has no main again", A.ns.Ranks.Issue(alt.guid) == nil and A.ns.Ranks.Issue(B.guid) == nil
-		and PlayerRow(A, B.guid).mainDeclared == false)
+	local lastWord = A.ns.Ranks.Issue(alt.guid)
+	check("none named last, the player has its main by default again: the character at the expected rank, the other an alt",
+		A.ns.Ranks.Issue(B.guid) == nil and lastWord ~= nil and lastWord.kind == "reroll" and lastWord.byDefault == "Brenna Ironvale"
+		and PlayerRow(A, B.guid).mainDeclared == false and PlayerRow(A, B.guid).mainGuid == B.guid,
+		lastWord and A.ns.Ranks.Line(lastWord))
 	alt.logout()
 	advance(5)
 	B.login()
@@ -4217,22 +4248,70 @@ local function RanksToGive()
 	local rowsBefore = #Rows(playerList.view)
 	check("the players' bar offers the ranks to give to who may see them", playerList.filters.ranksButton.shown == true
 		and playerList.filters.ranks ~= true and Marks(playerList) >= 1, Marks(playerList))
-	Click(playerList.filters.ranksButton)
-	local shown, allMarked, idle = Rows(playerList.view), true, false
-	for _, item in ipairs(shown) do
-		if item.row.data.rankMark ~= true then allMarked = false end
-		if item.row.data.kills == 0 and item.row.data.deaths == 0 then idle = true end
-	end
-	local expected = {}
-	for _, entry in ipairs(A.ns.Ranks.Issues()) do expected[PlayerKey(entry.guid)] = true end
-	check("its button keeps the players with a rank to give, those without a kill in the period too",
-		#shown >= 3 and allMarked and idle and #shown == count(expected) and playerList.filters.ranksButton.selected == true,
-		#shown .. " shown, " .. count(expected) .. " expected, " .. rowsBefore .. " before")
 	local flagged = RowOf(playerList.view, function(data) return data.key == PlayerKey(D.guid) end)
 	check("a player's tooltip lists the ranks to give among its characters", flagged ~= nil and TipHas(flagged, L.RANKS_TOOLTIP)
 		and TipHas(flagged, A.ns.Ranks.Line(issue)))
+	-- The ranks to give (1.0.13): a list of their own, one line per
+	-- character, whatever the period and the zone, and no filter.
+	local function RankLines(list)
+		local shownLines, everyIssue, chevrons, onList = Rows(list.ranksView), true, true, {}
+		for _, item in ipairs(shownLines) do
+			local data = item.row.data
+			onList[data.guid] = true
+			if A.ns.Ranks.Issue(data.guid) ~= data.issue then everyIssue = false end
+			if not item.row.cells[1].mark.on or (item.row.cells[1].mark.down == true) ~= (data.issue.down == true) then chevrons = false end
+		end
+		for _, entry in ipairs(A.ns.Ranks.Issues()) do
+			if not onList[entry.guid] then everyIssue = false end
+		end
+		return shownLines, everyIssue and chevrons
+	end
 	Click(playerList.filters.ranksButton)
-	check("the button again brings the ranking back", #Rows(playerList.view) == rowsBefore and playerList.filters.ranks ~= true, #Rows(playerList.view))
+	local issues = A.ns.Ranks.Issues()
+	local rankLines, faithful = RankLines(playerList)
+	check("its button opens the ranks to give: one line per character, its chevron each way, the ranking put away",
+		#rankLines == #issues and #issues >= 3 and faithful and playerList.ranksView.panel.shown == true
+		and playerList.view.panel.shown == false and playerList.filters.ranksButton.selected == true,
+		#rankLines .. " lines, " .. #issues .. " to give, " .. rowsBefore .. " ranked")
+	check("the list says how many, the button too; no clear button and no count for that button alone",
+		playerList.ranksView.caption.text == L.RANKS_TITLE_MANY:format(#issues)
+		and playerList.filters.ranksButton.label.text == L.FILTER_RANKS_COUNT:format(#issues)
+		and playerList.filters.reset.shown ~= true and playerList.filters.count.shown ~= true, playerList.ranksView.caption.text)
+	local band = board.band
+	check("the period and the zone are greyed and deaf while it is open", band.periods.disabled == true and band.buckets.disabled == true
+		and band.periods.buttons[1].enabled == false and band.buckets.buttons[3].enabled == false)
+	Click(band.periods.buttons[3])
+	check("a greyed period clicked changes nothing", A.ns.UI.State().period == "week" and #Rows(playerList.ranksView) == #issues,
+		A.ns.UI.State().period)
+	local order = {}
+	for index, item in ipairs(rankLines) do order[index] = item.row.data.guid end
+	local same = true
+	for _, period in ipairs({ "all", "last", "week" }) do
+		for _, bucket in ipairs({ "w", "b", "all" }) do
+			A.ns.UI.SetPeriod(period)
+			A.ns.UI.SetBucket(bucket)
+			for index, item in ipairs(Rows(playerList.ranksView)) do
+				if item.row.data.guid ~= order[index] then same = false end
+			end
+			if #Rows(playerList.ranksView) ~= #order then same = false end
+		end
+	end
+	check("the same lines in the same order whatever the period and the zone", same)
+	local line = RowOf(playerList.ranksView, function(data) return data.guid == D.guid end)
+	check("a line's tooltip says the rank it holds and the one expected", line ~= nil and TipHas(line, A.ns.Ranks.Line(issue)))
+	playerList.filters.searchBox:SetText(D.name:sub(1, 4):upper())
+	local narrowed = Rows(playerList.ranksView)
+	check("the search narrows it, with the count and the clear button for the search", #narrowed >= 1 and #narrowed < #issues
+		and narrowed[1].row.data.guid == D.guid and playerList.filters.reset.shown == true
+		and playerList.filters.count.text == L.FILTER_COUNT:format(#narrowed, #issues), #narrowed)
+	Click(playerList.filters.reset)
+	check("the clear button clears the search and leaves the list open", playerList.filters.ranks == true
+		and #Rows(playerList.ranksView) == #issues and playerList.filters.reset.shown ~= true)
+	Click(playerList.filters.ranksButton)
+	check("the button again brings the ranking back, the period and the zone with it", #Rows(playerList.view) == rowsBefore
+		and playerList.filters.ranks ~= true and playerList.view.panel.shown == true and playerList.ranksView.panel.shown == false
+		and band.periods.disabled ~= true and band.buckets.disabled ~= true and band.periods.buttons[1].enabled ~= false,
+		#Rows(playerList.view))
 
 	-- The mark is a chevron (1.0.12), here in Classic: up for a rank more,
 	-- turned down for an alt above the rank of alts; on a player's row down
@@ -4341,8 +4420,8 @@ local function RanksToGive()
 		local said = lacks and B.ns.Ranks.Line(lacks)
 		check("a member with the addon and no kill or death yet, under the rank expected, falls short for who may see",
 			B.ns.Identity.MyRankIndex() == Rule(B).view.index and B.ns.Ranks.CanSee() == true and B.db().authors[short].count == 0
-			and lacks ~= nil and lacks.kind == "nomain" and lacks.have == "Prey" and lacks.want == "Scout"
-			and said == L.RANKS_ISSUE_NOMAIN:format("Tamsin Reedwater", "Prey", "Scout"), tostring(said))
+			and lacks ~= nil and lacks.kind == "main" and lacks.have == "Prey" and lacks.want == "Scout"
+			and said == L.RANKS_ISSUE_MAIN_DEFAULT:format("Tamsin Reedwater", "Prey", "Scout"), tostring(said))
 		local everywhere, after, intact, named, alone, empty = true, true, true, true, true, true
 		local seen = {}
 		for _, tabKey in ipairs(TABS) do
@@ -4428,11 +4507,9 @@ local function RanksToGive()
 			tostring(twinName) .. " / " .. tostring(namesake and namesake.data.name))
 		stated.name, stated.alias = "Tamsin Reedwater", "Willowmere"
 		B.ns.Stats.Invalidate()
-		local row
-		row, place = Row("players", "last", short)
+		local row = Row("players", "last", short)
 		local key = row and row.data.key
 		local theirList = theirBoard.tabFrames.players
-		local whole = #Rows(theirList.view)
 		-- The players that fall short, each once whatever the number of its
 		-- characters that do.
 		local function Waiting()
@@ -4443,15 +4520,17 @@ local function RanksToGive()
 			return count(once)
 		end
 		local waiting = Waiting()
+		local lines = #B.ns.Ranks.Issues()
 		local onButton = theirList.filters.ranksButton.label.text
 		Click(theirList.filters.ranksButton)
-		local still = RowOf(theirList.view, function(data) return data.key == key end)
-		check("the ranks to give keep it, at the place it has on the whole list", key ~= nil and still ~= nil and still.data.rank == place
-			and #Rows(theirList.view) < whole and theirList.filters.count.text == L.FILTER_COUNT:format(#Rows(theirList.view), whole),
-			("%s of %d"):format(tostring(still and still.data.rank), whole))
-		check("their button says how many players wait for a rank, before it is clicked: as many as it keeps", waiting >= 2
-			and onButton == L.FILTER_RANKS_COUNT:format(waiting) and #Rows(theirList.view) == waiting
-			and theirList.filters.ranksButton.label.text == onButton, ("%s, %d waiting, %d kept"):format(tostring(onButton), waiting, #Rows(theirList.view)))
+		local still = RowOf(theirList.ranksView, function(data) return data.guid == short end)
+		check("the ranks to give list it, with no kill, under the name its player chose", key ~= nil and still ~= nil
+			and still.data.playerKey == key and still.data.player == "Willowmere" and theirList.filters.count.shown ~= true,
+			tostring(still and still.data.player))
+		check("their button says how many lines the ranks to give hold, before it is clicked: as many as the list shows", lines >= 2
+			and onButton == L.FILTER_RANKS_COUNT:format(lines) and #Rows(theirList.ranksView) == lines
+			and theirList.filters.ranksButton.label.text == onButton,
+			("%s, %d lines, %d shown"):format(tostring(onButton), lines, #Rows(theirList.ranksView)))
 		Click(theirList.filters.ranksButton)
 
 		-- Under the rank the marks show from, then back at it.
@@ -4473,25 +4552,26 @@ local function RanksToGive()
 		SetRank(B.guid, 2)
 		check("back at that rank, the rows are back, and the number on the button", B.ns.Ranks.CanSee() == true
 			and Row("characters", "week", short) ~= nil and Row("players", "week", short) ~= nil
-			and theirList.filters.ranksButton.label.text == L.FILTER_RANKS_COUNT:format(waiting), tostring(theirList.filters.ranksButton.label.text))
+			and theirList.filters.ranksButton.label.text == L.FILTER_RANKS_COUNT:format(lines), tostring(theirList.filters.ranksButton.label.text))
 
 		-- Given the rank expected, it has nothing left to be listed for.
 		SetRank(short, 3)
-		check("given the rank expected, it leaves the lists until it has something to show, and the button counts one player less",
+		check("given the rank expected, it leaves the lists until it has something to show, and the button counts one line less",
 			B.ns.Ranks.Issue(short) == nil and Row("characters", "all", short) == nil and Row("players", "all", short) == nil
-			and Waiting() == waiting - 1 and theirList.filters.ranksButton.label.text == L.FILTER_RANKS_COUNT:format(waiting - 1),
+			and Waiting() == waiting - 1 and #B.ns.Ranks.Issues() == lines - 1
+			and theirList.filters.ranksButton.label.text == L.FILTER_RANKS_COUNT:format(lines - 1),
 			tostring(theirList.filters.ranksButton.label.text))
 
 		-- Two characters of one player, both under the rank expected: one
-		-- player to the button, which counts the rows it keeps.
+		-- marked row on the ranking, two lines on the button.
 		B.db().authors[fine].profile.playerKey = B.db().authors[short].profile.playerKey
 		SetRank(short, 5)
 		SetRank(fine, 5)
 		B.ns.Stats.Invalidate()
 		Row("players", "all", short)
-		check("two characters of one player that fall short are one player on the button", B.ns.Ranks.Issue(short) ~= nil
-			and B.ns.Ranks.Issue(fine) ~= nil and Waiting() == waiting and #B.ns.Ranks.Issues() > waiting and Marks(theirList) == waiting
-			and theirList.filters.ranksButton.label.text == L.FILTER_RANKS_COUNT:format(waiting),
+		check("two characters of one player that fall short: one marked row on the ranking, two lines on the button",
+			B.ns.Ranks.Issue(short) ~= nil and B.ns.Ranks.Issue(fine) ~= nil and Waiting() == waiting and Marks(theirList) == waiting
+			and #B.ns.Ranks.Issues() == lines + 1 and theirList.filters.ranksButton.label.text == L.FILTER_RANKS_COUNT:format(lines + 1),
 			("%s, %d characters"):format(tostring(theirList.filters.ranksButton.label.text), #B.ns.Ranks.Issues()))
 
 		-- The bar on its own: its name alone when nobody waits, and a button
@@ -11734,6 +11814,1153 @@ local function UnsureCap()
 	end
 end
 UnsureCap()
+end
+
+--------------------------------------------------------------------------------
+section("Kill feed: the tab made ready at login (1.0.13)")
+--------------------------------------------------------------------------------
+
+-- Since 1.0.13 the feed is on by default for every player, and a character
+-- whose feed is on, in its tab, with no such tab gets one, once: 25 s after
+-- login, when a look 10 s later still finds no window of its name, the
+-- addon writes the tab in the character's saved chat setup through the
+-- client's own setters, and the client builds it at the next load. No chat
+-- window is opened, closed or selected, and nothing reloads.
+do
+local function TabMadeReady()
+	local guild = "Ember Watch"
+	-- Logged out by the end of the section, so its own check of errors.
+	local cast = {}
+	local function Member(number, name, class, settings)
+		local saved = { settings = { look = "classic" } }
+		for key, value in pairs(settings or {}) do saved.settings[key] = value end
+		local client = NewClient({ name = name, guid = Guid(number), class = class, guild = guild, lifetime = 10, rank = 3, saved = saved,
+			tabAtLogin = true })
+		cast[#cast + 1] = client
+		return client
+	end
+	local function Lines(client)
+		local L = client.ns.L
+		return {
+			ready = L.KILLFEED_READY:format(L.KILLFEED_TAB),
+			howTo = L.KILLFEED_MAKE_TAB:format(L.KILLFEED_TAB, L.OPTIONS_KILLFEED_CREATE:format(L.KILLFEED_TAB), "General",
+				"New Window", L.KILLFEED_TAB),
+			noWindow = L.KILLFEED_NO_WINDOW:format(L.KILLFEED_TAB),
+			cannot = L.KILLFEED_CANNOT_CREATE:format(L.KILLFEED_TAB),
+			closed = L.KILLFEED_CLOSED,
+		}
+	end
+	-- The windows a client's chat setup holds under the feed's name, built
+	-- or not: the lowest, its index, and how many.
+	local function Named(client)
+		local first, index, total = nil, nil, 0
+		for at, entry in pairs(client.windows) do
+			if entry.name == client.ns.L.KILLFEED_TAB then
+				total = total + 1
+				if not index or at < index then first, index = entry, at end
+			end
+		end
+		return first, index, total
+	end
+	local function Writes(client) return client.setupWrites and #client.setupWrites or 0 end
+	-- The game runs the board's OnShow as it opens; each login builds the
+	-- board anew, on its first opening.
+	local function OpenBoard(client)
+		if not client.env.KilledBySavagesFrame then client.slash("") end
+		local board = client.env.KilledBySavagesFrame
+		board.scripts.OnShow(board)
+	end
+	local function Mine(client) return client.db().characters[client.guid] or {} end
+	local function Relogin(client, wait)
+		client.logout()
+		client.login()
+		advance(wait or 40)
+	end
+
+	-- A player of another guild who never chose: the feed on, the tab made
+	-- ready at the second look, nothing else touched.
+	local Ra = Member(921, "Rafe Corrin", "MAGE")
+	-- Window 4 not in use, its saved setup still receiving a group and a channel.
+	Ra.windows[4] = { name = "", lines = {}, groups = { "SAY" }, channels = { "General" } }
+	Ra.login()
+	local said = Lines(Ra)
+	advance(24)
+	local early = Writes(Ra)
+	check("1.0.13: a player of any guild who never chose has the feed on by default, in its tab", Ra.db().settings.killfeed == true
+		and Ra.db().settings.killfeedTab == true and Ra.db().settings.killfeedDefaulted == true and early == 0)
+	advance(9)
+	local between = Writes(Ra)
+	advance(4)
+	local made, index, many = Named(Ra)
+	local frame = index and Ra.env["ChatFrame" .. index]
+	check("no tab: at the second look the tab is written in the saved chat setup, named, docked after the last tab, shown, receiving no chat channel",
+		between == 0 and many == 1 and index == 4 and made.shown == true and made.docked == 4 and #(made.groups or {}) == 0
+		and #(made.channels or {}) == 0 and made.alpha == 0.25 and type(made.color) == "table"
+		and type(Mine(Ra).feedTabPrepared) == "number" and Mine(Ra).feedTabPending == true
+		and Ra.counter("killfeed.tabReady") == 1, ("%d %s %s"):format(many, tostring(index), tostring(made and made.docked)))
+	check("its frame waits for the next load, and no chat window was opened, closed or selected, nothing reloaded",
+		made ~= nil and made.setupOnly == true and frame ~= nil and frame:IsShown() == false and frame.isDocked == nil
+		and FeedWindow(Ra) == nil and (Ra.addonChatWrites or 0) == 0 and (Ra.reloadAsked or 0) == 0 and Ra.chatMarked ~= true)
+	check("one line says so, and the how-to is not said", CountSince(Ra, 0, said.ready) == 1 and CountSince(Ra, 0, said.howTo) == 0,
+		CountSince(Ra, 0, said.ready))
+	local since = #Ra.chat
+	-- A line of the feed (a bounty's, which takes the same way as a kill's).
+	Ra.ns.Killfeed.Say("Zaljin Darkspear, a line of the feed")
+	OpenBoard(Ra)
+	check("this session a line finds no tab: not shown, not sent to the hidden frame; the board recalls when the tab shows",
+		CountSince(Ra, since, "Zaljin Darkspear") == 0 and made ~= nil and #made.lines == 0 and CountSince(Ra, since, said.ready) == 1
+		and CountSince(Ra, since, said.howTo) == 0 and Ra.ns.Killfeed.NeedsTab() == true)
+	local writes = Writes(Ra)
+	Relogin(Ra)
+	made = FeedWindow(Ra)
+	check("at the next load the client builds the tab from its setup: the trail says it came, the tab is the feed's",
+		made ~= nil and select(2, Named(Ra)) == index and Ra.counter("killfeed.readyTabCame") == 1 and Mine(Ra).feedTabPending == nil
+		and Mine(Ra).feedTabUsed == true and Ra.ns.Killfeed.NeedsTab() == false and Writes(Ra) == writes)
+	Ra.ns.Killfeed.Say("Zaljin Darkspear, a line of the feed")
+	check("the lines land in it", made ~= nil and #made.lines == 1 and made.lines[1]:find("Zaljin Darkspear", 1, true) ~= nil,
+		made and made.lines[1])
+	-- Closed by the player: the feed goes off, as for a tab made by hand,
+	-- and the default does not turn it back on.
+	since = #Ra.chat
+	Ra.asPlayer(Ra.env.FCF_Close, made.frame)
+	Relogin(Ra, 30)
+	Relogin(Ra)
+	check("the tab made ready, closed by the player: the feed off, said once, not turned back on, no tab made ready again",
+		Ra.db().settings.killfeed == false and CountSince(Ra, since, said.closed) == 1 and Writes(Ra) == writes
+		and Ra.counter("killfeed.tabReady") == 1 and FeedWindow(Ra) == nil)
+	Ra.logout()
+
+	-- Its tab already there: nothing written, nothing said.
+	local Ti = Member(922, "Tilda Brannock", "PRIEST")
+	Ti.login()
+	advance(5)
+	Ti.asPlayer(Ti.env.FCF_OpenNewWindow, Ti.ns.L.KILLFEED_TAB, true)
+	advance(40)
+	check("with its tab there nothing is written and nothing said", Writes(Ti) == 0 and Mine(Ti).feedTabPrepared == nil
+		and CountSince(Ti, 0, said.ready) == 0 and CountSince(Ti, 0, said.howTo) == 0 and select(3, Named(Ti)) == 1)
+	Ti.logout()
+
+	-- Made by the player between the two looks.
+	local Bo = Member(923, "Bors Wendell", "WARRIOR")
+	Bo.login()
+	advance(28)
+	Bo.asPlayer(Bo.env.FCF_OpenNewWindow, Bo.ns.L.KILLFEED_TAB, true)
+	advance(12)
+	check("a tab made by the player between the two looks: nothing written, the attempt not spent", Writes(Bo) == 0
+		and Mine(Bo).feedTabPrepared == nil and select(3, Named(Bo)) == 1)
+	Bo.logout()
+
+	-- In combat, in an instance, under the chat lockdown: nothing this
+	-- session, the reminder instead; made ready at a later login.
+	local function Restricted(number, name, class, set, unset, label, at)
+		local client = Member(number, name, class)
+		client.login()
+		if at then advance(at) end
+		set(client.state)
+		advance(at and 40 - at or 40)
+		local held = Writes(client) == 0 and Mine(client).feedTabPrepared == nil and CountSince(client, 0, said.howTo) == 1
+			and CountSince(client, 0, said.ready) == 0
+		unset(client.state)
+		Relogin(client)
+		check(label, held and select(3, Named(client)) == 1 and client.counter("killfeed.tabReady") == 1,
+			("%s %d"):format(tostring(held), select(3, Named(client))))
+		client.logout()
+	end
+	Restricted(924, "Cora Vell", "ROGUE", function(st) st.combat = true end, function(st) st.combat = false end,
+		"in combat at login: nothing written, the reminder; made ready at the next login")
+	Restricted(925, "Corin Vell", "HUNTER", function(st) st.combat = true end, function(st) st.combat = false end,
+		"in combat at the second look only: nothing written, the reminder; made ready at the next login", 30)
+	Restricted(926, "Iona Marsh", "DRUID", function(st) st.bucket = "instance" end, function(st) st.bucket = "world" end,
+		"in an instance: nothing written, the reminder; made ready at the next login")
+	Restricted(927, "Lukas Fenn", "PALADIN", function(st) st.chatLocked = true end, function(st) st.chatLocked = false end,
+		"under the chat lockdown: nothing written, the reminder; made ready at the next login")
+
+	-- Every chat window in use: said, the attempt spent, no second one.
+	local Fu = Member(928, "Fulk Arden", "WARLOCK")
+	Fu.login()
+	advance(5)
+	local others = {}
+	for number = 4, 10 do others[#others + 1] = Fu.asPlayer(Fu.env.FCF_OpenNewWindow, "Other " .. number, true) end
+	advance(40)
+	local spent = Writes(Fu) == 0 and CountSince(Fu, 0, said.noWindow) == 1 and type(Mine(Fu).feedTabPrepared) == "number"
+		and Fu.counter("killfeed.readyNoWindow") == 1
+	Fu.asPlayer(Fu.env.FCF_Close, others[1])
+	since = #Fu.chat
+	Relogin(Fu)
+	check("every chat window in use: said, nothing written, the attempt spent; one free at the next login, no second try, the reminder",
+		spent and Writes(Fu) == 0 and Fu.counter("killfeed.readyNoWindow") == 1 and CountSince(Fu, since, said.howTo) == 1
+		and CountSince(Fu, since, said.noWindow) == 0)
+	Fu.logout()
+
+	-- A setter refusing: said, counted, the attempt spent; the next login
+	-- says the tab did not come, and tries nothing more.
+	local Br = Member(929, "Bran Tolly", "MAGE")
+	Br.chatSetupBroken = "SetChatWindowDocked"
+	Br.login()
+	advance(40)
+	local failed = Br.counter("killfeed.readyFailed") == 1 and CountSince(Br, 0, said.cannot) == 1
+		and type(Mine(Br).feedTabPrepared) == "number" and CountSince(Br, 0, said.ready) == 0
+	since = #Br.chat
+	OpenBoard(Br)
+	local recalled = CountSince(Br, since, said.howTo) == 1
+	Br.chatSetupBroken = nil
+	writes = Writes(Br)
+	since = #Br.chat
+	Relogin(Br)
+	check("a setter refusing: said and counted, the board gives the how-to; at the next login the trail says no tab came, no second try",
+		failed and recalled and Br.counter("killfeed.readyTabMissing") == 1 and Writes(Br) == writes
+		and Br.counter("killfeed.readyFailed") == 1 and CountSince(Br, since, said.howTo) == 1, ("%s %s"):format(tostring(failed), tostring(recalled)))
+	-- The Options button then: the half-written setup is taken back and the
+	-- tab opened as before, one tab only.
+	Br.ns.Killfeed.CreateTab()
+	Relogin(Br, 30)
+	check("the Options button after that: one tab of its name, built", FeedWindow(Br) ~= nil and select(3, Named(Br)) == 1
+		and (Br.reloadAsked or 0) == 1)
+	Br.logout()
+
+	-- Stopped after the dock position, before shown; a lower window freed by
+	-- the player; then the Options button: the half-written setup is taken
+	-- back, so the next load builds one tab, the one the button opened.
+	local Bw = Member(945, "Bryce Wold", "ROGUE")
+	Bw.login()
+	advance(5)
+	local lower = Bw.asPlayer(Bw.env.FCF_OpenNewWindow, "Other", true)
+	Bw.chatSetupBroken = "SetChatWindowShown"
+	advance(40)
+	local halfWay, at = Named(Bw)
+	local stopped = halfWay ~= nil and at == 5 and halfWay.docked ~= nil and halfWay.shown ~= true and Bw.counter("killfeed.readyFailed") == 1
+	Bw.chatSetupBroken = nil
+	Bw.asPlayer(Bw.env.FCF_Close, lower)
+	Bw.ns.Killfeed.CreateTab()
+	Relogin(Bw, 30)
+	local built = 0
+	for _, entry in pairs(Bw.windows) do
+		if entry.name == Bw.ns.L.KILLFEED_TAB and (entry.shown or entry.docked) then built = built + 1 end
+	end
+	check("stopped half-way, a lower window freed, then the Options button: one tab of its name at the next load",
+		stopped and built == 1 and FeedWindow(Bw) ~= nil and (Bw.reloadAsked or 0) == 1, ("%s %d"):format(tostring(stopped), built))
+	Bw.logout()
+
+	-- The Options button in the session the tab was made ready: the reload
+	-- alone, no chat window opened.
+	local Bu = Member(930, "Bea Lorne", "PRIEST")
+	Bu.login()
+	advance(40)
+	local ready = select(3, Named(Bu)) == 1
+	local ok = Bu.ns.Killfeed.CreateTab()
+	check("the Options button after the tab was made ready: the interface reloads, no chat window opened, no second tab",
+		ready and ok == true and (Bu.reloadAsked or 0) == 1 and (Bu.addonChatWrites or 0) == 0 and select(3, Named(Bu)) == 1
+		and Bu.counter("killfeed.readyReloaded") == 1)
+	Relogin(Bu, 30)
+	check("after that reload the tab is there, built", FeedWindow(Bu) ~= nil and select(3, Named(Bu)) == 1)
+	Bu.logout()
+
+	-- Unticked, or sent to the main chat, in the session the tab was made
+	-- ready: its setup taken back, no tab at the next load.
+	local Un = Member(931, "Una Halloway", "ROGUE")
+	Un.login()
+	advance(40)
+	made = Named(Un)
+	Tick(Un, false)
+	local taken = made ~= nil and made.shown == false and made.docked == nil and Un.db().settings.killfeedChosen == true
+		and Un.counter("killfeed.readyTakenBack") == 1
+	writes = Writes(Un)
+	Relogin(Un)
+	check("unticked in the session it was made ready: its setup taken back, no tab at the next load, nothing written again",
+		taken and FeedWindow(Un) == nil and Un.db().settings.killfeed == false and Writes(Un) == writes, tostring(taken))
+	Un.logout()
+	local Ma = Member(932, "Mael Dorran", "SHAMAN")
+	Ma.login()
+	advance(40)
+	made = Named(Ma)
+	Ma.ns.Killfeed.SetTab(false)
+	Relogin(Ma)
+	check("sent to the main chat in that session: its setup taken back, no tab at the next load", made ~= nil and made.shown == false
+		and made.docked == nil and FeedWindow(Ma) == nil and Ma.db().settings.killfeedTab == false and Ma.counter("killfeed.tabReady") == 1)
+	Ma.logout()
+
+	-- A window still named after the feed, closed; a client that will not
+	-- describe its chat windows: the tab is not missing beyond doubt.
+	local Cl = Member(933, "Cleo Varn", "DRUID")
+	Cl.login()
+	advance(5)
+	Cl.asPlayer(Cl.env.FCF_Close, (Cl.asPlayer(Cl.env.FCF_OpenNewWindow, Cl.ns.L.KILLFEED_TAB, true)))
+	advance(40)
+	check("a closed window still named after the feed: nothing written, the reminder", Writes(Cl) == 0
+		and Mine(Cl).feedTabPrepared == nil and CountSince(Cl, 0, said.howTo) == 1)
+	Cl.logout()
+	local Ub = Member(934, "Ulric Penn", "WARRIOR")
+	Ub.chatInfoBroken = true
+	Ub.login()
+	advance(40)
+	check("chat windows that cannot be read: nothing written, the looks stop at their names", Writes(Ub) == 0
+		and Mine(Ub).feedTabPrepared == nil and Ub.counter("killfeed.readyUnreadable") == 0)
+	Ub.chatInfoBroken = nil
+	Ub.logout()
+
+	-- A window whose state the client keeps to itself, in its saved setup or
+	-- on its frame: nothing written and nothing spent, the reminder; made
+	-- ready at a later login, once it can be read.
+	local function Unreadable(number, name, class, label, hide, show, planned)
+		local client = Member(number, name, class)
+		client.login()
+		advance(5)
+		local other = client.asPlayer(client.env.FCF_OpenNewWindow, "Other", true)
+		hide(client, other)
+		advance(40)
+		local held = Writes(client) == 0 and Mine(client).feedTabPrepared == nil and CountSince(client, 0, said.howTo) == 1
+			and CountSince(client, 0, said.noWindow) == 0 and client.counter("killfeed.readyUnreadable") == planned
+		show(client, other)
+		Relogin(client)
+		local _, where, total = Named(client)
+		check(label, held and total == 1 and where == 5 and client.counter("killfeed.tabReady") == 1, tostring(held))
+		client.logout()
+	end
+	Unreadable(946, "Orla Swift", "MAGE", "a window shown or not, the client will not say: nothing written, nothing spent; made ready at a later login",
+		function(client) client.chatInfoSecret = "shown" end, function(client) client.chatInfoSecret = nil end, 1)
+	Unreadable(947, "Oswin Pell", "PRIEST", "a frame docked or not, the client will not say: nothing written, nothing spent; made ready at a later login",
+		function(client) client.windows[4].frameDocked = SECRET end, function(client) client.windows[4].frameDocked = nil end, 1)
+	Unreadable(949, "Odile Brann", "DRUID", "a window's name kept secret: not missing beyond doubt, nothing written; made ready at a later login",
+		function(client) client.chatInfoSecret = "name" end, function(client) client.chatInfoSecret = nil end, 0)
+
+	-- One of the client's setters missing: nothing written, nothing spent.
+	local Sm = Member(950, "Sabine Moor", "HUNTER")
+	Sm.login()
+	Sm.env.SetChatWindowShown = nil
+	advance(40)
+	local missing = Writes(Sm) == 0 and Mine(Sm).feedTabPrepared == nil and CountSince(Sm, 0, said.howTo) == 1
+	Relogin(Sm)
+	check("a setter missing from the client: nothing written, nothing spent, the reminder; made ready once it is there",
+		missing and select(3, Named(Sm)) == 1 and Sm.counter("killfeed.tabReady") == 1, tostring(missing))
+	Sm.logout()
+
+	-- The client sets its chat windows up again and again: the looks wait a
+	-- minute at most, then the reminder, nothing written.
+	local Fl = Member(951, "Flint Rowe", "ROGUE")
+	Fl.login()
+	for _ = 1, 30 do
+		advance(5)
+		Fl.fire("UPDATE_CHAT_WINDOWS")
+	end
+	check("chat windows set up again and again: the looks give up after a minute, the reminder, nothing written, nothing spent",
+		Writes(Fl) == 0 and Mine(Fl).feedTabPrepared == nil and CountSince(Fl, 0, said.howTo) == 1)
+	Fl.logout()
+
+	-- A window the player uses, its saved setup behind its frame: the frame
+	-- says it is taken.
+	local St = Member(948, "Stellan Moor", "WARRIOR")
+	St.login()
+	advance(5)
+	St.asPlayer(St.env.FCF_OpenNewWindow, "Other", true)
+	St.chatInfoStale = true
+	advance(40)
+	St.chatInfoStale = nil
+	index = select(2, Named(St))
+	check("a window in use whose saved setup lags behind its frame is not taken: the next one is", index == 5
+		and St.windows[4].name == "Other" and St.windows[4].shown == true, tostring(index))
+	St.logout()
+
+	-- The client sets its chat windows up again shortly before the first
+	-- look: the looks wait for it to be done, then the tab is made ready.
+	local Se = Member(935, "Seren Aldous", "MAGE")
+	Se.login()
+	advance(20)
+	Se.fire("UPDATE_CHAT_WINDOWS")
+	advance(20)
+	local waited = Writes(Se) == 0
+	advance(8)
+	check("chat windows set up again just before: the looks wait, then the tab is made ready", waited and select(3, Named(Se)) == 1)
+	Se.logout()
+
+	-- The client's own windows are never written, even one closed; the
+	-- dock position is never the General tab's.
+	local Vo = Member(936, "Vala Crest", "PALADIN")
+	Vo.voiceClosed = true
+	Vo.login()
+	advance(40)
+	made, index = Named(Vo)
+	check("the voice window closed: the tab goes to the first window past the client's own", index == 4 and made.docked == 3
+		and Vo.counter("killfeed.readyFailed") == 0, tostring(index))
+	Vo.logout()
+	local Nd = Member(937, "Noll Darby", "HUNTER")
+	Nd.chatInfoUndocked = true
+	Nd.login()
+	advance(40)
+	made, index = Named(Nd)
+	check("no window says a dock position: the tab takes the second, never the General tab's", index == 4 and made.docked == 2,
+		tostring(made and made.docked))
+	Nd.logout()
+
+	-- A tab the lines went to, missing at login: while it is in doubt
+	-- nothing is made ready; at a later login, once it is gone, it is.
+	local Do = Member(938, "Dora Quill", "SHAMAN")
+	Do.login()
+	advance(5)
+	Do.asPlayer(Do.env.FCF_OpenNewWindow, Do.ns.L.KILLFEED_TAB, true)
+	Do.ns.Killfeed.Say("a line of the feed")
+	made = FeedWindow(Do)
+	Do.logout()
+	made.name = "Renamed"
+	Do.login()
+	advance(40)
+	local inDoubt = Writes(Do) == 0 and Mine(Do).feedTabPrepared == nil
+	advance(60)
+	Relogin(Do)
+	check("a tab the lines went to, renamed: nothing made ready while in doubt; at the next login a new one is",
+		inDoubt and Do.counter("killfeed.tabGone") == 1 and Do.counter("killfeed.tabReady") == 1 and select(3, Named(Do)) == 1,
+		tostring(inDoubt))
+	Do.logout()
+
+	-- Two characters of one account: each gets its own, once.
+	local Ac1 = Member(939, "Ansel Varro", "WARRIOR")
+	Ac1.login()
+	advance(40)
+	Ac1.logout()
+	local Ac2 = NewClient({ name = "Anwen Varro", guid = Guid(940), class = "PRIEST", guild = guild, lifetime = 10, rank = 3,
+		saved = Mock.Roundtrip(Ac1.saved), tabAtLogin = true })
+	cast[#cast + 1] = Ac2
+	Ac2.login()
+	advance(40)
+	check("two characters of one account: each gets its own tab made ready, once", select(3, Named(Ac1)) == 1
+		and select(3, Named(Ac2)) == 1 and type(Mine(Ac2).feedTabPrepared) == "number"
+		and type(Ac2.db().characters[Ac1.guid].feedTabPrepared) == "number" and Ac2.counter("killfeed.tabReady") == 2)
+	Ac2.logout()
+
+	-- The default turns the feed on once, for players who never chose.
+	local function Default(number, name, settings)
+		local client = Member(number, name, "MAGE", settings)
+		client.login()
+		advance(40)
+		local result = { on = client.db().settings.killfeed, tab = client.db().settings.killfeedTab, writes = Writes(client) }
+		client.logout()
+		return result
+	end
+	local never = Default(941, "Nell Abbot", { killfeed = false })
+	local chose = Default(942, "Ned Abbot", { killfeed = false, killfeedChosen = true })
+	local closed = Default(943, "Nia Abbot", { killfeed = false, killfeedDefaulted = true })
+	local main = Default(944, "Noe Abbot", { killfeed = true, killfeedTab = false, killfeedChosen = true })
+	check("the default: on for a player who never chose, kept off when unticked or when its tab was closed, the main chat kept",
+		never.on == true and never.writes > 0 and chose.on == false and chose.writes == 0 and closed.on == false
+		and closed.writes == 0 and main.on == true and main.tab == false and main.writes == 0,
+		("%s %s %s %s"):format(tostring(never.on), tostring(chose.on), tostring(closed.on), tostring(main.tab)))
+
+	local faulty, first = 0, nil
+	for _, client in ipairs(cast) do
+		local errors = client.db().errors or {}
+		if #errors > 0 then
+			faulty = faulty + 1
+			first = first or (tostring(errors[1].where) .. ": " .. tostring(errors[1].message))
+		end
+	end
+	check("no error recorded on any of these characters", #cast > 20 and faulty == 0, first)
+end
+TabMadeReady()
+end
+
+--------------------------------------------------------------------------------
+section("A main by default, for the ranks to give and the boards (1.0.13)")
+--------------------------------------------------------------------------------
+
+-- Until 1.0.13 a player who named no main had none: the ranks to give
+-- guessed nothing (an alt could keep the rank of mains, nothing said), and
+-- the boards named the player after its character with the most kills
+-- ever. Since then, named none, a main by default: among its characters
+-- not at the rank of alts, one at the rank expected of a main or above,
+-- else any of them; of those the first to start recording (its journal's
+-- first line), those with nothing held of it after them, then by guid.
+-- The ranks, the boards, the Me tab and the list of outdated addons read
+-- that one answer (Stats.Mains), made again whenever what it reads
+-- changes. The guild's ranks here: Warlord 0 (Vesna, who sets the rule and
+-- reads), Herald 1 (Wren, an officer who reads too), Blade 2, Scout 3 the
+-- rank of mains, Squire 4 the rank of alts, Prey 5 under it.
+do
+local function MainsByDefault()
+	local guild = "Thornmere"
+	local base = Mock.Server() - 2 * 24 * 3600
+	local cast = {}
+	local function Member(number, name, class, tag, rank)
+		local client = NewClient({ name = name, guid = Guid(number), class = class, guild = guild, lifetime = 10, rank = rank,
+			battleTag = tag })
+		client.version = "0.1.19"
+		cast[#cast + 1] = client
+		return client
+	end
+	local Vesna = Member(1101, "Vesna Coldbrook", "PALADIN", "Vesna#7101", 0)    -- sets the rule, reads
+	local VesnaAlt = Member(1102, "Vesna Thorn", "MAGE", "Vesna#7101", 5)        -- her alt, recorded first
+	local Wren = Member(1103, "Wren Halloway", "PRIEST", "Wren#7103", 1)         -- an officer, reads too
+	local MiraFirst = Member(1104, "Mira Ashgrove", "ROGUE", "Mira#7104", 5)     -- recorded first, at Prey
+	local MiraMain = Member(1105, "Mira Dunlow", "HUNTER", "Mira#7104", 3)       -- at the rank of mains
+
+	-- The guild's players that never log in here, as the sync leaves them
+	-- with an officer: a profile, and a journal whose lines are dated by
+	-- times (from base), from seq from (1 unless said); nothing held for an
+	-- empty list. key: their player.
+	local others = {
+		-- 1. As met in the guild (12/12/2026): no main named, the first
+		-- character at Prey with the most kills ever, another at the rank
+		-- of mains, one more at Prey.
+		{ key = "galen", number = 1111, name = "Galen Brisk", class = "WARRIOR", rank = 5, times = { 100, 110, 120, 130, 140, 150 } },
+		{ key = "galen", number = 1112, name = "Galen Hart", class = "PRIEST", rank = 3, times = { 300, 310 } },
+		{ key = "galen", number = 1113, name = "Galen Moss", class = "DRUID", rank = 5, times = { 500 } },
+		-- 2. Nobody at the rank of mains: three at Prey, the first to
+		-- record last by guid.
+		{ key = "prue", number = 1116, name = "Prue Fallow", class = "MAGE", rank = 5, times = { 200 } },
+		{ key = "prue", number = 1115, name = "Prue Linden", class = "ROGUE", rank = 5, times = { 400 } },
+		{ key = "prue", number = 1114, name = "Prue Sallow", class = "HUNTER", rank = 5, times = { 600 } },
+		-- 3. The first character at the rank of alts, another at Prey.
+		{ key = "esme", number = 1117, name = "Esme Quill", class = "MAGE", rank = 4, times = { 50 } },
+		{ key = "esme", number = 1118, name = "Esme Rook", class = "PALADIN", rank = 5, times = { 700 } },
+		-- 4. Two at the rank of mains, the first to record last by guid.
+		{ key = "soren", number = 1120, name = "Soren Wexley", class = "WARRIOR", rank = 3, times = { 150 } },
+		{ key = "soren", number = 1119, name = "Soren Wick", class = "WARLOCK", rank = 3, times = { 250 } },
+		-- 5. Every character at the rank of alts.
+		{ key = "rhea", number = 1121, name = "Rhea Corr", class = "PRIEST", rank = 4, times = { 120 } },
+		{ key = "rhea", number = 1122, name = "Rhea Dunn", class = "ROGUE", rank = 4, times = { 220 } },
+		-- 6. The case of 1., its Prey named main by the character that
+		-- stated its profile last (at, from base); the one before named
+		-- none, the first is an older version that says nothing.
+		{ key = "dara", number = 1123, name = "Dara Brisk", class = "WARRIOR", rank = 5, times = { 100, 110, 120 }, main = 1123, at = 30 },
+		{ key = "dara", number = 1124, name = "Dara Hart", class = "PRIEST", rank = 3, times = { 300 }, main = false, at = 20 },
+		{ key = "dara", number = 1125, name = "Dara Moss", class = "DRUID", rank = 5, times = { 500 }, at = 10 },
+		-- 7. One character each, at Prey and at the rank of mains.
+		{ key = "tobin", number = 1126, name = "Tobin Ash", class = "HUNTER", rank = 5, times = { 800 } },
+		{ key = "ulla", number = 1127, name = "Ulla Penn", class = "MAGE", rank = 3, times = { 820 } },
+		-- 9. Nothing held of a journal: two characters with no line, one
+		-- with lines; a player with no line at all, listed against the
+		-- order of its guids.
+		{ key = "ash", number = 1128, name = "Ash Mallory", class = "ROGUE", rank = 5, times = {} },
+		{ key = "ash", number = 1129, name = "Ash Norwood", class = "MAGE", rank = 5, times = {} },
+		{ key = "ash", number = 1130, name = "Ash Pryor", class = "WARRIOR", rank = 5, times = { 900 } },
+		{ key = "odran", number = 1132, name = "Odran Kestrel", class = "PALADIN", rank = 5, times = {} },
+		{ key = "odran", number = 1131, name = "Odran Larch", class = "HUNTER", rank = 5, times = {} },
+		-- What comes later: a first page into nothing held, a first page
+		-- under the newer pages held (they come first), a first line live.
+		{ key = "cole", number = 1133, name = "Cole Hadley", class = "PRIEST", rank = 5, times = {} },
+		{ key = "cole", number = 1134, name = "Cole Imber", class = "ROGUE", rank = 5, times = { 850 } },
+		{ key = "dove", number = 1135, name = "Dove Jarrow", class = "MAGE", rank = 5, from = 201, times = { 1000, 1010, 1020 } },
+		{ key = "dove", number = 1136, name = "Dove Keel", class = "WARLOCK", rank = 5, times = { 860 } },
+		{ key = "ewan", number = 1137, name = "Ewan Lisle", class = "HUNTER", rank = 5, times = {} },
+		{ key = "ewan", number = 1138, name = "Ewan Marsh", class = "DRUID", rank = 5, times = {} },
+	}
+	local rosterBefore = Mock.GuildRoster()
+	local roster = Mock.GuildRoster()
+	for _, client in ipairs(cast) do roster[#roster + 1] = { guid = client.guid, rank = client.state.rank } end
+	for _, entry in ipairs(others) do
+		Mock.AddPlayer(Guid(entry.number), { name = entry.name, class = entry.class, race = "Human", faction = "Alliance", guild = guild })
+		roster[#roster + 1] = { guid = Guid(entry.number), rank = entry.rank }
+	end
+	Mock.SetGuildRoster(roster)
+
+	local function GuidOf(name)
+		for _, entry in ipairs(others) do
+			if entry.name == name then return Guid(entry.number) end
+		end
+		for _, client in ipairs(cast) do
+			if client.name == name then return client.guid end
+		end
+		return nil
+	end
+	-- What a reader's ranks say of a character, "-" for nothing.
+	local function Said(client, name)
+		local issue = client.ns.Ranks.Issue(GuidOf(name))
+		return issue and client.ns.Ranks.Line(issue) or "-"
+	end
+	-- The main of a character's player for a reader: its name, whether its
+	-- player named it, whether every character is at the rank of alts.
+	local function MainOf(client, name)
+		local key = client.ns.Stats.AuthorInfo(GuidOf(name)).playerKey
+		local main = key and client.ns.Stats.Mains()[key]
+		if not main then return nil end
+		return client.ns.Stats.AuthorInfo(main.guid).name, main.named, main.alts == true
+	end
+	-- The row of a character's player on a reader's board, with everyone.
+	local function Board(client, name)
+		for _, row in ipairs(client.ns.Stats.Players("all", "all", true)) do
+			for _, character in ipairs(row.characters) do
+				if character.guid == GuidOf(name) then return row end
+			end
+		end
+		return {}
+	end
+	local function SetRank(guid, rank)
+		for _, entry in ipairs(roster) do
+			if entry.guid == guid then entry.rank = rank end
+		end
+		for _, client in ipairs(cast) do
+			if client.guid == guid then client.state.rank = rank end
+		end
+		Mock.SetGuildRoster(roster)
+		RefreshRosters()
+	end
+	local function Line(client, seq, t)
+		return client.ns.Records.Encode({ type = "K", seq = seq, t = t, bucket = "w", how = "unk", lifeHK = 1000 + seq, guild = guild })
+	end
+	-- One of them as a reader comes to hold it: its profile, then its
+	-- lines, each told as the sync tells them.
+	local function Hold(client, entry)
+		local guid = Guid(entry.number)
+		local author = client.ns.Records.Author(guid)
+		local main
+		if entry.main == false then
+			main = false
+		elseif entry.main then
+			main = client.ns.Util.Tail(Guid(entry.main))
+		end
+		author.profile = { name = entry.name, class = entry.class, race = "Human", playerKey = Mock.Fnv("KBS:" .. entry.key),
+			level = 60, baselineHK = 0, lifeHK = 0, main = main, version = "0.1.16" }
+		author.profileVerified = true
+		author.profileAt = base + (entry.at or 0)
+		client.ns.Fire("ProfileChanged", guid)
+		local seqs = {}
+		for index, offset in ipairs(entry.times) do
+			local seq = (entry.from or 1) + index - 1
+			client.ns.Records.Store(guid, seq, Line(client, seq, base + offset), "page")
+			seqs[#seqs + 1] = seq
+		end
+		if #seqs > 0 then client.ns.Fire("JournalChanged", guid, seqs) end
+	end
+
+	-- Vesna's alt hunts first, with Wren around; then Mira's first
+	-- character, then her other one; Vesna last.
+	Wren.login()
+	VesnaAlt.login()
+	advance(30)
+	GainHK(Wren)
+	GainHK(VesnaAlt)
+	advance(10)
+	VesnaAlt.logout()
+	advance(5)
+	MiraFirst.login()
+	advance(30)
+	GainHK(MiraFirst)
+	advance(10)
+	MiraFirst.logout()
+	advance(5)
+	MiraMain.login()
+	advance(30)
+	GainHK(MiraMain)
+	advance(10)
+	Vesna.login()
+	advance(30)
+	GainHK(Vesna)
+	advance(120)
+	local L = Vesna.ns.L
+	local held = true
+	for _, client in ipairs(cast) do
+		local author = Vesna.db().authors[client.guid]
+		if client ~= Wren and not (author and author.profile and (author.head or 0) >= 1) then held = false end
+	end
+	check("the guild's journals came to Vesna, those of the characters logged out before her too", held)
+	Vesna.ns.Ranks.Set(3, 4, 1)
+	advance(5)
+	check("the rule is set: Scout for mains, Squire for alts, seen from Herald", Wren.db().rules[guild] ~= nil
+		and Wren.db().rules[guild].expected.index == 3 and Wren.db().rules[guild].reroll.index == 4
+		and Vesna.ns.Ranks.CanSee() == true and Wren.ns.Ranks.CanSee() == true)
+	for _, entry in ipairs(others) do Hold(Vesna, entry) end
+	for index = #others, 1, -1 do Hold(Wren, others[index]) end
+
+	-- The cases, as Vesna reads them.
+	local first = Vesna.ns.Ranks.Issue(GuidOf("Galen Brisk"))
+	check("1. no main named, one at the rank of mains: it is the main by default; the others are alts, to bring to the rank of alts",
+		MainOf(Vesna, "Galen Brisk") == "Galen Hart" and Said(Vesna, "Galen Hart") == "-" and first ~= nil and first.down == false
+		and Said(Vesna, "Galen Brisk") == L.RANKS_ISSUE_REROLL_DEFAULT:format("Galen Brisk", "Prey", "Squire", "Galen Hart")
+		and Said(Vesna, "Galen Moss") == L.RANKS_ISSUE_REROLL_DEFAULT:format("Galen Moss", "Prey", "Squire", "Galen Hart"),
+		Said(Vesna, "Galen Brisk"))
+	check("1. the board names the player after it, not after its first character with the most kills ever",
+		Board(Vesna, "Galen Brisk").name == "Galen Hart" and Board(Vesna, "Galen Brisk").mainGuid == GuidOf("Galen Hart")
+		and Board(Vesna, "Galen Brisk").mainDeclared == false and Vesna.ns.Stats.Character(GuidOf("Galen Brisk"), "all", "all").kills == 6,
+		Board(Vesna, "Galen Brisk").name)
+	check("2. nobody at the rank of mains: the first to record is the main by default, to bring up to it; the others alts",
+		Said(Vesna, "Prue Fallow") == L.RANKS_ISSUE_MAIN_DEFAULT:format("Prue Fallow", "Prey", "Scout")
+		and Said(Vesna, "Prue Linden") == L.RANKS_ISSUE_REROLL_DEFAULT:format("Prue Linden", "Prey", "Squire", "Prue Fallow")
+		and Said(Vesna, "Prue Sallow") == L.RANKS_ISSUE_REROLL_DEFAULT:format("Prue Sallow", "Prey", "Squire", "Prue Fallow")
+		and Board(Vesna, "Prue Linden").name == "Prue Fallow", Said(Vesna, "Prue Fallow"))
+	check("3. the first to record holds the rank of alts: no main; the other one is, to bring up; the alt is where it should be",
+		MainOf(Vesna, "Esme Quill") == "Esme Rook" and Said(Vesna, "Esme Quill") == "-"
+		and Said(Vesna, "Esme Rook") == L.RANKS_ISSUE_MAIN_DEFAULT:format("Esme Rook", "Prey", "Scout")
+		and Board(Vesna, "Esme Quill").name == "Esme Rook", Said(Vesna, "Esme Rook"))
+	local fourth = Vesna.ns.Ranks.Issue(GuidOf("Soren Wick"))
+	check("4. two at the rank of mains, none named: the first to record stays main, the other goes down to the rank of alts",
+		MainOf(Vesna, "Soren Wick") == "Soren Wexley" and Said(Vesna, "Soren Wexley") == "-" and fourth ~= nil and fourth.down == true
+		and Said(Vesna, "Soren Wick") == L.RANKS_ISSUE_REROLL_DEFAULT:format("Soren Wick", "Scout", "Squire", "Soren Wexley"),
+		Said(Vesna, "Soren Wick"))
+	local fifthName, fifthNamed, fifthAlts = MainOf(Vesna, "Rhea Corr")
+	check("5. every character at the rank of alts: no main, as before 1.0.13; each falls short of the rank of mains",
+		fifthAlts == true and fifthNamed == false and Said(Vesna, "Rhea Corr") == L.RANKS_ISSUE_NOMAIN:format("Rhea Corr", "Squire", "Scout")
+		and Said(Vesna, "Rhea Dunn") == L.RANKS_ISSUE_NOMAIN:format("Rhea Dunn", "Squire", "Scout"), Said(Vesna, "Rhea Corr"))
+	check("5. the board still names the player after the first of them to record", fifthName == "Rhea Corr"
+		and Board(Vesna, "Rhea Dunn").name == "Rhea Corr" and Board(Vesna, "Rhea Dunn").mainDeclared == false)
+	local sixth = Vesna.ns.Ranks.Issue(GuidOf("Dara Hart"))
+	check("6. a main named, as before: held to the rank of mains, every other character to the rank of alts",
+		MainOf(Vesna, "Dara Hart") == "Dara Brisk" and select(2, MainOf(Vesna, "Dara Hart")) == true
+		and Said(Vesna, "Dara Brisk") == L.RANKS_ISSUE_MAIN:format("Dara Brisk", "Prey", "Scout")
+		and Said(Vesna, "Dara Hart") == L.RANKS_ISSUE_REROLL:format("Dara Hart", "Scout", "Squire") and sixth.down == true
+		and Said(Vesna, "Dara Moss") == L.RANKS_ISSUE_REROLL:format("Dara Moss", "Prey", "Squire")
+		and Board(Vesna, "Dara Moss").name == "Dara Brisk" and Board(Vesna, "Dara Moss").mainDeclared == true, Said(Vesna, "Dara Brisk"))
+	check("7. one character: at Prey it is its main by default, to bring up; at the rank of mains nothing is said",
+		Said(Vesna, "Tobin Ash") == L.RANKS_ISSUE_MAIN_DEFAULT:format("Tobin Ash", "Prey", "Scout") and Said(Vesna, "Ulla Penn") == "-"
+		and Board(Vesna, "Tobin Ash").name == "Tobin Ash", Said(Vesna, "Tobin Ash"))
+	check("9. nothing held of a journal: the characters with lines first, the first line held first, then by guid",
+		MainOf(Vesna, "Ash Mallory") == "Ash Pryor" and MainOf(Vesna, "Odran Kestrel") == "Odran Larch"
+		and Said(Vesna, "Odran Larch") == L.RANKS_ISSUE_MAIN_DEFAULT:format("Odran Larch", "Prey", "Scout")
+		and Said(Vesna, "Odran Kestrel") == L.RANKS_ISSUE_REROLL_DEFAULT:format("Odran Kestrel", "Prey", "Squire", "Odran Larch")
+		and MainOf(Vesna, "Dove Jarrow") == "Dove Keel" and MainOf(Vesna, "Cole Hadley") == "Cole Imber"
+		and MainOf(Vesna, "Ewan Marsh") == "Ewan Lisle", tostring(MainOf(Vesna, "Odran Kestrel")))
+	-- The same answers on another officer that took the journals in the
+	-- other order, and here with the roster read the other way round.
+	local function Answers(client)
+		local list = {}
+		for key, main in pairs(client.ns.Stats.Mains()) do
+			list[#list + 1] = ("%s=%s/%s/%s"):format(key, main.guid, tostring(main.named), tostring(main.alts))
+		end
+		table.sort(list)
+		return table.concat(list, " "), #list
+	end
+	local here, playerCount = Answers(Vesna)
+	local there, playerCountThere = Answers(Wren)
+	check("9. another officer that took the journals in the other order has the same mains", there == here and playerCount == 16,
+		("%d here, %d there"):format(playerCount, playerCountThere))
+	local function Traversal(client)
+		local tails = {}
+		for tail in pairs(client.ns.Identity.roster.byTail) do tails[#tails + 1] = tail end
+		return table.concat(tails, ",")
+	end
+	-- The roster as another client may read it (its order follows the
+	-- guild panel's sort): the same members, gone through in other orders.
+	-- A table's order follows its size and its keys' hashes, so one table
+	-- may keep the order of another: twelve are tried, filled in other
+	-- orders and sized otherwise; at least one order must differ.
+	local traversed = Traversal(Vesna)
+	local read = Vesna.ns.Identity.roster
+	local kept = read.byTail
+	local tails = {}
+	for tail in pairs(kept) do tails[#tails + 1] = tail end
+	local orders, agreed = { [traversed] = true }, true
+	for attempt = 1, 12 do
+		local other = {}
+		for index = 1, attempt * 25 do other["pad" .. index] = true end
+		for step = 0, #tails - 1 do
+			local tail = tails[#tails - (step + attempt) % #tails]
+			other[tail] = kept[tail]
+		end
+		for index = 1, attempt * 25 do other["pad" .. index] = nil end
+		read.byTail = other
+		Vesna.ns.Stats.Invalidate()
+		orders[Traversal(Vesna)] = true
+		if Answers(Vesna) ~= here then agreed = false end
+	end
+	read.byTail = kept
+	Vesna.ns.Stats.Invalidate()
+	check("9. the roster gone through in other orders, the mains made again: the same", count(orders) >= 2 and agreed,
+		("%d orders, the same mains: %s"):format(count(orders), tostring(agreed)))
+
+	-- 10. One answer everywhere: each player's row on the board, the main
+	-- the ranks hold to the rank of mains, the name on the list of the
+	-- outdated addons.
+	local function Agree(client)
+		local amiss = {}
+		local mains = client.ns.Stats.Mains()
+		local rows = {}
+		for _, row in ipairs(client.ns.Stats.Players("all", "all", true)) do rows[row.key] = row end
+		for key, main in pairs(mains) do
+			local row = rows[key]
+			if not row or row.mainGuid ~= main.guid or row.mainDeclared ~= (main.named == true) then
+				amiss[#amiss + 1] = "board:" .. client.ns.Stats.AuthorInfo(main.guid).name
+			end
+			for _, issue in ipairs(client.ns.Ranks.PlayerIssues(key) or {}) do
+				if not main.alts and (issue.kind == "main") ~= (issue.guid == main.guid) then amiss[#amiss + 1] = "ranks:" .. issue.name end
+			end
+		end
+		local outdated = {}
+		for _, player in ipairs(client.ns.Sync.Outdated().players) do outdated[player.name] = true end
+		local listed = {}
+		for _, entry in ipairs(others) do
+			local main = mains[Mock.Fnv("KBS:" .. entry.key)]
+			local name = main and client.ns.Stats.AuthorInfo(main.guid).name
+			if not (name and outdated[name]) then amiss[#amiss + 1] = "outdated:" .. entry.name end
+			listed[entry.key] = true
+		end
+		return #amiss == 0 and count(listed) == 13, table.concat(amiss, ", ")
+	end
+	check("10. the board, the ranks and the list of outdated addons name the same main, for every player", Agree(Vesna))
+	check("10. for another officer too", Agree(Wren))
+
+	-- 8. A rule with no rank of alts: alts are not looked at, the main by
+	-- default is the first to record when none is at the rank of mains,
+	-- whatever its rank.
+	Vesna.ns.Ranks.Set(3, nil, 1)
+	check("8. a rule with no rank of alts: only the main by default is held to anything",
+		Said(Vesna, "Prue Fallow") == L.RANKS_ISSUE_MAIN_DEFAULT:format("Prue Fallow", "Prey", "Scout") and Said(Vesna, "Prue Linden") == "-"
+		and Said(Vesna, "Prue Sallow") == "-" and Said(Vesna, "Galen Brisk") == "-" and Said(Vesna, "Galen Moss") == "-"
+		and MainOf(Vesna, "Esme Rook") == "Esme Quill" and Said(Vesna, "Esme Rook") == "-"
+		and Said(Vesna, "Esme Quill") == L.RANKS_ISSUE_MAIN_DEFAULT:format("Esme Quill", "Squire", "Scout")
+		and MainOf(Vesna, "Rhea Dunn") == "Rhea Corr" and Said(Vesna, "Rhea Dunn") == "-"
+		and Said(Vesna, "Rhea Corr") == L.RANKS_ISSUE_MAIN_DEFAULT:format("Rhea Corr", "Squire", "Scout"), Said(Vesna, "Esme Quill"))
+	check("8. the board follows the rule at once", Board(Vesna, "Esme Rook").name == "Esme Quill")
+	Vesna.ns.Ranks.Set(3, 4, 1)
+	check("8. the rank of alts back: the alt at it is no main by default again", MainOf(Vesna, "Esme Quill") == "Esme Rook"
+		and Board(Vesna, "Esme Quill").name == "Esme Rook")
+
+	-- Each change of what the mains read makes them again, at once. A
+	-- promotion (the roster):
+	SetRank(GuidOf("Prue Sallow"), 3)
+	check("a character promoted to the rank of mains is the main by default at once, on the board too; the one before an alt",
+		MainOf(Vesna, "Prue Fallow") == "Prue Sallow" and Board(Vesna, "Prue Fallow").name == "Prue Sallow" and Said(Vesna, "Prue Sallow") == "-"
+		and Said(Vesna, "Prue Fallow") == L.RANKS_ISSUE_REROLL_DEFAULT:format("Prue Fallow", "Prey", "Squire", "Prue Sallow"),
+		Board(Vesna, "Prue Fallow").name)
+	SetRank(GuidOf("Prue Sallow"), 5)
+	check("back at Prey: the first to record is again", MainOf(Vesna, "Prue Sallow") == "Prue Fallow"
+		and Board(Vesna, "Prue Sallow").name == "Prue Fallow")
+
+	-- The rule, from its master, then on another officer as it comes:
+	Vesna.ns.Ranks.Set(2, 4, 1)
+	check("the rank of mains raised: a character under it is no main by default, the first to record is, at once",
+		MainOf(Vesna, "Galen Hart") == "Galen Brisk" and Board(Vesna, "Galen Hart").name == "Galen Brisk"
+		and Said(Vesna, "Galen Brisk") == L.RANKS_ISSUE_MAIN_DEFAULT:format("Galen Brisk", "Prey", "Blade")
+		and Said(Vesna, "Galen Hart") == L.RANKS_ISSUE_REROLL_DEFAULT:format("Galen Hart", "Scout", "Squire", "Galen Brisk"),
+		Said(Vesna, "Galen Hart"))
+	advance(5)
+	check("another officer gets that rule, and the same main", Wren.db().rules[guild].expected.index == 2
+		and MainOf(Wren, "Galen Hart") == "Galen Brisk" and Board(Wren, "Galen Hart").name == "Galen Brisk")
+	Vesna.ns.Ranks.Set(3, 4, 1)
+	advance(5)
+	check("the rule back: the main back, there and here", MainOf(Vesna, "Galen Brisk") == "Galen Hart"
+		and MainOf(Wren, "Galen Brisk") == "Galen Hart" and Board(Wren, "Galen Brisk").name == "Galen Hart")
+
+	-- A main named by a player, as the guild hears it:
+	check("a player's first character at Prey, its other at the rank of mains: the latter is its main by default",
+		MainOf(Vesna, "Mira Ashgrove") == "Mira Dunlow" and Board(Vesna, "Mira Ashgrove").name == "Mira Dunlow"
+		and Said(Vesna, "Mira Ashgrove") == L.RANKS_ISSUE_REROLL_DEFAULT:format("Mira Ashgrove", "Prey", "Squire", "Mira Dunlow"),
+		Said(Vesna, "Mira Ashgrove"))
+	MiraMain.logout()
+	advance(5)
+	MiraFirst.login()
+	advance(30)
+	MiraFirst.ns.Identity.SetMain(MiraFirst.guid)
+	advance(5)
+	check("its player names the other one main: once heard, that one is the main, held to the rank of mains",
+		select(2, MainOf(Vesna, "Mira Dunlow")) == true and MainOf(Vesna, "Mira Dunlow") == "Mira Ashgrove"
+		and Board(Vesna, "Mira Dunlow").name == "Mira Ashgrove" and Board(Vesna, "Mira Dunlow").mainDeclared == true
+		and Said(Vesna, "Mira Ashgrove") == L.RANKS_ISSUE_MAIN:format("Mira Ashgrove", "Prey", "Scout")
+		and Said(Vesna, "Mira Dunlow") == L.RANKS_ISSUE_REROLL:format("Mira Dunlow", "Scout", "Squire"), Said(Vesna, "Mira Ashgrove"))
+	-- It names none again, and both its characters are given the rank of
+	-- alts: no main, for the ranks, and none by default on its Me tab
+	-- either, whatever name the boards give it.
+	MiraFirst.ns.Identity.SetMain(nil)
+	SetRank(MiraFirst.guid, 4)
+	SetRank(MiraMain.guid, 4)
+	MiraFirst.ns.UI.Show()
+	MiraFirst.ns.UI.SetPeriod("all")
+	MiraFirst.ns.UI.SelectTab("me")
+	local labels, plain = {}, true
+	for _, item in ipairs(Rows(MiraFirst.ns.UI.Frame().tabFrames.me.view)) do
+		local label = item.row.cells[6].button.label.text
+		labels[#labels + 1] = label
+		if label ~= L.ME_MAIN_SET then plain = false end
+	end
+	check("every character at the rank of alts, none named: no main for the ranks, none by default on the Me tab",
+		#labels >= 1 and plain and select(3, MainOf(MiraFirst, "Mira Ashgrove")) == true and select(3, MainOf(Vesna, "Mira Dunlow")) == true
+		and Said(Vesna, "Mira Ashgrove") == L.RANKS_ISSUE_NOMAIN:format("Mira Ashgrove", "Squire", "Scout")
+		and Said(Vesna, "Mira Dunlow") == L.RANKS_ISSUE_NOMAIN:format("Mira Dunlow", "Squire", "Scout"), table.concat(labels, ", "))
+	MiraFirst.ns.UI.Hide()
+	SetRank(MiraFirst.guid, 5)
+	SetRank(MiraMain.guid, 3)
+
+	-- My own main, on the Me tab: my character at the rank of mains is my
+	-- main by default, though my alt recorded first.
+	Vesna.ns.UI.Show()
+	Vesna.ns.UI.SetPeriod("all")
+	Vesna.ns.UI.SelectTab("me")
+	local meView = Vesna.ns.UI.Frame().tabFrames.me.view
+	local function MainButton(guid)
+		for _, item in ipairs(Rows(meView)) do
+			if item.row.data and item.row.data.guid == guid then return item.row.cells[6].button end
+		end
+		return nil
+	end
+	local function Tip(button)
+		button:GetScript("OnEnter")(button)
+		local lines = Vesna.env.GameTooltip.tooltipLines or {}
+		return lines[1], lines[2]
+	end
+	local myButton, altButton = MainButton(Vesna.guid), MainButton(VesnaAlt.guid)
+	local myHead, myLine = Tip(myButton)
+	check("Me tab: my character at the rank of mains is my main by default, on its button and in its tooltip; my alt is not",
+		myButton ~= nil and altButton ~= nil and myButton.label.text == L.ME_MAIN_DEFAULT and myButton.selected ~= true
+		and altButton.label.text == L.ME_MAIN_SET and myHead == L.ME_MAIN_DEFAULT and myLine == L.ME_MAIN_TIP
+		and Tip(altButton) == L.ME_MAIN
+		and Said(Vesna, "Vesna Thorn") == L.RANKS_ISSUE_REROLL_DEFAULT:format("Vesna Thorn", "Prey", "Squire", "Vesna Coldbrook")
+		and Board(Vesna, "Vesna Thorn").name == "Vesna Coldbrook", myButton and myButton.label.text)
+	Click(altButton)
+	myButton, altButton = MainButton(Vesna.guid), MainButton(VesnaAlt.guid)
+	check("my alt named main: its button lit, my other one's plain; the ranks and the board follow at once",
+		altButton.label.text == L.ME_MAIN and altButton.selected == true and myButton.label.text == L.ME_MAIN_SET
+		and Board(Vesna, "Vesna Coldbrook").name == "Vesna Thorn" and Board(Vesna, "Vesna Coldbrook").mainDeclared == true
+		and Said(Vesna, "Vesna Thorn") == L.RANKS_ISSUE_MAIN:format("Vesna Thorn", "Prey", "Scout")
+		and Said(Vesna, "Vesna Coldbrook") == L.RANKS_ISSUE_REROLL:format("Vesna Coldbrook", "Warlord", "Squire"),
+		Said(Vesna, "Vesna Coldbrook"))
+	Click(altButton)
+	myButton, altButton = MainButton(Vesna.guid), MainButton(VesnaAlt.guid)
+	check("clicked again: back to my main by default", myButton.label.text == L.ME_MAIN_DEFAULT and altButton.label.text == L.ME_MAIN_SET
+		and Board(Vesna, "Vesna Thorn").name == "Vesna Coldbrook" and Said(Vesna, "Vesna Coldbrook") == "-")
+	Vesna.ns.UI.Hide()
+
+	-- A journal's first page comes into nothing held, older than the other
+	-- character's: folded into what was read, it makes that one the main.
+	check("a character with nothing held comes after one with lines", MainOf(Vesna, "Cole Hadley") == "Cole Imber")
+	local folded = Vesna.counter("stats.pageFolded")
+	local hadley = GuidOf("Cole Hadley")
+	Vesna.ns.Records.Store(hadley, 1, Line(Vesna, 1, base + 10), "page")
+	Vesna.ns.Records.Store(hadley, 2, Line(Vesna, 2, base + 20), "page")
+	Vesna.ns.Fire("JournalChanged", hadley, { 1, 2 })
+	check("its first page come, folded: it is the main by default at once, on the board too",
+		Vesna.counter("stats.pageFolded") == folded + 1 and MainOf(Vesna, "Cole Imber") == "Cole Hadley"
+		and Board(Vesna, "Cole Imber").name == "Cole Hadley", Board(Vesna, "Cole Imber").name)
+	-- The first page of a journal held from its newer pages: read again.
+	local jarrow = GuidOf("Dove Jarrow")
+	Vesna.ns.Records.Store(jarrow, 1, Line(Vesna, 1, base + 5), "page")
+	Vesna.ns.Fire("JournalChanged", jarrow, { 1 })
+	check("the first page under the newer ones held: the journal read again, it is the main by default at once",
+		Vesna.counter("stats.pageFolded") == folded + 1 and MainOf(Vesna, "Dove Keel") == "Dove Jarrow"
+		and Board(Vesna, "Dove Keel").name == "Dove Jarrow", Board(Vesna, "Dove Keel").name)
+	-- A first line live.
+	local marsh = GuidOf("Ewan Marsh")
+	local live = Vesna.counter("stats.folded")
+	local lineText = Line(Vesna, 1, Mock.Server())
+	Vesna.ns.Records.Store(marsh, 1, lineText, "author")
+	Vesna.ns.Fire("RecordStored", marsh, 1, Vesna.ns.Records.Decode(lineText), lineText, false)
+	check("a first line come live: that character is the main by default at once",
+		Vesna.counter("stats.folded") == live + 1 and MainOf(Vesna, "Ewan Lisle") == "Ewan Marsh"
+		and Board(Vesna, "Ewan Lisle").name == "Ewan Marsh", Board(Vesna, "Ewan Lisle").name)
+	check("10. after all of it, still one answer everywhere", Agree(Vesna))
+
+	-- The guild notes and the list of the ranks to give (1.0.13). A public
+	-- note that starts with "reroll" (any case, spaces before it) calls its
+	-- character an alt: with the addon never a main by default, without it
+	-- held to the rank of alts all the same; a main named wins over it.
+	-- Members without the addon, in the roster only: one at Prey its note
+	-- calls an alt, one at the rank of alts, one at Blade (a rank less), one
+	-- whose note says reroll further on, one with no note, one whose note is
+	-- secret, one with a number for a note. And a player with the addon,
+	-- three characters at Prey, the first two called alts by their notes as
+	-- met in the guild (12/12/2026).
+	local function GuildNotes()
+		local members = {
+			{ number = 1140, name = "Hollis Fenwick", class = "PRIEST", rank = 5, note = "Reroll de Galen Hart" },
+			{ number = 1141, name = "Ivo Thatch", class = "MAGE", rank = 4, note = "reroll de Prue Fallow" },
+			{ number = 1142, name = "Jory Pell", class = "ROGUE", rank = 2, note = "   REROLL  " },
+			{ number = 1143, name = "Kit Ferrow", class = "HUNTER", rank = 5, note = "Main de Galen Hart, reroll plus tard" },
+			{ number = 1144, name = "Lark Dunmore", class = "WARLOCK", rank = 5 },
+			{ number = 1145, name = "Merrin Cobb", class = "DRUID", rank = 5, note = Mock.SECRET },
+			{ number = 1146, name = "Nico Brandt", class = "WARRIOR", rank = 5, note = 42 },
+		}
+		local nells = {
+			{ key = "nell", number = 1147, name = "Nell Harrow", class = "WARRIOR", rank = 5, times = { 60 } },
+			{ key = "nell", number = 1148, name = "Nell Brook", class = "MAGE", rank = 5, times = { 70 } },
+			{ key = "nell", number = 1149, name = "Nell Gale", class = "PRIEST", rank = 5, times = { 80 } },
+		}
+		for _, entry in ipairs(members) do
+			Mock.AddPlayer(Guid(entry.number), { name = entry.name, class = entry.class, race = "Orc", faction = "Alliance", guild = guild })
+			roster[#roster + 1] = { guid = Guid(entry.number), rank = entry.rank, note = entry.note }
+			others[#others + 1] = entry
+		end
+		for _, entry in ipairs(nells) do
+			Mock.AddPlayer(Guid(entry.number), { name = entry.name, class = entry.class, race = "Human", faction = "Alliance", guild = guild })
+			roster[#roster + 1] = { guid = Guid(entry.number), rank = entry.rank }
+			others[#others + 1] = entry
+		end
+		Mock.SetGuildRoster(roster)
+		RefreshRosters()
+		advance(2)
+		for _, entry in ipairs(nells) do
+			Hold(Vesna, entry)
+			Hold(Wren, entry)
+		end
+		local function SetNote(guid, note)
+			for _, entry in ipairs(roster) do
+				if entry.guid == guid then entry.note = note end
+			end
+			Mock.SetGuildRoster(roster)
+			RefreshRosters()
+			advance(2)
+		end
+
+		-- The note as read, then as judged.
+		local Identity = Vesna.ns.Identity
+		local forms = {
+			{ "Reroll de Galen Hart", "Reroll de Galen Hart" }, { "reroll", "reroll" }, { "REROLL Galen", "REROLL Galen" },
+			{ "ReRoLl de Galen", "ReRoLl de Galen" }, { "   Reroll de Galen  ", "Reroll de Galen" }, { "\tReroll", "Reroll" },
+			{ "Rerolls de Galen", "Rerolls de Galen" }, { "Main de Galen, reroll", nil }, { "Mon reroll", nil },
+			{ "Re-roll de Galen", nil }, { "Rero", nil }, { "", nil },
+		}
+		local misread = {}
+		for _, form in ipairs(forms) do
+			local got = Identity.RerollNote({ note = form[1] })
+			if got ~= form[2] then misread[#misread + 1] = ("%q gave %s"):format(form[1], tostring(got)) end
+		end
+		for _, odd in ipairs({ {}, { note = 42 }, { note = true } }) do
+			if Identity.RerollNote(odd) ~= nil then misread[#misread + 1] = "an odd note taken" end
+		end
+		if Identity.RerollNote(nil) ~= nil or Identity.RerollNote("Reroll") ~= nil then misread[#misread + 1] = "no member taken" end
+		check("a note calls its character an alt when it starts with reroll, in any case, spaces before it; not when the word comes later",
+			#misread == 0, table.concat(misread, "; "))
+		local function Entry(name)
+			local guid = GuidOf(name)
+			for _, member in pairs(Identity.roster.byTail) do
+				if member.guid == guid then return member end
+			end
+			return {}
+		end
+		check("the roster keeps the public note as it reads, none for an empty, a secret or an odd one",
+			Entry("Hollis Fenwick").note == "Reroll de Galen Hart" and Entry("Jory Pell").note == "   REROLL  "
+			and Entry("Kit Ferrow").note == "Main de Galen Hart, reroll plus tard" and Entry("Lark Dunmore").note == nil
+			and Entry("Merrin Cobb").note == nil and Entry("Nico Brandt").note == nil and Entry("Merrin Cobb").rankIndex == 5,
+			tostring(Entry("Merrin Cobb").note))
+		local hollis = Vesna.ns.Ranks.Issue(GuidOf("Hollis Fenwick"))
+		local jory = Vesna.ns.Ranks.Issue(GuidOf("Jory Pell"))
+		check("without the addon, a member its note calls an alt is held to the rank of alts: from Prey a rank more, its note said",
+			hollis ~= nil and hollis.kind == "reroll" and hollis.down == false and hollis.playerKey == nil
+			and Said(Vesna, "Hollis Fenwick") == L.RANKS_ISSUE_REROLL_NOTE:format("Hollis Fenwick", "Prey", "Squire", "Reroll de Galen Hart")
+			and Vesna.ns.Ranks.Reason(hollis) == L.RANKS_REASON_NOTE, Said(Vesna, "Hollis Fenwick"))
+		check("from above the rank of alts a rank less, its note said without the spaces around it", jory ~= nil and jory.down == true
+			and Said(Vesna, "Jory Pell") == L.RANKS_ISSUE_REROLL_NOTE:format("Jory Pell", "Blade", "Squire", "REROLL"), Said(Vesna, "Jory Pell"))
+		check("nothing to say of one at the rank of alts, nor of reroll further on in a note, no note, a secret or an odd one",
+			Said(Vesna, "Ivo Thatch") == "-" and Said(Vesna, "Kit Ferrow") == "-" and Said(Vesna, "Lark Dunmore") == "-"
+			and Said(Vesna, "Merrin Cobb") == "-" and Said(Vesna, "Nico Brandt") == "-")
+
+		-- The player with the addon: no note, then notes, then a main named.
+		check("a player's three characters at Prey, no note: the first to record is its main by default",
+			MainOf(Vesna, "Nell Gale") == "Nell Harrow" and Said(Vesna, "Nell Harrow") == L.RANKS_ISSUE_MAIN_DEFAULT:format("Nell Harrow", "Prey", "Scout")
+			and Said(Vesna, "Nell Gale") == L.RANKS_ISSUE_REROLL_DEFAULT:format("Nell Gale", "Prey", "Squire", "Nell Harrow"),
+			tostring(MainOf(Vesna, "Nell Gale")))
+		SetNote(GuidOf("Nell Harrow"), "Reroll Nell Gale")
+		SetNote(GuidOf("Nell Brook"), "reroll nell gale")
+		check("its first two called alts by their notes: the third is its main by default at once, on the board too; the two alts",
+			MainOf(Vesna, "Nell Harrow") == "Nell Gale" and Board(Vesna, "Nell Harrow").name == "Nell Gale"
+			and Said(Vesna, "Nell Gale") == L.RANKS_ISSUE_MAIN_DEFAULT:format("Nell Gale", "Prey", "Scout")
+			and Said(Vesna, "Nell Harrow") == L.RANKS_ISSUE_REROLL_DEFAULT:format("Nell Harrow", "Prey", "Squire", "Nell Gale")
+			and Said(Vesna, "Nell Brook") == L.RANKS_ISSUE_REROLL_DEFAULT:format("Nell Brook", "Prey", "Squire", "Nell Gale")
+			and MainOf(Wren, "Nell Harrow") == "Nell Gale", tostring(MainOf(Vesna, "Nell Harrow")))
+		SetNote(GuidOf("Nell Gale"), "Reroll")
+		check("all three called alts: no main, each held to the rank of alts by its note",
+			select(3, MainOf(Vesna, "Nell Gale")) == true
+			and Said(Vesna, "Nell Gale") == L.RANKS_ISSUE_REROLL_NOTE:format("Nell Gale", "Prey", "Squire", "Reroll")
+			and Said(Vesna, "Nell Harrow") == L.RANKS_ISSUE_REROLL_NOTE:format("Nell Harrow", "Prey", "Squire", "Reroll Nell Gale"),
+			Said(Vesna, "Nell Gale"))
+		SetNote(GuidOf("Nell Gale"), nil)
+		-- Its only character at the rank of mains is one its note calls an
+		-- alt, the one with no note at the rank of alts: no main to hold.
+		SetRank(GuidOf("Nell Harrow"), 3)
+		SetRank(GuidOf("Nell Gale"), 4)
+		local harrow = Vesna.ns.Ranks.Issue(GuidOf("Nell Harrow"))
+		check("its only character at the rank of mains called an alt by its note: no main; that one down to the rank of alts, the other short",
+			select(3, MainOf(Vesna, "Nell Gale")) == true and harrow ~= nil and harrow.down == true
+			and Said(Vesna, "Nell Harrow") == L.RANKS_ISSUE_REROLL_NOTE:format("Nell Harrow", "Scout", "Squire", "Reroll Nell Gale")
+			and Said(Vesna, "Nell Gale") == L.RANKS_ISSUE_NOMAIN:format("Nell Gale", "Squire", "Scout"), Said(Vesna, "Nell Gale"))
+		SetRank(GuidOf("Nell Harrow"), 5)
+		SetRank(GuidOf("Nell Gale"), 5)
+		local stated = Vesna.db().authors[GuidOf("Nell Gale")]
+		stated.profile.main = Vesna.ns.Util.Tail(GuidOf("Nell Harrow"))
+		stated.profileAt = base + 40
+		Vesna.ns.Fire("ProfileChanged", GuidOf("Nell Gale"))
+		check("its player names main the first, which its note calls an alt: the main named wins, held to the rank of mains",
+			MainOf(Vesna, "Nell Gale") == "Nell Harrow" and select(2, MainOf(Vesna, "Nell Gale")) == true
+			and Said(Vesna, "Nell Harrow") == L.RANKS_ISSUE_MAIN:format("Nell Harrow", "Prey", "Scout")
+			and Said(Vesna, "Nell Gale") == L.RANKS_ISSUE_REROLL:format("Nell Gale", "Prey", "Squire")
+			and Board(Vesna, "Nell Gale").name == "Nell Harrow", Said(Vesna, "Nell Harrow"))
+		stated.profile.main = false
+		stated.profileAt = base + 45
+		Vesna.ns.Fire("ProfileChanged", GuidOf("Nell Gale"))
+		check("it names none again: the third is its main by default again", MainOf(Vesna, "Nell Harrow") == "Nell Gale"
+			and select(2, MainOf(Vesna, "Nell Harrow")) == false)
+
+		-- The list, on Vesna's board.
+		Vesna.ns.UI.Show()
+		Vesna.ns.UI.SetPeriod("week")
+		Vesna.ns.UI.SetBucket("all")
+		Vesna.ns.UI.SelectTab("players")
+		local board = Vesna.ns.UI.Frame()
+		local list = board.tabFrames.players
+		local function LineOf(name)
+			for _, item in ipairs(Rows(list.ranksView)) do
+				if item.row.data and item.row.data.guid == GuidOf(name) then return item.row end
+			end
+			return nil
+		end
+		local function TipHas(owner, wanted)
+			owner:GetScript("OnEnter")(owner)
+			for _, said in ipairs(Vesna.env.GameTooltip.tooltipLines or {}) do
+				if said == wanted then return true end
+			end
+			return false
+		end
+		check("the period's tooltip says what it is, the list shut", not TipHas(board.band.periods.buttons[2], L.RANKS_PERIOD_TIP)
+			and TipHas(board.band.periods.buttons[2], Vesna.ns.UI.PeriodTip("last")))
+		Click(list.filters.ranksButton)
+		local issues = Vesna.ns.Ranks.Issues()
+		local wanted = {}
+		for index, issue in ipairs(issues) do wanted[index] = issue end
+		table.sort(wanted, function(one, two)
+			if one.wantIndex ~= two.wantIndex then return one.wantIndex < two.wantIndex end
+			if one.haveIndex ~= two.haveIndex then return one.haveIndex < two.haveIndex end
+			if one.name ~= two.name then return one.name < two.name end
+			return one.guid < two.guid
+		end)
+		local shown, inOrder, kinds = Rows(list.ranksView), true, {}
+		for index, item in ipairs(shown) do
+			if not wanted[index] or item.row.data.guid ~= wanted[index].guid then inOrder = false end
+			kinds[item.row.data.issue.kind] = true
+		end
+		check("the ranks to give: one line per character, in an officer's order: the rank to give, then the rank held, then the name",
+			#shown == #issues and #issues >= 10 and inOrder and kinds.main and kinds.reroll and kinds.nomain
+			and list.ranksView.caption.text == L.RANKS_TITLE_MANY:format(#issues)
+			and list.filters.ranksButton.label.text == L.FILTER_RANKS_COUNT:format(#issues), #shown .. " of " .. #issues)
+		check("the period's tooltip says the ranks to give ignore it, the list open", TipHas(board.band.periods.buttons[2], L.RANKS_PERIOD_TIP))
+		local line = LineOf("Hollis Fenwick")
+		check("a member without the addon on it: its name, its rank, the one expected, the note as the reason; its tooltip says how it is known",
+			line ~= nil and line.cells[2].text.text == "Hollis Fenwick" and line.cells[3].text.text == "Prey"
+			and line.cells[4].text.text == "Squire" and line.cells[5].text.text == L.RANKS_REASON_NOTE
+			and TipHas(line, Vesna.ns.Ranks.Line(Vesna.ns.Ranks.Issue(GuidOf("Hollis Fenwick")))) and TipHas(line, L.RANKS_NO_ADDON))
+		line = LineOf("Nell Harrow")
+		check("a character with the addon: its player's name in its tooltip, the main by default as the reason of the main",
+			line ~= nil and line.data.player == "Nell Gale" and TipHas(line, L.RANKS_PLAYER:format("Nell Gale"))
+			and LineOf("Nell Gale").cells[5].text.text == L.RANKS_REASON_MAIN_DEFAULT and line.cells[5].text.text == L.RANKS_REASON_REROLL)
+		local idle = LineOf("Ash Mallory")
+		check("a character with no kill ever is on it", idle ~= nil and Vesna.ns.Stats.Character(GuidOf("Ash Mallory"), "all", "all").kills == 0)
+		SetNote(GuidOf("Lark Dunmore"), "Reroll de Tobin Ash")
+		check("a note written in the guild: the list made again at once, one line more, on the button too", LineOf("Lark Dunmore") ~= nil
+			and #Rows(list.ranksView) == #issues + 1 and list.filters.ranksButton.label.text == L.FILTER_RANKS_COUNT:format(#issues + 1),
+			#Rows(list.ranksView))
+		SetNote(GuidOf("Lark Dunmore"), nil)
+		check("the note taken away: its line goes", LineOf("Lark Dunmore") == nil and #Rows(list.ranksView) == #issues, #Rows(list.ranksView))
+		Vesna.ns.Ranks.Set(5, nil, 1)
+		advance(5)
+		check("nobody to give a rank: the button says its name alone, the list says so",
+			#Vesna.ns.Ranks.Issues() == 0 and list.filters.ranksButton.label.text == L.FILTER_RANKS and #Rows(list.ranksView) == 0
+			and list.ranksView.empty.shown == true and list.ranksView.empty.text == L.RANKS_EMPTY
+			and list.ranksView.caption.text == L.RANKS_TITLE_NONE and list.filters.count.shown ~= true and list.filters.reset.shown ~= true,
+			tostring(list.ranksView.empty.text))
+		Vesna.ns.Ranks.Set(3, 4, 1)
+		advance(5)
+		check("the rule back, the lines back", #Rows(list.ranksView) == #issues, #Rows(list.ranksView))
+		Click(list.filters.ranksButton)
+		Vesna.ns.UI.Hide()
+	end
+	GuildNotes()
+
+	local errors = 0
+	for _, client in ipairs(cast) do
+		errors = errors + #(client.db().errors or {})
+		if not pcall(Serialize, client.db()) then errors = errors + 1 end
+	end
+	check("this guild saved cleanly, with no error", errors == 0)
+	for _, client in ipairs(cast) do
+		if client.online then client.logout() end
+	end
+	Mock.SetGuildRoster(rosterBefore)
+	RefreshRosters()
+end
+MainsByDefault()
 end
 
 --------------------------------------------------------------------------------

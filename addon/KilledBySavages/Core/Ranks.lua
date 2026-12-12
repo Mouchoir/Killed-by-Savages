@@ -20,10 +20,23 @@ local _, ns = ...
 -- viewer's rank each time it is asked, so a demotion takes them away and a
 -- promotion brings them back with no memory of either.
 --
--- A main is what its player says it is (see Identity). With one named, the
--- main is held to the expected rank and the player's other characters to
--- the rank of alts. With none, nothing is guessed: the player falls short
--- only when none of its characters holds the expected rank.
+-- A main is what its player says it is (see Identity); with none named
+-- (since 1.0.13), the main by default that the boards name the player
+-- after too (Stats.Mains): never a character at the rank of alts or with
+-- a public note that calls it an alt ("Reroll de X", Identity.RerollNote);
+-- of the others, the first to start recording among those already at the
+-- expected rank or above, else among them all. The main is held to the
+-- expected rank and the player's other characters to the rank of alts,
+-- the tooltip saying when the main is one by default. A player with no
+-- such character, none named, has no main: a character its note calls an
+-- alt is held to the rank of alts by that note, the others (at the rank
+-- of alts) fall short, every one, unless one of them holds the expected
+-- rank.
+--
+-- A member without the addon is seen by its note alone (since 1.0.13): a
+-- note that calls it an alt holds it to the rank of alts. Of any other
+-- member without the addon nothing is said: whether it is an alt cannot be
+-- known, and the rank of mains is for those that run the addon.
 --------------------------------------------------------------------------------
 
 local Util = ns.Util
@@ -199,25 +212,34 @@ end
 --------------------------------------------------------------------------------
 
 -- down: the rank to give is a lower one, for an alt above the rank of alts
--- (a smaller index); every other issue is a rank more.
-local function Issue(character, kind, part, down)
+-- (a smaller index); every other issue is a rank more. byDefault: the name
+-- of the player's main when it is one by default, its player naming none.
+-- note: the public note an alt is held to the rank of alts by, when no main
+-- is known to hold it against. haveIndex and wantIndex: the ranks' places,
+-- 0 the first, for a list to sort on.
+local function Issue(character, kind, part, down, byDefault, note)
 	return {
 		guid = character.guid, name = character.name, class = character.class, kind = kind, down = down == true,
-		have = character.rankName, want = part.name ~= "" and part.name or NameAt(part.index) or "?",
+		have = character.rankName, want = part.name ~= "" and part.name or NameAt(part.index) or "?", byDefault = byDefault,
+		note = note, haveIndex = character.rankIndex, wantIndex = part.index, playerKey = character.playerKey,
+		level = character.level,
 	}
 end
 
 -- Every roster member the board holds a profile of, which is what running
--- the addon leaves, grouped by player and judged by the rule.
+-- the addon leaves, grouped by player and judged by the rule; and every
+-- member without the addon whose public note calls it an alt.
 local function Build()
 	local built = { byGuid = {}, byPlayer = {}, list = {} }
 	local rule = Ranks.Rule()
 	if not rule then return built end
-	local players = {}
+	local mains = Stats.Mains()
+	local players, noted = {}, {}
 	for tail, member in pairs(Identity.roster.byTail) do
 		local guid = member.guid or ("Player-" .. tail)
 		local author = ns.db.authors[guid]
-		if author and author.profile and type(member.rankIndex) == "number" then
+		-- A member with no rank to read has none to judge.
+		if type(member.rankIndex) == "number" and author and author.profile then
 			local info = Stats.AuthorInfo(guid)
 			local key = info.playerKey or ("char:" .. guid)
 			local player = players[key]
@@ -227,47 +249,52 @@ local function Build()
 			end
 			player.characters[#player.characters + 1] = {
 				guid = guid, tail = tail, name = info.name, class = info.class, rankIndex = member.rankIndex,
-				rankName = type(member.rankName) == "string" and member.rankName or "?", main = info.main, at = info.statedAt or 0,
+				rankName = type(member.rankName) == "string" and member.rankName or "?",
+				note = Identity.RerollNote(member), playerKey = key, level = member.level,
 			}
-			if guid == Identity.me.guid then player.me = true end
+		elseif type(member.rankIndex) == "number" and not (author and author.profile) and Identity.RerollNote(member) then
+			-- Without the addon: its note alone says what it is.
+			noted[#noted + 1] = {
+				guid = guid, tail = tail, name = type(member.name) == "string" and member.name or "?", class = member.class,
+				rankIndex = member.rankIndex, rankName = type(member.rankName) == "string" and member.rankName or "?",
+				note = Identity.RerollNote(member), level = member.level,
+			}
 		end
 	end
 	for key, player in pairs(players) do
-		-- The main its characters named last; mine is the one set here.
-		local mainTail, wordAt, wordGuid
-		for _, character in ipairs(player.characters) do
-			if character.main ~= nil and (not wordAt or character.at > wordAt or (character.at == wordAt and character.guid < wordGuid)) then
-				mainTail, wordAt, wordGuid = character.main, character.at, character.guid
-			end
-		end
-		if player.me then mainTail = Util.Tail(Identity.Main()) end
-		local main
-		for _, character in ipairs(player.characters) do
-			if mainTail and character.tail == mainTail then main = character end
-		end
+		local main = mains[key]
 		local issues = {}
-		if main then
+		if main and not main.alts then
+			-- Named or by default, the same main the boards name the player
+			-- after: held to the expected rank, the others to the rank of alts.
+			local byDefault = not main.named and Stats.AuthorInfo(main.guid).name or nil
 			for _, character in ipairs(player.characters) do
-				if character == main then
-					if character.rankIndex > rule.expected.index then issues[#issues + 1] = Issue(character, "main", rule.expected) end
+				if character.guid == main.guid then
+					if character.rankIndex > rule.expected.index then
+						issues[#issues + 1] = Issue(character, "main", rule.expected, false, byDefault)
+					end
 				elseif rule.reroll and character.rankIndex ~= rule.reroll.index then
-					issues[#issues + 1] = Issue(character, "reroll", rule.reroll, character.rankIndex < rule.reroll.index)
+					issues[#issues + 1] = Issue(character, "reroll", rule.reroll, character.rankIndex < rule.reroll.index, byDefault)
 				end
 			end
 		else
-			-- No main named: nothing is guessed. The player falls short when
-			-- none of its characters holds the expected rank; those at the
-			-- rank of alts are left alone unless it has no other.
-			local reached, others = false, false
+			-- None named and none that may be a main by default: no main to
+			-- hold anything to. A character its note calls an alt is held
+			-- to the rank of alts by that note; the others, all at the rank
+			-- of alts, fall short, every one, when none of them holds the
+			-- expected rank.
+			local reached = false
 			for _, character in ipairs(player.characters) do
-				if character.rankIndex <= rule.expected.index then reached = true end
-				if not (rule.reroll and character.rankIndex == rule.reroll.index) then others = true end
+				if not character.note and character.rankIndex <= rule.expected.index then reached = true end
 			end
-			if not reached then
-				for _, character in ipairs(player.characters) do
-					if not others or not (rule.reroll and character.rankIndex == rule.reroll.index) then
-						issues[#issues + 1] = Issue(character, "nomain", rule.expected)
+			for _, character in ipairs(player.characters) do
+				if character.note then
+					if rule.reroll and character.rankIndex ~= rule.reroll.index then
+						issues[#issues + 1] = Issue(character, "reroll", rule.reroll, character.rankIndex < rule.reroll.index, nil,
+							character.note)
 					end
+				elseif not reached then
+					issues[#issues + 1] = Issue(character, "nomain", rule.expected)
 				end
 			end
 		end
@@ -280,7 +307,18 @@ local function Build()
 			end
 		end
 	end
-	table.sort(built.list, function(a, b) return a.name < b.name end)
+	-- The members without the addon whose note calls them an alt.
+	for _, character in ipairs(noted) do
+		if rule.reroll and character.rankIndex ~= rule.reroll.index then
+			local issue = Issue(character, "reroll", rule.reroll, character.rankIndex < rule.reroll.index, nil, character.note)
+			built.byGuid[issue.guid] = issue
+			built.list[#built.list + 1] = issue
+		end
+	end
+	table.sort(built.list, function(a, b)
+		if a.name ~= b.name then return a.name < b.name end
+		return a.guid < b.guid
+	end)
 	return built
 end
 
@@ -308,10 +346,25 @@ function Ranks.Issues()
 	return Index().list
 end
 
--- One line saying what a character holds and what is expected of it.
+-- One line saying what a character holds and what is expected of it, and
+-- for an alt whose player names no main, which main it is held against or
+-- the note that calls it an alt.
 function Ranks.Line(issue)
-	local form = issue.kind == "main" and L.RANKS_ISSUE_MAIN or issue.kind == "reroll" and L.RANKS_ISSUE_REROLL or L.RANKS_ISSUE_NOMAIN
-	return form:format(issue.name, issue.have, issue.want)
+	if issue.kind == "main" then
+		return (issue.byDefault and L.RANKS_ISSUE_MAIN_DEFAULT or L.RANKS_ISSUE_MAIN):format(issue.name, issue.have, issue.want)
+	elseif issue.kind == "reroll" then
+		if issue.byDefault then return L.RANKS_ISSUE_REROLL_DEFAULT:format(issue.name, issue.have, issue.want, issue.byDefault) end
+		if issue.note then return L.RANKS_ISSUE_REROLL_NOTE:format(issue.name, issue.have, issue.want, issue.note) end
+		return L.RANKS_ISSUE_REROLL:format(issue.name, issue.have, issue.want)
+	end
+	return L.RANKS_ISSUE_NOMAIN:format(issue.name, issue.have, issue.want)
+end
+
+-- Why a character is on the list of the ranks to give, in a word or two.
+function Ranks.Reason(issue)
+	if issue.kind == "main" then return issue.byDefault and L.RANKS_REASON_MAIN_DEFAULT or L.RANKS_REASON_MAIN end
+	if issue.kind == "reroll" then return issue.note and L.RANKS_REASON_NOTE or L.RANKS_REASON_REROLL end
+	return L.RANKS_REASON_NOMAIN
 end
 
 ns.Hook("RosterUpdated", function() index = nil end)

@@ -348,6 +348,7 @@ function Look.Seg(parent, items, onSelect, big)
 		end
 		function button:SetLabel(value) self.label:SetText(value or "") end
 		button:SetScript("OnClick", function()
+			if group.disabled then return end
 			group:Select(item.value)
 			if onSelect then onSelect(item.value) end
 		end)
@@ -366,6 +367,14 @@ function Look.Seg(parent, items, onSelect, big)
 	function group:Select(value)
 		self.value = value
 		for _, button in ipairs(self.buttons) do button:SetSelected(button.value == value) end
+	end
+	-- Greyed and deaf while what it chooses does not apply to what is shown.
+	function group:SetEnabled(on)
+		self.disabled = not on or nil
+		holder:SetAlpha(on and 1 or 0.4)
+		for _, button in ipairs(self.buttons) do
+			if button.SetEnabled then button:SetEnabled(on and true or false) end
+		end
 	end
 	function group:Width() return x + 1 end
 	return group

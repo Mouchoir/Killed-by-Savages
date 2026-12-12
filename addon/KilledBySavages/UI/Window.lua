@@ -397,7 +397,9 @@ local function BuildShell()
 	periods.buttons[1]:SetPoint("TOPRIGHT", band, "TOPRIGHT", -(periods:Width() - periods.buttons[1]:GetWidth()), 0)
 	band.periods = periods
 	for _, button in ipairs(periods.buttons) do
-		Theme.Tip(button, function(self) return self.label:GetText() end, function(self) return UI.PeriodTip(self.value) end)
+		Theme.Tip(button, function(self) return self.label:GetText() end, function(self)
+			return periods.disabled and L.RANKS_PERIOD_TIP or UI.PeriodTip(self.value)
+		end)
 	end
 	local buckets = Theme.ButtonGroup(band, {
 		{ value = "w", text = L.BUCKET_WORLD, width = 96 },
@@ -654,7 +656,9 @@ local function BuildHeader()
 	}, function(value) UI.SetPeriod(value) end)
 	periods.frame:SetPoint("TOPRIGHT", head, "TOPRIGHT", 0, -6)
 	for _, button in ipairs(periods.buttons) do
-		Theme.Tip(button, function(self) return self.label:GetText() end, function(self) return UI.PeriodTip(self.value) end)
+		Theme.Tip(button, function(self) return self.label:GetText() end, function(self)
+			return periods.disabled and L.RANKS_PERIOD_TIP or UI.PeriodTip(self.value)
+		end)
 	end
 	head.periods = periods
 	local buckets = Look.Seg(head, {
@@ -938,6 +942,23 @@ local function TitleText()
 	return L.ADDON_NAME .. (guildName and (" |cff998866" .. guildName .. "|r") or "")
 end
 
+-- Whether what the tab shows now ignores the period and the zone (the
+-- ranks to give): their buttons are greyed while it does. Read after the
+-- tab is filled, which may have closed what ignored them.
+function UI.Timeless()
+	local definition = UI.tabs[state.tab]
+	local tabFrame = frame and frame.tabFrames[state.tab]
+	return definition ~= nil and definition.Timeless ~= nil and tabFrame ~= nil and definition.Timeless(tabFrame) == true
+end
+
+local function GreyPeriods()
+	local timeless = UI.Timeless()
+	local holder = frame.savages and frame.head or frame.band
+	if not holder or not holder.periods then return end
+	holder.periods:SetEnabled(not timeless)
+	holder.buckets:SetEnabled(not timeless)
+end
+
 -- The Savages header: the count of the period, since when, the milestone.
 -- A tab with a head of its own hides it.
 local function RefreshHeader()
@@ -1004,6 +1025,7 @@ function UI.Refresh()
 	if tabFrame and definition then
 		Util.Guard("tab-refresh:" .. state.tab, definition.Refresh, tabFrame, state.period, state.bucket)
 	end
+	Util.Guard("periods", GreyPeriods)
 	if frame.savages then Util.Guard("sheet", RefreshSheet) end
 	Util.Guard("badges", RefreshBadges)
 	-- The dialog about a newer release leaves when the player no longer

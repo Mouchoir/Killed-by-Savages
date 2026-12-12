@@ -249,8 +249,11 @@ local myKey
 for _, row in ipairs(statsPlayers) do
 	if row.me then myKey = row.key end
 end
+-- Isolde names no main and her guild has no rule on ranks yet: her player
+-- goes by its main by default (1.0.13), her first character to record, the
+-- alt that hunted first.
 check("my player is chosen, its card open with its name", players.selected == myKey and Shown(board.sheet)
-	and board.sheet.titleText.text == "Isolde Brandt", board.sheet.titleText.text)
+	and board.sheet.titleText.text == "Isolde Marrow", board.sheet.titleText.text)
 check("the card says its numbers for the week and all time, its preys, its nemesis, its characters",
 	Said(board.sheet.written, L.LOOK_WEEK) and Said(board.sheet.written, L.LOOK_ALWAYS) and Said(board.sheet.written, L.LOOK_PREYS)
 	and Said(board.sheet.written, "Gruk Bonecrusher") and Said(board.sheet.written, L.LOOK_NEMESIS)
@@ -455,7 +458,8 @@ do
 	if row then Click(row) end
 	check("its card says how many of our deaths its pet dealt, and the pet", board.sheet.titleText.text == owner.name
 		and Said(board.sheet.written, L.LOOK_BY_PET:format(2, "Griffe")), table.concat(board.sheet.written, " | "))
-	check("its victims count the deaths its pets dealt, named by tail or by name", Said(board.sheet.written, "Isolde Brandt")
+	-- Our players under their names: Isolde's is her alt's, her main by default.
+	check("its victims count the deaths its pets dealt, named by tail or by name", Said(board.sheet.written, "Isolde Marrow")
 		and Said(board.sheet.written, L.LOOK_TIME_MANY:format(3)), table.concat(board.sheet.written, " | "))
 	Click(hunt.views.buttons[1])
 end
@@ -473,14 +477,27 @@ check("a name typed wakes Apply up", me.apply:IsEnabled() == true)
 Click(me.apply)
 advance(5)
 check("Apply takes the name", ns.Identity.Alias() == "Isolde la Rouge" and me.apply:IsEnabled() == false, ns.Identity.Alias())
-local altRow
+local altRow, herRow
 for _, item in ipairs(Rows(me.view)) do
 	if item.row.data.guid == Alt.guid then altRow = item.row end
+	if item.row.data.guid == S.guid then herRow = item.row end
 end
+-- Naming none, Isolde still sees her main by default (1.0.13): her alt,
+-- her first character to record, there being no rule on ranks yet. Its
+-- star grey but whole, hers faint, its tooltip says which.
+local function StarTip(row)
+	row.cells[6].star:GetScript("OnEnter")(row.cells[6].star)
+	return (S.env.GameTooltip.tooltipLines or {})[1]
+end
+check("my main by default: its star grey but whole, the other faint, the tooltip says which", altRow.cells[6].star.byDefault == true
+	and altRow.cells[6].star.selected == false and herRow.cells[6].star.byDefault == false and herRow.cells[6].star.selected == false
+	and StarTip(altRow) == L.ME_MAIN_DEFAULT and StarTip(herRow) == L.ME_MAIN)
 Click(altRow.cells[6].star)
-check("the star names my main", ns.Identity.Main() == Alt.guid)
+check("the star names my main", ns.Identity.Main() == Alt.guid and altRow.cells[6].star.selected == true
+	and altRow.cells[6].star.byDefault == false and herRow.cells[6].star.byDefault == false and StarTip(altRow) == L.ME_MAIN)
 Click(altRow.cells[6].star)
-check("clicked again, it names none", ns.Identity.Main() == nil)
+check("clicked again, it names none: the main by default again", ns.Identity.Main() == nil and altRow.cells[6].star.selected == false
+	and altRow.cells[6].star.byDefault == true)
 local myRow
 for _, item in ipairs(Rows(me.view)) do
 	if item.row.data.guid == S.guid then myRow = item.row end
@@ -879,6 +896,72 @@ local function RankChevrons()
 	check("Savages: that row's tooltip says both, as before", lines[S.ns.L.RANKS_TOOLTIP] == true
 		and lines[S.ns.Ranks.Line(S.ns.Ranks.Issue(S.guid))] == true and lines[S.ns.Ranks.Line(S.ns.Ranks.Issue(Alt.guid))] == true)
 
+	-- The ranks to give (1.0.13), on Isolde's: a list of their own, a
+	-- line per character, the chevron alone before it (no medal, no place),
+	-- the character's face and name, its player under it when another name;
+	-- the period and the zone greyed while it is open; a line clicked opens
+	-- its player's card.
+	do
+		S.ns.UI.SelectTab("players")
+		local isolde = S.env.KilledBySavagesFrame
+		local tab = isolde.tabFrames.players
+		Click(tab.filters.ranksButton)
+		local view = tab.ranksView
+		local issues = S.ns.Ranks.Issues()
+		local names = {}
+		for _, player in ipairs(S.ns.Stats.Players("all", "all", true)) do names[player.key] = player.name end
+		local plain, faces, subs, subShown = true, true, true, 0
+		for _, entry in ipairs(Rows(view)) do
+			local data = entry.row.data
+			local first, who = entry.row.cells[1], entry.row.cells[2]
+			if Shown(first.medal) or first.text.text ~= "" or not (first.mark.on and Shown(first.mark)) then plain = false end
+			-- The face drawn from its profile (the mock has no art to show).
+			local info = S.ns.Stats.AuthorInfo(data.guid)
+			if info.race == nil or data.faceRace ~= info.race or data.faceSex ~= info.sex or who.text.text ~= data.name then faces = false end
+			local player = data.playerKey and names[data.playerKey]
+			local sub = player ~= data.name and player or nil
+			if sub then
+				subShown = subShown + 1
+				if not Shown(who.sub) or who.sub.text ~= sub then subs = false end
+			elseif Shown(who.sub) then
+				subs = false
+			end
+		end
+		check("Savages: the ranks to give, a list of their own: a line per character, the chevron alone first, no medal",
+			#Rows(view) == #issues and #issues == 3 and plain and Shown(view.panel) and not Shown(tab.view.panel)
+			and view.caption.text == S.ns.L.RANKS_TITLE_MANY:format(3), #Rows(view))
+		local corinWho = RowFor(view, function(data) return data.guid == T.guid end)
+		local isoldeWho = RowFor(view, function(data) return data.guid == S.guid end)
+		check("Savages: each line has its character's face and name, its player's name under it when another one",
+			faces and subs and subShown == 2 and isoldeWho ~= nil and isoldeWho.cells[2].sub.text == "Isolde la Rouge"
+			and corinWho ~= nil and not Shown(corinWho.cells[2].sub), ("faces %s, players %s, %d under"):format(tostring(faces), tostring(subs),
+			subShown))
+		-- The search, on lines to be made again: dressed all the same.
+		tab.rankRows = nil
+		tab.filters.searchBox:SetText("Isolde")
+		local searched, dressed = Rows(view), true
+		for _, entry in ipairs(searched) do
+			if not Shown(entry.row.cells[2].sub) or entry.row.cells[2].sub.text ~= "Isolde la Rouge" then dressed = false end
+		end
+		check("Savages: the search narrows the list to her two characters, each with her name under it", #searched == 2 and dressed,
+			#searched)
+		tab.filters.searchBox:SetText("")
+		local period = S.ns.UI.State().period
+		Click(isolde.head.periods.buttons[1])
+		Click(isolde.head.periods.buttons[2])
+		check("Savages: the period and the zone greyed and deaf while it is open", isolde.head.periods.disabled == true
+			and isolde.head.buckets.disabled == true and isolde.head.periods.buttons[1].enabled == false
+			and S.ns.UI.State().period == period, S.ns.UI.State().period)
+		local corinLine = RowFor(view, function(data) return data.guid == T.guid end)
+		corinLine:GetScript("OnClick")(corinLine, "LeftButton")
+		check("Savages: a line clicked opens its player's card, the list still open", corinLine ~= nil
+			and tab.selected == corinLine.data.playerKey and Shown(isolde.sheet) and isolde.sheet.titleText.text == "Corin Vale"
+			and Shown(view.panel), isolde.sheet.titleText.text)
+		Click(tab.filters.ranksButton)
+		check("Savages: shut, the ranking back, the period and the zone with it", Shown(tab.view.panel) and not Shown(view.panel)
+			and isolde.head.periods.disabled ~= true and isolde.head.buckets.disabled ~= true)
+	end
+
 	S.ns.Identity.SetMain(nil)
 	T.ns.Identity.SetMain(nil)
 	SetRank(T, 1)
@@ -1176,6 +1259,38 @@ local function TextsInPanels()
 		#cut == 1 and cut[1]:find("cut: one line", 1, true) ~= nil and #tall == 1 and tall[1]:find("line(s)", 1, true) ~= nil
 		and #out == 1 and out[1]:find("out of board", 1, true) ~= nil and #hidden == 0,
 		table.concat(cut, ";") .. " / " .. table.concat(tall, ";") .. " / " .. table.concat(out, ";"))
+
+	-- The ranks to give (1.0.13): the list empty, then with a rule and a
+	-- member without the addon whose note, 29 letters long, calls it an alt,
+	-- its rank and the one expected two of the long ones.
+	local function RanksAudit(client)
+		local window = client.env.KilledBySavagesFrame
+		Click(window.tabButtons.players)
+		local tab = window.tabFrames.players
+		Click(tab.filters.ranksButton)
+		local problems, lines = Layout.Problems(window, client.frames, window), #Rows(tab.ranksView)
+		Click(tab.filters.ranksButton)
+		return problems, lines
+	end
+	for _, player in ipairs(cast) do
+		local problems, lines = RanksAudit(player.client)
+		check(player.label .. ": the ranks to give, empty: every text whole and inside its panel", lines == 0 and #problems == 0,
+			table.concat(problems, " | "):sub(1, 400))
+	end
+	Mock.AddPlayer(Guid(815), { name = "Corvin Ashdale", class = "HUNTER", race = "Dwarf", faction = "Alliance", guild = GUILD })
+	roster[#roster + 1] = { guid = Guid(815), rank = 6, note = "Reroll de Aldric Venn le Sage" }
+	Mock.SetGuildRoster(roster)
+	first.ns.Ranks.Set(2, 4, 0)
+	advance(11)
+	for _, member in ipairs(Mock.clients) do
+		if member.online then member.fire("GUILD_ROSTER_UPDATE") end
+	end
+	advance(5)
+	for _, player in ipairs(cast) do
+		local problems, lines = RanksAudit(player.client)
+		check(player.label .. ": the ranks to give, a line with two long ranks and a long note: every text whole and inside its panel",
+			lines >= 1 and #problems == 0, lines .. " lines; " .. table.concat(problems, " | "):sub(1, 400))
+	end
 
 	for _, player in ipairs(cast) do
 		local errors = player.client.db().errors

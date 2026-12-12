@@ -22,6 +22,10 @@ read_globals = {
 	"FCF_OpenNewWindow", "FCF_Close", "FCF_IsChatWindowIndexActive", "FCFDock_GetSelectedWindow",
 	"FCFDock_SelectWindow", "GENERAL_CHAT_DOCK", "GetChatWindowInfo", "NUM_CHAT_WINDOWS", "Constants", "C_UI", "ReloadUI",
 	"HideUIPanel", "SettingsPanel",
+	-- The saved chat setup's own setters (the tab made ready at login, 1.0.13).
+	"SetChatWindowName", "SetChatWindowDocked", "SetChatWindowShown", "SetChatWindowColor", "SetChatWindowAlpha",
+	"GetChatWindowMessages", "RemoveChatWindowMessages", "GetChatWindowChannels", "RemoveChatWindowChannel",
+	"DEFAULT_CHATFRAME_COLOR", "DEFAULT_CHATFRAME_ALPHA",
 
 	-- Where we are
 	"IsInInstance", "GetInstanceInfo", "GetRealZoneText", "GetSubZoneText", "C_Map", "C_PvP",

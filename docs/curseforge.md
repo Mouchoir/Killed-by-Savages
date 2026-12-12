@@ -53,17 +53,22 @@ their kills with the rest of the guild, right inside the game.
 - **Battlegrounds done right.** The game hides enemies during a match, so
   the final scoreboard is kept instead, and every guildmate on it is
   credited, with or without the addon.
-- **Kill feed.** Optional: every guild kill and death in your chat, your
-  guildmate always first: "X (38) killed Y (41) (2-1)", "X (38) was killed
-  by Y (41) (2-2)". Enemy levels come in the colour the game gives them on
-  the target frame, with its skull for one too high to read. In a tab of
-  its own, made for you with one button, or in your main chat.
+- **Kill feed.** On by default, one box to turn it off: every guild kill
+  and death in your chat, your guildmate always first: "X (38) killed Y
+  (41) (2-1)", "X (38) was killed by Y (41) (2-2)". Enemy levels come in
+  the colour the game gives them on the target frame, with its skull for
+  one too high to read. In a tab of its own, set up for you at login and
+  shown after a /reload, or in your main chat.
 - **Your own corner.** Your characters, the role each one plays and which
   one is your main, your numbers, your own hunting board, and the name the
   board shows for you.
 - **Guild ranks to give.** The guild master picks the rank a main needs
   once it runs the addon, and the rank of alts. The ranks it chooses then
-  see, right on the board, who is still waiting for a promotion.
+  see, right on the board, who is still waiting for a promotion, and a list
+  of every rank to give in the guild. A player who names no main has one by
+  default: its character already at the main's rank, else its first
+  character with the addon. A public note that starts with "Reroll" marks an
+  alt, even for a member without the addon.
 - **Guild announcements.** Officers write a raid night or an event on the
   board, with its date and the link of the Discord message, for the whole
   guild or for some ranks, classes or roles. The members it is for get a
@@ -127,7 +132,11 @@ guilde présent, avec ou sans l'addon. Le tableau signale aussi qui n'a pas
 l'addon à jour, et vous prévient quand c'est le vôtre. Le maître de guilde
 peut indiquer le grade attendu d'un personnage principal et celui des
 rerolls : les grades qu'il choisit voient alors, sur le tableau, qui attend
-encore sa promotion. Les officiers peuvent aussi y écrire les annonces de
+encore sa promotion, et la liste de tous les grades à donner dans la
+guilde. Un joueur qui ne désigne pas de main en a un par défaut : son
+personnage qui a déjà le grade des mains, sinon son premier personnage avec
+l'addon. Une note publique qui commence par « Reroll » désigne un reroll,
+même pour un membre sans l'addon. Les officiers peuvent aussi y écrire les annonces de
 la guilde (soirée de raid, événement, avec sa date et le lien du message
 Discord), pour toute la guilde ou pour certains grades, classes ou rôles :
 les membres concernés sont prévenus jusqu'à ce qu'ils l'aient regardée ou

@@ -116,8 +116,9 @@ addon opens it too), on four pages: General (the look, the minimap button,
 reminders of new versions, the window scale and the kill feed),
 Animations, Bounties, and Tests, which plays each moment of the alerts
 again (see below). The scale applies when the slider is let go. The kill
-feed is on by default for the members of the guild Savages (once: a choice
-made in its box stays the player's), off elsewhere. Ticked, every kill and
+feed is on by default for every player since 1.0.13 (from 1.0.7 for the
+members of the guild Savages only), once: a player who unticked it, or
+whose feed went off as its tab was closed, keeps it off. Ticked, every kill and
 death of the guild in the world is a line of the chat, the member of the
 guild always first: "X
 (38) killed Y (41) (2-1)", "X (38) was killed by Y (41) (2-2)". The score
@@ -135,19 +136,30 @@ from its scoreboard, "X (38) finished a match in Arathi Basin: 12 kills, 3
 killing blows, 4 deaths". The bounties have their lines too: a price put on
 a head, a bounty filled.
 The lines go to a chat tab named "Kills". While the character has no such
-tab they are not shown, and a line in the main chat says how to make it:
-25 seconds after login, each time the board opens, and at the first line
-that finds no tab. The second box, "In the chat tab named Kills", unticked,
-sends the lines to the main chat instead. The tab is the player's to make (right-click the General tab,
-"New Window", name it Kills), or the Options tab makes it: while the feed
-wants a tab that is not there, a button, "Create the Kills tab (reloads the
-interface)", opens it and reloads the interface in the same breath. Closing
-the tab turns the feed off. That button aside, the addon never opens,
-closes or selects a chat window: run from an addon, the game's chat window
-code marks the chat edit box as the addon's, and for the rest of the
-session a group message fails on a secret value and `/invite` is refused as
-a protected call (seen with 1.0.0, fixed in 1.0.1). The reload that follows
-the button ends that session, and the mark with it.
+tab they are not shown. Since 1.0.13 the addon makes the tab ready once per
+character, 25 seconds after login: it writes it in the character's chat
+setup (named Kills, docked after the last tab, receiving no chat channel)
+with the client's own setters, a line says so, and the tab appears at the
+next `/reload` or login, built by the client as it builds every tab. Only
+when the tab is missing beyond doubt (two looks 10 seconds apart, no
+window of that name, even closed) and out of combat, of instances and of
+the chat lockdown; otherwise at a later login. Unticked or sent to the
+main chat in that same session, the setup is taken back. Short of that,
+a line in the main chat says how to make the tab: 25 seconds after login,
+each time the board opens, and at the first line that finds no tab. The
+second box, "In the chat tab named Kills", unticked, sends the lines to
+the main chat instead. The tab is also the player's to make (right-click
+the General tab, "New Window", name it Kills), or the Options tab makes
+it: while the feed wants a tab that is not there, a button, "Create the
+Kills tab (reloads the interface)", opens it and reloads the interface in
+the same breath (a tab made ready at this login: the reload alone shows
+it). Closing the tab turns the feed off. That button aside, the addon
+never opens, closes or selects a chat window: run from an addon, the
+game's chat window code marks the chat edit box as the addon's, and for
+the rest of the session a group message fails on a secret value and
+`/invite` is refused as a protected call (seen with 1.0.0, fixed in
+1.0.1). The reload that follows the button ends that session, and the
+mark with it. Making the tab ready runs none of that code.
 
 `/kbs preview` writes a dozen example lines where the feed's lines go (its
 tab when there is one and it is wanted, else the main chat), made by the
@@ -173,9 +185,21 @@ alt that has not logged in since a change does not bring the old one back.
 A player can also say which of its characters is its main, with the button
 next to it in the Me tab; the button again names none. The main goes out
 with the profile of whichever of its characters is played, and is the one
-its characters stated last. A player with no display name goes by its main,
-else by its character with the most kills. The Me tab lists every character
-of the player the board knows, with or without a kill in the period.
+its characters stated last. Since 1.0.13 a player that names none (or one
+no longer in the guild) has a main by default: among its characters not at
+the guild's rank of alts and not called an alt by their guild note (see
+Guild ranks to give), one already at the rank expected of a main or above,
+else any of them; of those, the first to start
+recording, which is when its journal's first line is dated, the same in
+every copy of it. Characters with nothing held yet come after, then the
+order of their GUIDs decides, so every member's board picks the same one.
+With no rule on ranks, the main by default is simply the first character to
+record. The Me tab shows it on its button ("Main by default"; a grey star in
+the Savages look), and the button of the main named again brings it back. A
+player with no display name goes by its main, named or by default; one
+whose characters all hold the rank of alts, or are called alts by their
+notes, goes by the first of them to record. The Me tab lists every character of the player the board knows,
+with or without a kill in the period.
 
 A bar above the lists finds and narrows. Its search box takes any part of
 a name, whatever the case or the accents ("sor" finds "Søren"): on the
@@ -223,23 +247,43 @@ the one held; that character says it again at its login and to members who
 log in while it is online, so a member gets it the first time both are
 online. It is kept with the names of its ranks: when one is renamed or
 moved, the rule rests until it is sent again, rather than point at another
-rank. For the members allowed to see, an orange square before the rank
-marks a character (Characters tab) or a player (Players tab) with a rank to
-give, and the tooltip says which rank it holds and which is expected. One
-with nothing to show for the period is listed for them all the same, after
-the ranking, with zeros: a member who just installed the addon is seen
-before its first kill, and the search finds it. On the Players tab the
-"Ranks to give" button keeps only those players, and says how many they
-are while there are any. The right to see is read from the rank held each
-time it is asked: a demotion takes the marks, the rows added, the button
-and its filter away, a promotion brings them back.
-With a main named, the main is held to the expected rank or above and the
-player's other characters to the rank of alts, no other; with none named
-nothing is guessed, and the player is marked only when none of its
-characters holds the expected rank.
-Only characters whose profile is held, which is what running the addon
-leaves, are looked at. None of this is secret: every member reads every
-rank in the game's own guild panel.
+rank. For the members allowed to see, a chevron before the rank marks a
+character (Characters tab) or a player (Players tab) with a rank to give,
+up for a rank more and down for a rank less, and the tooltip says which
+rank it holds and which is expected. One with nothing to show for the
+period is listed for them all the same, after the ranking, with zeros: a
+member who just installed the addon is seen before its first kill, and the
+search finds it. On the Players tab the "Ranks to give" button, which says
+how many there are while there are any, opens a list of its own (since
+1.0.13; until then it kept the marked players of the ranking): one line per
+character whose rank is not the one expected, with the rank it holds, the
+one expected and why (its main, its main by default, an alt, its guild
+note, no main), the first ranks to give first, then by the rank held and
+by name; the same whatever the period, the zone and the kills, so the
+period and the zone are greyed while it is open. The search narrows it,
+and a line clicked opens its player's card in the Savages look. The right
+to see is read from the rank held each time it is asked: a demotion takes
+the marks, the rows added, the button and its list away, a promotion
+brings them back.
+The main, named or by default (since 1.0.13: until then nothing was
+guessed), is held to the expected rank or above and the player's other
+characters to the rank of alts, no other: a player with one character at
+the rank of mains sees its other characters marked until they hold the rank
+of alts, whichever of them it plays most. The tooltip says when the main is
+one by default, and for an alt which main it is held against. A player
+that names no main and whose characters all hold the rank of alts has no
+main: as before 1.0.13, it is marked when none of them holds the expected
+rank.
+Since 1.0.13 a guild member's public note that starts with "reroll" (in
+any case, spaces before it allowed) calls its character an alt: with the
+addon it is never a main by default, though a main its player names stays
+its main; without the addon the member is held to the rank of alts all the
+same, the line saying its note. "Reroll" further on in a note counts for
+nothing, and a note changed in the guild is read at once. Otherwise only
+characters whose profile is held, which is what running the addon leaves,
+are looked at: a member without the addon and without such a note has
+nothing said of it. None of this is secret: every member reads every rank
+and every public note in the game's own guild panel.
 
 The window's footer says where the sync with the guild stands: the seconds
 before the login announcement, the pages coming in, or how many journals are
@@ -273,9 +317,9 @@ their names, versions and when each was last heard from. A player counts
 once, judged by the character heard from last, so it drops off as soon as
 any of its characters runs the new version. Since 1.0.12 it shows under
 the main it chose, read as for the players ranking, when that main is one
-of its characters in the guild; else under its display name, else under
-its character with the most kills. Builds deployed by
-`scripts\dev.ps1` say `X.Y.Z-dev` and are never announced.
+of its characters in the guild; else under its display name, else (since
+1.0.13) under its main by default, as on the players ranking. Builds
+deployed by `scripts\dev.ps1` say `X.Y.Z-dev` and are never announced.
 
 ## Bounties
 
@@ -488,12 +532,13 @@ What is new since 1.0.7 is on by default for the members of the guild
 Savages only (the guild of the character played, by its exact name): other
 guilds keep what they had and turn it on in the Options. A setting the
 player never touched follows the guild of the character played; one the
-player touched stays the player's, for the whole account.
+player touched stays the player's, for the whole account. The kill feed
+is on for every guild since 1.0.13.
 
 | Setting | Guild Savages | Other guilds |
 |---|---|---|
 | Look | Savages | Classic |
-| Kill feed (General page) | on, once: a choice made stays | off |
+| Kill feed (General page) | on, once: a choice made stays | on since 1.0.13, once: a choice made stays |
 | Animate my moments (kills, sprees, nemesis, prey) | on | off |
 | Entering and leaving the podium | on | off |
 | Kill sprees | off | off |

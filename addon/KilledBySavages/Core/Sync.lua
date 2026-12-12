@@ -591,9 +591,10 @@ end
 -- chose, read as the players ranking reads it (the word of its character
 -- that stated its profile last, among those whose version says one), when
 -- that main is one of its characters here; else the alias of the character
--- heard from last, else the character with the most kills ever. characters
--- come latest heard first.
-local function PlayerName(characters)
+-- heard from last, else its main by default (Stats.Mains, since 1.0.13),
+-- else the character with the most kills ever. characters come latest
+-- heard first; key is the player's.
+local function PlayerName(characters, key)
 	local word
 	for _, character in ipairs(characters) do
 		if character.main ~= nil and (not word or character.statedAt > word.statedAt
@@ -607,6 +608,9 @@ local function PlayerName(characters)
 		end
 	end
 	local alias = characters[1] and characters[1].alias
+	if alias then return alias end
+	local chosen = ns.Stats and ns.Stats.Mains()[key]
+	if chosen then return ns.Stats.AuthorInfo(chosen.guid).name end
 	local main, mainKills
 	for _, character in ipairs(characters) do
 		local kills = ns.Stats and ns.Stats.Character(character.guid, "all", "all").kills or 0
@@ -614,7 +618,7 @@ local function PlayerName(characters)
 			main, mainKills = character, kills
 		end
 	end
-	return alias or (main and main.name) or "?"
+	return main and main.name or "?"
 end
 
 -- The guild members whose addon is older than the newest release, by
@@ -651,7 +655,7 @@ function Sync.Outdated()
 			if member.online then group.online = true end
 		end
 	end
-	for _, group in pairs(groups) do
+	for key, group in pairs(groups) do
 		table.sort(group.characters, function(a, b)
 			if a.at ~= b.at then return a.at > b.at end
 			return a.name < b.name
@@ -660,7 +664,7 @@ function Sync.Outdated()
 		local numbers = Numbers(last.version)
 		if numbers and Newer(newestNumbers, numbers) then
 			result.players[#result.players + 1] = {
-				name = PlayerName(group.characters), version = last.version, online = group.online,
+				name = PlayerName(group.characters, key), version = last.version, online = group.online,
 				seen = last.at > 0 and last.at or nil, silent = Newer(VERSION_TELLS_SINCE, numbers),
 			}
 		end

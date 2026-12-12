@@ -289,6 +289,7 @@ function Theme.ButtonGroup(parent, options, width, onSelect)
 			button:SetPoint("LEFT", previous, "RIGHT", 4, 0)
 		end
 		button:SetScript("OnClick", function()
+			if group.disabled then return end
 			group:Select(option.value)
 			if onSelect then onSelect(option.value) end
 		end)
@@ -299,6 +300,14 @@ function Theme.ButtonGroup(parent, options, width, onSelect)
 		self.value = value
 		for _, button in ipairs(self.buttons) do
 			button:SetSelected(button.value == value)
+		end
+	end
+	-- Greyed and deaf while what it chooses does not apply to what is shown.
+	function group:SetEnabled(on)
+		self.disabled = not on or nil
+		for _, button in ipairs(self.buttons) do
+			if button.SetEnabled then button:SetEnabled(on and true or false) end
+			button:SetAlpha(on and 1 or 0.4)
 		end
 	end
 	function group:Width()

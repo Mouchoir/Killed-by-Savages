@@ -40,8 +40,10 @@ Stats.BUCKETS = { "w", "b", "all" }
 -- authors: each journal's aggregate. distinct: the enemy deaths of each
 -- week, by week index. The others are what the window asks for, by period.
 -- enemies: the hunting board's lists, by kind, period, bucket, filter and
--- week, emptied wherever the players' lists are.
-local cache = { authors = {}, guild = {}, players = {}, feed = {}, credits = nil, distinct = {}, enemies = {} }
+-- week, emptied wherever the players' lists are. mains: each player's main
+-- (Stats.Mains), dropped wherever the players' lists are, and when the
+-- rule on ranks or my own main changes.
+local cache = { authors = {}, guild = {}, players = {}, feed = {}, credits = nil, distinct = {}, enemies = {}, mains = nil }
 local WarmForget                       -- the aggregate being made after login, dropped (below)
 local keepFrom, keepUntil = nil, 0     -- the aggregates keep a week's scores from this week on, until then (KeepFrom)
 
@@ -63,7 +65,7 @@ function Stats.RefreshAnchor()
 		ns.db.weekAnchor = Util.Now() + seconds
 		-- Weeks are counted from the anchor: nothing worked out before holds.
 		cache.authors, cache.guild, cache.players, cache.feed, cache.credits, cache.distinct = {}, {}, {}, {}, nil, {}
-		cache.enemies = {}
+		cache.enemies, cache.mains = {}, nil
 		keepFrom = nil
 		if WarmForget then WarmForget(nil) end
 	end
@@ -181,6 +183,8 @@ end
 -- of deaths to the character's own blow (Records.NotPvp). The rest is
 -- what folding one more record in needs: the seq the journal was read up
 -- to, the lifetime counts of its kills, its counter records, its last death.
+-- first is the time of the journal's first record (seq 1), once held: when
+-- its character started recording (Stats.Mains).
 local function NewAggregate()
 	return {
 		weeks = {}, kills = {}, deaths = {}, victims = {}, killers = {}, victimsB = {}, killersB = {}, repeats = {}, notPvp = {},
@@ -374,6 +378,7 @@ end
 local function Fold(agg, author, guid, record, seq, text)
 	agg.records = agg.records + 1
 	if seq > agg.maxSeq then agg.maxSeq = seq end
+	if seq == 1 then agg.first = record.t end
 	local week = math.floor((record.t - agg.anchor) / WEEK)
 	local weekly = agg.weeks[week]
 	if not weekly then
@@ -886,6 +891,112 @@ function Stats.AuthorInfo(guid)
 end
 
 --------------------------------------------------------------------------------
+-- Each player's main (1.0.13)
+--
+-- One answer for every view and every member: the names on the boards, the
+-- cards, the Me tab, the list of outdated addons and the ranks to hand out
+-- (Ranks). The main a player names (see Identity): the last word of its
+-- characters, mine the one set here. Named none, or one no longer in the
+-- guild, a main by default: among its characters not at the rule's rank
+-- of alts and with no public note that calls them an alt ("Reroll de X",
+-- see Identity.RerollNote), one already at the rank a main must hold or
+-- above, else any of them; of those, the first to start recording, which
+-- is when its journal begins (its first record, the same in every copy of
+-- the journal), those with nothing held yet after them, then by guid: the
+-- same answer whatever order the data is read in. A player whose
+-- characters all hold the rank of alts or a note of an alt is told by
+-- alts: the board names it after the first of them, and the ranks judge
+-- each by its rank and its note (Ranks).
+-- Characters in the roster that ran the addon (a profile), as Ranks sees
+-- them.
+--------------------------------------------------------------------------------
+
+-- When a character started recording: the time of its journal's first
+-- record, nil while none is held (nothing recorded yet, or that page still
+-- to come).
+local function Started(guid)
+	return Stats.AuthorAggregate(guid).first
+end
+
+local function StartedFirst(a, b)
+	if (a.started ~= nil) ~= (b.started ~= nil) then return a.started ~= nil end
+	if a.started ~= nil and a.started ~= b.started then return a.started < b.started end
+	return a.guid < b.guid
+end
+
+-- The first of some characters to start recording; with one, nothing read.
+local function Earliest(list)
+	if #list == 1 then return list[1] end
+	for _, character in ipairs(list) do character.started = Started(character.guid) end
+	local best = list[1]
+	for index = 2, #list do
+		if StartedFirst(list[index], best) then best = list[index] end
+	end
+	return best
+end
+
+-- Every such player by its key: { guid = its main, named = whether its
+-- player named it, alts = every character at the rank of alts or noted as
+-- an alt, none named }.
+function Stats.Mains()
+	if cache.mains then return cache.mains end
+	local rule = ns.Ranks and ns.Ranks.Rule() or nil
+	local alts = rule and rule.reroll and rule.reroll.index or nil
+	local expected = rule and rule.expected and rule.expected.index or nil
+	local players = {}
+	for tail, member in pairs(Identity.roster.byTail) do
+		local guid = member.guid or ("Player-" .. tail)
+		local author = ns.db.authors[guid]
+		local profile = author and author.profile
+		if type(profile) == "table" then
+			local key = profile.playerKey or ("char:" .. guid)
+			local list = players[key]
+			if not list then
+				list = {}
+				players[key] = list
+			end
+			list[#list + 1] = { guid = guid, tail = tail, rank = type(member.rankIndex) == "number" and member.rankIndex or nil,
+				main = profile.main, at = math.max(author.profileAt or 0, author.lastHello or 0),
+				noted = Identity.RerollNote(member) ~= nil }
+		end
+	end
+	local mains = {}
+	for key, list in pairs(players) do
+		-- The main its characters named last; mine is the one set here.
+		local word, wordAt, wordGuid, mine
+		for _, character in ipairs(list) do
+			if character.guid == Identity.me.guid then mine = true end
+			if character.main ~= nil and (not wordAt or character.at > wordAt or (character.at == wordAt and character.guid < wordGuid)) then
+				word, wordAt, wordGuid = character.main, character.at, character.guid
+			end
+		end
+		if mine then word = Util.Tail(Identity.Main()) end
+		local named
+		for _, character in ipairs(list) do
+			if word and character.tail == word then named = character end
+		end
+		if named then
+			mains[key] = { guid = named.guid, named = true }
+		else
+			local open, reached = {}, {}
+			for _, character in ipairs(list) do
+				if (character.rank == nil or character.rank ~= alts) and not character.noted then
+					open[#open + 1] = character
+					if expected and character.rank and character.rank <= expected then reached[#reached + 1] = character end
+				end
+			end
+			if #open == 0 then
+				mains[key] = { guid = Earliest(list).guid, named = false, alts = true }
+			else
+				mains[key] = { guid = Earliest(#reached > 0 and reached or open).guid, named = false }
+			end
+		end
+	end
+	cache.mains = mains
+	return mains
+end
+
+--------------------------------------------------------------------------------
 -- Characters and players
 --------------------------------------------------------------------------------
 
@@ -933,12 +1044,14 @@ end
 
 -- Characters grouped by Battle.net account: a player. Only characters still
 -- in the guild count. The name is the alias the player chose, else that of
--- its main: the character it named so, else the one with the most kills
--- ever. With everyone, the players with nothing to show for the period too.
+-- its main (Stats.Mains): the character it named so, else the one by
+-- default. With everyone, the players with nothing to show for the period
+-- too.
 function Stats.Players(period, bucket, everyone)
 	-- The week is part of the key: at the weekly reset "this week" is another.
 	local key = period .. ":" .. bucket .. (everyone and ":everyone:" or ":") .. Stats.CurrentWeek()
 	if cache.players[key] then return cache.players[key] end
+	local mains = Stats.Mains()
 	local groups = {}
 	local known = KnownGuids()
 	for tail, member in pairs(Identity.roster.byTail) do
@@ -961,12 +1074,6 @@ function Stats.Players(period, bucket, everyone)
 				kills = sum.kills, ever = ever.kills, deaths = sum.deaths }
 			local word = { guid = guid, alias = info.alias, at = info.statedAt or 0 }
 			if not group.word or StatedLater(word, group.word) then group.word = word end
-			-- The main too is the last word of the player's characters, among
-			-- those whose version says one.
-			if info.main ~= nil and (not group.mainWord or word.at > group.mainWord.at
-				or (word.at == group.mainWord.at and guid < group.mainWord.guid)) then
-				group.mainWord = { guid = guid, at = word.at, main = info.main }
-			end
 			if guid == Identity.me.guid then group.me = true end
 		end
 	end
@@ -977,15 +1084,18 @@ function Stats.Players(period, bucket, everyone)
 				if a.ever ~= b.ever then return a.ever > b.ever end
 				return a.name < b.name
 			end)
-			-- My own main is the one set here, whatever my profiles still say.
-			local mainTail = group.mainWord and group.mainWord.main or nil
-			if group.me then mainTail = Util.Tail(Identity.Main()) end
+			-- The main the ranks hold to the expected rank, named or by
+			-- default, even with nothing on the board yet; a character
+			-- that never ran the addon is its own.
+			local chosen = mains[group.key]
 			local main
-			for _, character in ipairs(group.characters) do
-				if mainTail and character.tail == mainTail then main = character end
+			if chosen then
+				for _, character in ipairs(group.characters) do
+					if character.guid == chosen.guid then main = character end
+				end
+				main = main or Stats.AuthorInfo(chosen.guid)
 			end
-			group.mainDeclared = main ~= nil
-			group.mainWord = nil
+			group.mainDeclared = chosen ~= nil and chosen.named == true
 			main = main or group.characters[1]
 			-- My own name is the one set here, whatever the profiles of
 			-- my other characters still say.
@@ -1516,7 +1626,7 @@ function Stats.Invalidate(guid, record, replaced, seq)
 		cache.authors = {}
 		WarmForget(nil)
 	end
-	cache.guild, cache.players, cache.feed, cache.enemies = {}, {}, {}, {}
+	cache.guild, cache.players, cache.feed, cache.enemies, cache.mains = {}, {}, {}, {}, nil
 	if one then
 		if record.type == "K" then DropDistinct(record.t) end
 		if record.type == "M" then cache.credits = nil end
@@ -1559,7 +1669,7 @@ function Stats.PageStored(guid, seqs)
 		end
 	end
 	ns.Count("stats.pageFolded")
-	cache.guild, cache.players, cache.feed, cache.enemies = {}, {}, {}, {}
+	cache.guild, cache.players, cache.feed, cache.enemies, cache.mains = {}, {}, {}, {}, nil
 	ns.Fire("StatsChanged", guid)
 end
 
@@ -1575,18 +1685,27 @@ end)
 -- Another set of journals is the guild's (a guild joined or left, a member's journal just come): what one journal says stays, what is put together from them is made again.
 ns.Hook("ScopeChanged", function()
 	cache.guild, cache.players, cache.feed, cache.distinct, cache.credits = {}, {}, {}, {}, nil
-	cache.enemies = {}
+	cache.enemies, cache.mains = {}, nil
 	ns.Fire("StatsChanged")
 end)
 -- A profile says who a character is, not what it did: the journals'
 -- aggregates stay, only the lists that show names are made again.
 ns.Hook("ProfileChanged", function(guid)
-	cache.players, cache.feed, cache.enemies = {}, {}, {}
+	cache.players, cache.feed, cache.enemies, cache.mains = {}, {}, {}, nil
 	ns.Fire("StatsChanged", guid)
 end)
 -- The roster says who is a member and what they are called: the guild's
 -- totals read neither, and stay.
-ns.Hook("RosterUpdated", function() cache.players, cache.feed, cache.enemies = {}, {}, {} end)
+ns.Hook("RosterUpdated", function() cache.players, cache.feed, cache.enemies, cache.mains = {}, {}, {}, nil end)
+-- The rule on ranks says which characters may be a main by default: the
+-- players' names and mains are made again, and whatever shows them told.
+ns.Hook("RanksChanged", function()
+	cache.players, cache.feed, cache.enemies, cache.mains = {}, {}, {}, nil
+	ns.Fire("StatsChanged")
+end)
+-- My own main, set here: my profile goes out with it (ProfileChanged) when
+-- this character is known; here even when it is not yet.
+ns.Hook("MainChanged", function() cache.players, cache.feed, cache.enemies, cache.mains = {}, {}, {}, nil end)
 -- The hunting board's lists serve the board alone: they go when it closes.
 ns.Hook("BoardHidden", function() cache.enemies = {} end)
 
@@ -1621,7 +1740,7 @@ local function WatchWeek()
 	local next = Stats.WeekStart(Stats.CurrentWeek() + 1)
 	Util.After(math.max(1, next - Util.Now() + 1), "stats-week", function()
 		if weekToken ~= token then return end
-		cache.guild, cache.players, cache.feed, cache.enemies = {}, {}, {}, {}
+		cache.guild, cache.players, cache.feed, cache.enemies, cache.mains = {}, {}, {}, {}, nil
 		local from = KeepFrom()
 		for _, agg in pairs(cache.authors) do DropOldScores(agg, from) end
 		if warm and warm.job then DropOldScores(warm.job.agg, from) end
@@ -1640,4 +1759,15 @@ ns.Hook("Debug", function()
 	local guild = Stats.Guild("all", "all")
 	ns.Print(("stats: %d journal(s), %d kills, %d distinct enemy deaths, %d deaths, week %d since anchor %s"):format(
 		guild.authors, guild.kills, guild.distinct, guild.deaths, Stats.CurrentWeek(), Util.Stamp(Stats.Anchor())))
+	local named, byDefault, alts = 0, 0, 0
+	for _, main in pairs(Stats.Mains()) do
+		if main.named then
+			named = named + 1
+		elseif main.alts then
+			alts = alts + 1
+		else
+			byDefault = byDefault + 1
+		end
+	end
+	ns.Print(("mains: %d named, %d by default, %d players with every character at the rank of alts"):format(named, byDefault, alts))
 end)

@@ -218,12 +218,13 @@ end
 function Mock.GuildRoster()
 	local copy = {}
 	for index, entry in ipairs(guildRoster) do
-		copy[index] = { guid = entry.guid, rank = entry.rank }
+		copy[index] = { guid = entry.guid, rank = entry.rank, note = entry.note }
 	end
 	return copy
 end
 
--- Entries are GUIDs (rank 3, a member) or { guid = ..., rank = n }.
+-- Entries are GUIDs (rank 3, a member) or { guid = ..., rank = n, note =
+-- its public note: a string, Mock.SECRET, or anything a test needs }.
 function Mock.SetGuildRoster(list)
 	guildRoster = {}
 	for index, entry in ipairs(list) do
@@ -933,23 +934,30 @@ function Mock.NewClient(spec)
 		env.ChatFrame1 = env.DEFAULT_CHAT_FRAME
 		env.DEFAULT_CHAT_FRAME.GetID = function() return 1 end
 		client.selected = env.DEFAULT_CHAT_FRAME
+		-- FCF_IsChatWindowIndexActive: the saved shown flag, or the frame
+		-- docked. A window whose setup was written while its frame was not in
+		-- use (setupOnly, below) has no docked frame before the next load.
 		local function ChatActive(index)
 			if index <= 3 then return true end
 			local window = client.windows[index]
-			return window ~= nil and (window.shown or window.docked ~= nil)
+			return window ~= nil and (window.shown or (window.docked ~= nil and not window.setupOnly))
 		end
 		local function ChatFrameFor(index, window)
+			local groups = {}
+			for _, group in ipairs(window.groups or {}) do groups[#groups + 1] = group end
 			window.frame = setmetatable({
-				messageTypeList = {}, channelList = {},
+				messageTypeList = groups, channelList = {},
 				GetID = function() return index end,
 				IsShown = function()
 					if window.frameShown == "fails" then error("IsShown is not available now") end
+					if window.setupOnly then return false end
 					if window.frameShown ~= nil then return window.frameShown end
 					return window.shown and true or false
 				end,
 				AddMessage = function(_, text) window.lines[#window.lines + 1] = text end,
 			}, { __index = function(_, key)
 				if key ~= "isDocked" then return nil end
+				if window.setupOnly then return nil end
 				if rawequal(window.frameDocked, SECRET) then return SECRET end
 				if window.frameDocked ~= nil then return window.frameDocked and 1 or nil end
 				return window.docked ~= nil and 1 or nil
@@ -957,29 +965,47 @@ function Mock.NewClient(spec)
 			env["ChatFrame" .. index] = window.frame
 			env["ChatFrame" .. index .. "Tab"] = {
 				IsShown = function()
+					if window.setupOnly then return false end
 					if window.tabShown ~= nil then return window.tabShown end
 					return (window.shown or window.docked ~= nil) and true or false
 				end,
 			}
 		end
-		for index, window in pairs(client.windows) do ChatFrameFor(index, window) end
+		-- A load builds every frame from the saved setup.
+		for index, window in pairs(client.windows) do
+			window.setupOnly = nil
+			ChatFrameFor(index, window)
+		end
+		-- A test seam: the voice window closed (not shown, not docked), its
+		-- frame there, as a client may have it; it stays the client's own.
+		if client.voiceClosed then
+			env.ChatFrame3 = { GetID = function() return 3 end, AddMessage = function() end, IsShown = function() return false end }
+		end
 		env.FCF_IsChatWindowIndexActive = ChatActive
 		env.GetChatWindowInfo = function(index)
 			-- A test seam: the client refuses to describe its chat windows.
 			if client.chatInfoBroken then error("GetChatWindowInfo is not available now") end
-			if index == 1 then return "General", 14, 1, 1, 1, 1, true, false, 1, false end
-			if index == 2 then return "Combat Log", 14, 1, 1, 1, 1, false, false, 2, false end
-			if index == 3 then return "Voice", 14, 1, 1, 1, 1, false, false, 3, false end
+			-- Test seams: the client's own windows say no dock position
+			-- (chatInfoUndocked), or the voice window is closed (voiceClosed).
+			local undocked = client.chatInfoUndocked
+			if index == 1 then return "General", 14, 1, 1, 1, 1, true, false, not undocked and 1 or nil, false end
+			if index == 2 then return "Combat Log", 14, 1, 1, 1, 1, false, false, not undocked and 2 or nil, false end
+			if index == 3 then
+				if client.voiceClosed or undocked then return "Voice", 14, 1, 1, 1, 1, false, false, nil, false end
+				return "Voice", 14, 1, 1, 1, 1, false, false, 3, false
+			end
 			local window = client.windows[index]
 			if not window then return "", 14, 1, 1, 1, 1, false, false, nil, false end
 			-- Test seams: the saved setup lags behind the frames and calls the
 			-- window neither shown nor docked, or the client keeps one of the
-			-- two to itself (chatInfoSecret = "shown" or "docked").
+			-- two to itself (chatInfoSecret = "shown" or "docked"), or its name
+			-- (chatInfoSecret = "name").
 			if client.chatInfoStale then return window.name, 14, 1, 1, 1, 1, false, false, nil, false end
-			local shown, docked = window.shown, window.docked
+			local name, shown, docked = window.name, window.shown, window.docked
 			if client.chatInfoSecret == "shown" then shown = SECRET end
 			if client.chatInfoSecret == "docked" then docked = SECRET end
-			return window.name, 14, 1, 1, 1, 1, shown, false, docked, false
+			if client.chatInfoSecret == "name" then name = SECRET end
+			return name, 14, 1, 1, 1, 1, shown, false, docked, false
 		end
 		-- Opening, closing or selecting a chat window from an addon taints the
 		-- game's chat edit box: only the player may (client.asPlayer), every
@@ -1012,9 +1038,11 @@ function Mock.NewClient(spec)
 						if other.docked then dock = math.max(dock, other.docked) end
 					end
 					window.name, window.lines, window.shown, window.docked = name, {}, true, dock + 1
+					-- What it receives, in the saved setup too; the frame is built now.
+					window.groups = noDefaultChannels and {} or { "SAY", "YELL", "GUILD" }
+					window.channels, window.setupOnly = {}, nil
 					client.windows[index] = window
 					ChatFrameFor(index, window)
-					if not noDefaultChannels then window.frame.messageTypeList = { "SAY", "YELL", "GUILD" } end
 					client.selected = window.frame
 					return window.frame, index
 				end
@@ -1025,9 +1053,64 @@ function Mock.NewClient(spec)
 			local window = client.windows[frame:GetID()]
 			if not window then return end
 			window.shown, window.docked = false, nil
+			window.groups, window.channels = {}, {}
 			frame.messageTypeList, frame.channelList = {}, {}
 			if client.selected == frame then client.selected = env.DEFAULT_CHAT_FRAME end
 		end
+		-- The client's own setters of the saved chat setup, the ones Blizzard's
+		-- chat code calls when the player changes a window: they write what
+		-- the client keeps of a window (and saves in chat-cache.txt), not its
+		-- frame, and run none of the chat code, so nothing is marked. A window
+		-- written this way while not in use keeps its frame as it is until the
+		-- next load builds it from the setup (setupOnly). Every call is listed
+		-- in client.setupWrites; a test seam makes one refuse
+		-- (client.chatSetupBroken = its name).
+		local function SetupOf(name, index)
+			client.setupWrites = client.setupWrites or {}
+			client.setupWrites[#client.setupWrites + 1] = name
+			if client.chatSetupBroken == name then error(name .. " is not available now") end
+			-- Windows 1 to 3 are the client's own: no addon writes them.
+			assert(type(index) == "number" and index > 3 and index <= env.NUM_CHAT_WINDOWS, "chat window " .. tostring(index))
+			local window = client.windows[index]
+			if not window then
+				window = { name = "", lines = {} }
+				client.windows[index] = window
+				ChatFrameFor(index, window)
+			end
+			if window.setupOnly == nil and not ChatActive(index) then window.setupOnly = true end
+			return window
+		end
+		env.SetChatWindowName = function(index, name) SetupOf("SetChatWindowName", index).name = name end
+		env.SetChatWindowShown = function(index, shown) SetupOf("SetChatWindowShown", index).shown = shown and true or false end
+		env.SetChatWindowDocked = function(index, docked) SetupOf("SetChatWindowDocked", index).docked = docked end
+		env.SetChatWindowColor = function(index, r, g, b) SetupOf("SetChatWindowColor", index).color = { r, g, b } end
+		env.SetChatWindowAlpha = function(index, alpha) SetupOf("SetChatWindowAlpha", index).alpha = alpha end
+		env.GetChatWindowMessages = function(index)
+			local window = client.windows[index]
+			return unpack(window and window.groups or {})
+		end
+		env.RemoveChatWindowMessages = function(index, group)
+			local window = SetupOf("RemoveChatWindowMessages", index)
+			for position = #(window.groups or {}), 1, -1 do
+				if window.groups[position] == group then table.remove(window.groups, position) end
+			end
+		end
+		-- Channel names with their zone flags, in pairs, as the game gives them.
+		env.GetChatWindowChannels = function(index)
+			local window, out = client.windows[index], {}
+			for _, channel in ipairs(window and window.channels or {}) do
+				out[#out + 1], out[#out + 2] = channel, 0
+			end
+			return unpack(out)
+		end
+		env.RemoveChatWindowChannel = function(index, channel)
+			local window = SetupOf("RemoveChatWindowChannel", index)
+			for position = #(window.channels or {}), 1, -1 do
+				if window.channels[position] == channel then table.remove(window.channels, position) end
+			end
+		end
+		env.DEFAULT_CHATFRAME_COLOR = { r = 0, g = 0, b = 0 }
+		env.DEFAULT_CHATFRAME_ALPHA = 0.25
 		env.FCFDock_GetSelectedWindow = function() return client.selected end
 		env.FCFDock_SelectWindow = function(_, frame)
 			ChatWrite("FCFDock_SelectWindow")
@@ -1304,7 +1387,9 @@ function Mock.NewClient(spec)
 			for _, other in ipairs(clients) do
 				if other.guid == entry.guid and other.online then online = true end
 			end
-			return facts.name, RANKS[entry.rank + 1], entry.rank, 60, facts.class, st.zone, "", "", online, 0,
+			local note = entry.note
+			if note == nil then note = "" end
+			return facts.name, RANKS[entry.rank + 1], entry.rank, 60, facts.class, st.zone, note, "", online, 0,
 				facts.class, 0, 0, false, false, 0, entry.guid
 		end
 		-- The guild's ranks, the first one first, as the guild panel lists them.
@@ -1421,6 +1506,7 @@ function Mock.NewClient(spec)
 				return 0
 			end,
 			InChatMessagingLockdown = function() return st.chatLocked end,
+			GetNumReservedChatWindows = function() return 3 end,
 			SendAddonMessage = function(prefix, text, channel, target)
 				if rawequal(text, SECRET) then error("secret argument") end
 				if channel == "WHISPER" and not target then return RESULT.TargetRequired end

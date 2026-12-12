@@ -141,14 +141,15 @@ function Identity.RequestRoster()
 end
 
 -- What a roster read changed: whether anything but who is online (a
--- member in or out, a name, a GUID, a rank, a level, a class), and whether
--- who is online did.
+-- member in or out, a name, a GUID, a rank, a level, a class, a public
+-- note), and whether who is online did.
 local function RosterChanges(old, new)
 	local changed, online = false, false
 	for canon, entry in pairs(new) do
 		local was = old[canon]
 		if not was or was.guid ~= entry.guid or was.name ~= entry.name or was.rankIndex ~= entry.rankIndex
-			or was.rankName ~= entry.rankName or was.level ~= entry.level or was.class ~= entry.class then
+			or was.rankName ~= entry.rankName or was.level ~= entry.level or was.class ~= entry.class
+			or was.note ~= entry.note then
 			changed = true
 		elseif was.online ~= entry.online then
 			online = true
@@ -199,10 +200,13 @@ function Identity.UpdateRoster(force)
 		local canon = Identity.Canon(name)
 		if canon then
 			local guid = values[17]
+			local note = values[7]
 			local entry = {
 				name = name, canon = canon, rankName = values[2], rankIndex = values[3],
 				level = values[4], class = values[11], online = values[9] == true,
 				guid = type(guid) == "string" and guid or nil,
+				-- The public note, when the client gives one to read.
+				note = type(note) == "string" and note ~= "" and note ~= SECRET and note or nil,
 			}
 			entry.tail = Util.Tail(entry.guid)
 			byCanon[canon] = entry
@@ -227,6 +231,16 @@ function Identity.UpdateRoster(force)
 		end
 	end
 	return true
+end
+
+-- A member's public note when it says the member is an alt: it starts
+-- with "reroll", whatever the case, after any spaces ("Reroll de X",
+-- "reroll X"). nil for any other note, and for none. The word later in the
+-- note does not count: "main, no reroll" says nothing of the kind.
+function Identity.RerollNote(member)
+	local note = type(member) == "table" and member.note or nil
+	if type(note) ~= "string" or not note:find("^%s*[Rr][Ee][Rr][Oo][Ll][Ll]") then return nil end
+	return (note:gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
 -- Whether the roster has been read at least once, with members in it.

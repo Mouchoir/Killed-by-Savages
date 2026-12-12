@@ -18,7 +18,7 @@ local ERROR_CAP = 50
 
 local DEFAULT_SETTINGS = {
 	minimap = { hide = false },
-	killfeed = false,                     -- the guild's kill lines in the chat, off by default
+	killfeed = true,                      -- the guild's kill lines in the chat, on by default (since 1.0.13)
 	killfeedTab = true,                   -- in a chat tab of their own, else the main chat
 	scale = 1,
 	window = {},
@@ -53,6 +53,14 @@ function Db.Init()
 	ns.db = db
 	db.schema = db.schema or SCHEMA
 	db.settings = Fill(db.settings or {}, DEFAULT_SETTINGS)
+	-- Since 1.0.13 the kill feed is on by default for every player, in its
+	-- tab; from 1.0.7 it was for the members of Savages only, once the
+	-- roster said the guild (killfeedDefaulted). Turned on once for a player
+	-- who never chose: one who unticked it in the Options tab
+	-- (killfeedChosen), or a member whose feed went off as its tab was
+	-- closed, keeps it off.
+	if not db.settings.killfeedChosen and not db.settings.killfeedDefaulted then db.settings.killfeed = true end
+	db.settings.killfeedDefaulted = true
 	-- Up to 0.1.13 guild kills were also announced in the main chat, on by
 	-- default; since 0.1.14 the kill lines only go to the kill feed's tab.
 	db.settings.announce = nil

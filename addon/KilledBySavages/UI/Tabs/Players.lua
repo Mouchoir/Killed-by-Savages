@@ -8,7 +8,11 @@ local _, ns = ...
 -- mark before the rank says one of its characters lacks the guild rank
 -- expected, a player so marked is listed after the ranking when it has
 -- nothing to show for the period (an addon just installed is seen before
--- its first kill), and a button keeps only those players: the ranks to give.
+-- its first kill), and a button opens the ranks to give (1.0.13): a list
+-- of its own, one line per character whose rank is not the one expected,
+-- whatever the period, the zone and the kills, the members without the
+-- addon whose note calls them an alt included (see Ranks). The period and
+-- the zone are greyed while it is open; the search still narrows it.
 --
 -- In the Savages look: the face of its main and its rank under the name,
 -- the medals of the first three, and the card of the player chosen (mine
@@ -17,14 +21,17 @@ local _, ns = ...
 
 local Theme = ns.Theme
 local Stats = ns.Stats
+local Identity = ns.Identity
 local ListView = ns.ListView
 local Filters = ns.Filters
 local Look = ns.Look
 local L = ns.L
 
--- The names a player answers to: the one shown, and its characters'.
+-- The names a player answers to: the one shown, and its characters'. A
+-- line of the ranks to give: its character's, and its player's.
 local function Names(row)
 	local names = { row.name }
+	if row.player then names[#names + 1] = row.player end
 	for _, character in ipairs(row.characters or {}) do
 		names[#names + 1] = character.name
 	end
@@ -51,17 +58,90 @@ local function Tooltip(row, data)
 end
 
 --------------------------------------------------------------------------------
+-- The ranks to give
+--------------------------------------------------------------------------------
+
+-- One line per character whose rank is not the one expected, in the order
+-- an officer goes through them: by the rank to give, the first rank first,
+-- then by the rank held, then by name. Its player's name, when it has the
+-- addon.
+local function RankRows()
+	local players = {}
+	for _, player in ipairs(Stats.Players("all", "all", true)) do players[player.key] = player.name end
+	local rows = {}
+	for _, issue in ipairs(ns.Ranks.Issues()) do
+		rows[#rows + 1] = {
+			guid = issue.guid, name = issue.name, class = issue.class, level = issue.level, issue = issue,
+			have = issue.have, want = issue.want, haveIndex = issue.haveIndex, wantIndex = issue.wantIndex,
+			reason = ns.Ranks.Reason(issue), playerKey = issue.playerKey,
+			player = issue.playerKey and players[issue.playerKey] or nil,
+			rankMark = true, rankDown = issue.down == true, me = issue.guid == Identity.me.guid,
+		}
+	end
+	table.sort(rows, function(a, b)
+		if a.wantIndex ~= b.wantIndex then return (a.wantIndex or 99) < (b.wantIndex or 99) end
+		if a.haveIndex ~= b.haveIndex then return (a.haveIndex or 99) < (b.haveIndex or 99) end
+		if a.name ~= b.name then return a.name < b.name end
+		return a.guid < b.guid
+	end)
+	-- Their place, which keeps that order among equals when a column sorts.
+	for index, row in ipairs(rows) do row.rank = index end
+	return rows
+end
+
+-- A line's tooltip: what is expected and why, whose character it is.
+local function RankLineTip(row, data)
+	if not data.issue or not Theme.TooltipStart(row, data.name) then return end
+	Theme.TooltipLine(ns.Ranks.Line(data.issue), Theme.Color("warn"))
+	if data.player and data.player ~= data.name then
+		Theme.TooltipLine(L.RANKS_PLAYER:format(data.player), Theme.Color("muted"))
+	elseif not data.playerKey then
+		Theme.TooltipLine(L.RANKS_NO_ADDON, Theme.Color("muted"))
+	end
+	Theme.TooltipShow()
+end
+
+-- The tab's list, or the ranks to give while their button is lit.
+local function Fill(frame)
+	local bar = frame.filters
+	if bar.ranks then
+		frame.view.panel:Hide()
+		frame.ranksView.panel:Show()
+		frame.rankRows = frame.rankRows or RankRows()
+		local rows = frame.rankRows
+		local shown = Filters.Fill(bar, frame.ranksView, rows, L.RANKS_EMPTY)
+		frame.ranksView.caption:SetText(#rows == 0 and L.RANKS_TITLE_NONE or Look.Plural(#rows, L.RANKS_TITLE_ONE, L.RANKS_TITLE_MANY))
+		bar:SetCount(#shown, #rows)
+	else
+		frame.ranksView.panel:Hide()
+		frame.view.panel:Show()
+		local rows = frame.rows or {}
+		local shown = Filters.Fill(bar, frame.view, rows, ns.UI.EmptyText(L.EMPTY_PLAYERS, frame.period))
+		bar:SetCount(#shown, #rows)
+	end
+end
+
+-- A change on the bar. Opening or closing the ranks to give refreshes the
+-- whole window: the period and the zone grey or come back, the card follows.
+-- Otherwise the look's own fill, which dresses the lines it makes.
+local function Changed(frame)
+	local open = frame.filters.ranks == true
+	if open ~= (frame.ranksOpen == true) then
+		frame.ranksOpen = open
+		ns.UI.Refresh()
+	else
+		frame.Fill()
+	end
+end
+
+--------------------------------------------------------------------------------
 -- Classic
 --------------------------------------------------------------------------------
 
 local function Build(frame)
-	frame.Fill = function()
-		local rows = frame.rows or {}
-		local shown = Filters.Fill(frame.filters, frame.view, rows, ns.UI.EmptyText(L.EMPTY_PLAYERS, frame.period))
-		frame.filters:SetCount(#shown, #rows)
-	end
+	frame.Fill = function() Fill(frame) end
 	frame.filters = Filters.New(frame, { search = true, ranks = true, searchTip = L.FILTER_SEARCH_TIP_PLAYERS }, { names = Names },
-		function() frame.Fill() end)
+		function() Changed(frame) end)
 	frame.filters.frame:SetPoint("TOPLEFT", 0, 0)
 	frame.filters.frame:SetPoint("TOPRIGHT", 0, 0)
 	frame.view = ListView.New(frame, {
@@ -75,6 +155,17 @@ local function Build(frame)
 	}, { emptyText = L.EMPTY_PLAYERS, tooltip = Tooltip })
 	frame.view.panel:SetPoint("TOPLEFT", 0, -(Filters.HEIGHT + 6))
 	frame.view.panel:SetPoint("BOTTOMRIGHT", 0, 0)
+	-- The ranks to give: as wide as the ranking, the chevron first.
+	frame.ranksView = ListView.New(frame, {
+		{ key = "slot", title = "", width = 30, mark = "rankMark", markDown = "rankDown" },
+		{ key = "name", title = L.COL_CHARACTER, width = 210, icon = "class", classColor = true, sort = "text" },
+		{ key = "have", title = L.COL_RANK_HELD, width = 150, sort = "text", sortBy = "haveIndex" },
+		{ key = "want", title = L.COL_RANK_WANTED, width = 150, sort = "text", sortBy = "wantIndex" },
+		{ key = "reason", title = L.COL_REASON, width = 194, muted = true, sort = "text" },
+	}, { emptyText = L.RANKS_EMPTY, tooltip = RankLineTip, caption = L.RANKS_TITLE_NONE })
+	frame.ranksView.panel:SetPoint("TOPLEFT", 0, -(Filters.HEIGHT + 6))
+	frame.ranksView.panel:SetPoint("BOTTOMRIGHT", 0, 0)
+	frame.ranksView.panel:Hide()
 end
 
 -- The players of the period, with what the guild lets see of their ranks.
@@ -89,7 +180,6 @@ local function Rows(frame, period, bucket)
 		rows = Stats.WithIdle(rows, Stats.Players(period, bucket, true), "key",
 			function(row) return ns.Ranks.PlayerIssues(row.key) ~= nil end)
 	end
-	local marked = 0
 	for _, row in ipairs(rows) do
 		row.rankIssues = ns.Ranks.PlayerIssues(row.key)
 		row.rankMark = row.rankIssues ~= nil
@@ -99,10 +189,12 @@ local function Rows(frame, period, bucket)
 		for _, issue in ipairs(row.rankIssues or {}) do
 			if not issue.down then row.rankDown = false end
 		end
-		if row.rankMark then marked = marked + 1 end
 	end
-	-- The button says how many players it would keep.
-	frame.filters:SetRanksCount(marked)
+	-- The button says how many lines the ranks to give hold.
+	frame.filters:SetRanksCount(#ns.Ranks.Issues())
+	-- Made again when shown.
+	frame.rankRows = nil
+	frame.ranksOpen = frame.filters.ranks == true
 	return rows
 end
 
@@ -142,15 +234,32 @@ local function RankTip(row, data)
 	Theme.TooltipShow()
 end
 
+-- What a line of the ranks to give writes under the character's name: its
+-- player, or the note that put a member without the addon there; and its
+-- face, when its profile tells.
+local function DressRank(row)
+	local info = row.playerKey and Stats.AuthorInfo(row.guid) or {}
+	row.faceRace, row.faceSex = info.race, info.sex
+	if row.player and row.player ~= row.name then
+		row.subText = row.player
+	elseif not row.playerKey then
+		row.subText = row.issue.note or ""
+	else
+		row.subText = ""
+	end
+end
+
 local function BuildSavages(frame)
 	frame.savages = true
 	frame.Fill = function()
-		local rows = frame.rows or {}
-		local shown = Filters.Fill(frame.filters, frame.view, rows, ns.UI.EmptyText(L.EMPTY_PLAYERS, frame.period))
-		frame.filters:SetCount(#shown, #rows)
+		if frame.filters.ranks and not frame.rankRows then
+			frame.rankRows = RankRows()
+			for _, row in ipairs(frame.rankRows) do DressRank(row) end
+		end
+		Fill(frame)
 	end
 	frame.filters = Filters.New(frame, { search = true, ranks = true, searchTip = L.FILTER_SEARCH_TIP_PLAYERS,
-		placeholder = L.LOOK_SEARCH_PLAYERS, searchWidth = 290 }, { names = Names }, function() frame.Fill() end)
+		placeholder = L.LOOK_SEARCH_PLAYERS, searchWidth = 290 }, { names = Names }, function() Changed(frame) end)
 	frame.filters.frame:SetPoint("TOPLEFT", 8, 0)
 	frame.filters.frame:SetPoint("TOPRIGHT", 0, 0)
 	frame.view = ListView.New(frame, {
@@ -174,6 +283,34 @@ local function BuildSavages(frame)
 	})
 	frame.view.panel:SetPoint("TOPLEFT", 0, -30)
 	frame.view.panel:SetPoint("BOTTOMRIGHT", 0, 0)
+	-- The ranks to give: as wide as the ranking, the chevron first; a line
+	-- clicked opens its player's card, for a character with the addon.
+	frame.ranksView = ListView.New(frame, {
+		{ key = "slot", title = "", width = 40, kind = "rank", mark = "rankMark", markDown = "rankDown" },
+		{ key = "name", title = L.COL_CHARACTER, width = 252, kind = "who", sort = "text", crest = true,
+			face = function(data) return data.faceRace, data.faceSex, data.class end,
+			name = function(data)
+				if type(data.class) ~= "string" then return data.name end
+				local r, g, b = Theme.ClassColor(data.class)
+				return data.name, r, g, b
+			end,
+			sub = function(data) return data.subText end },
+		{ key = "have", title = L.COL_RANK_HELD, width = 120, sort = "text", sortBy = "haveIndex" },
+		{ key = "want", title = L.COL_RANK_WANTED, width = 120, sort = "text", sortBy = "wantIndex" },
+		{ key = "reason", title = L.COL_REASON, width = 134, tone = "ter", sort = "text" },
+	}, {
+		savages = true, emptyText = L.RANKS_EMPTY, tooltip = RankLineTip, caption = L.RANKS_TITLE_NONE,
+		selected = function(data) return data.playerKey ~= nil and data.playerKey == frame.selected end,
+		mine = function(data) return data.me == true end,
+		onClick = function(data)
+			if not data.playerKey then return end
+			frame.selected, frame.sheetClosed = data.playerKey, false
+			ns.UI.Refresh()
+		end,
+	})
+	frame.ranksView.panel:SetPoint("TOPLEFT", 0, -30)
+	frame.ranksView.panel:SetPoint("BOTTOMRIGHT", 0, 0)
+	frame.ranksView.panel:Hide()
 end
 
 local function RefreshSavages(frame, period, bucket)
@@ -204,6 +341,8 @@ end
 ns.UI.RegisterTab({
 	key = "players",
 	title = L.TAB_PLAYERS,
+	-- The ranks to give ignore the period and the zone.
+	Timeless = function(frame) return frame.filters ~= nil and frame.filters.ranks == true end,
 	Build = function(frame)
 		if Look.Active() then return BuildSavages(frame) end
 		return Build(frame)
