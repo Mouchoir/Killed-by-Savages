@@ -1429,8 +1429,10 @@ function Alerts.OnNear(p)
 	nearHeard = nearHeard + 1
 	if not p.test and not Alerts.Enabled("near") then return end
 	local bounty = p.bounty
+	-- The level the guild knows when the game shows none; the skull of one
+	-- it hides stays (Views.LevelText).
 	Alerts.Band("near", {
-		test = p.test or nil, target = bounty.target, name = p.name or bounty.name, level = p.level, con = p.con,
+		test = p.test or nil, target = bounty.target, name = p.name or bounty.name, level = ns.Stats.EnemyLevel(bounty.target, p.level), con = p.con,
 		race = p.race or bounty.race, sex = p.sex or bounty.sex, class = p.class or bounty.class,
 		total = PotTotal(bounty.pot, bounty.copper), mode = bounty.mode,
 	})
@@ -1464,7 +1466,8 @@ end
 function Alerts.OnCamp(p)
 	if type(p) ~= "table" or not p.tail or Prefs.Get("campOffer") == false then return end
 	Alerts.Window("camp", {
-		key = p.tail, tail = p.tail, name = p.name, class = p.class, race = p.race, sex = p.sex, guild = p.guild, level = p.level,
+		key = p.tail, tail = p.tail, name = p.name, class = p.class, race = p.race, sex = p.sex, guild = p.guild,
+		level = ns.Stats.EnemyLevel(p.tail, p.level),
 		deaths = p.deaths, minutes = p.minutes, zone = p.zone, others = type(p.others) == "table" and #p.others or 0,
 	})
 end

@@ -52,6 +52,31 @@ function UI.Money(copper)
 	return L.MONEY_SILVER:format(silver)
 end
 
+-- A price in a cell too narrow to write it on one line (1.0.14, ListView's
+-- shorter): "/ kill" goes under the amount, small and grey; an amount too
+-- wide alone puts its silver under its gold too, in gold all the same.
+function UI.PriceLines(copper, perKill)
+	local each = perKill and L.LOOK_PER_KILL or "%s"
+	local kill = each:format(""):match("%S.*")
+	local lines = { { UI.Money(copper), kill } }
+	local silver = copper % GOLD
+	if copper <= 0 then
+		lines[2] = { L.LOOK_HONOR, kill }
+	elseif copper > GOLD and silver >= 100 then
+		lines[2] = { UI.Money(copper - silver), each:format(Look.Code("gold") .. UI.Money(silver) .. "|r") }
+	end
+	return lines
+end
+
+-- The same where a row has one line (the Classic look): the honor in one
+-- word, gold and silver as they are said, "5 po 50".
+function UI.PriceSaid(copper)
+	local silver = copper % GOLD
+	if copper <= 0 then return { { L.LOOK_HONOR } } end
+	if copper < GOLD or silver < 100 then return {} end
+	return { { UI.Money(copper - silver) .. " " .. math.floor(silver / 100) } }
+end
+
 function UI.Ago(seconds)
 	seconds = math.max(0, math.floor(tonumber(seconds) or 0))
 	if seconds < 60 then return L.AGO_SECONDS:format(seconds) end
@@ -167,7 +192,9 @@ local function TargetOf(unit)
 	local guid = Identity.PlainGuid(unit)
 	local facts = guid and Identity.PlayerFacts(guid)
 	if not facts or not facts.tail or not Identity.IsEnemy(facts) then return nil end
-	return { tail = facts.tail, name = facts.name, class = facts.class, race = facts.race, level = facts.level, sex = facts.sex }
+	-- The game may raise a player's level in a battleground: none is taken there.
+	local level = Util.Bucket() ~= "bg" and facts.level or nil
+	return { tail = facts.tail, name = facts.name, class = facts.class, race = facts.race, level = level, sex = facts.sex }
 end
 UI.BountyTargetOf = TargetOf
 
@@ -672,10 +699,11 @@ local function Rows(view)
 	local rows = {}
 	for _, bounty in ipairs(Bounty.List(view)) do
 		local total, givers = Bounty.Pot(bounty)
+		local level = Bounty.Level(bounty)
 		rows[#rows + 1] = {
 			id = bounty.id, name = bounty.name or bounty.target, race = bounty.race, classFile = bounty.class,
-			level = bounty.level, levelText = bounty.level and tostring(bounty.level) or "?",
-			copper = bounty.copper, bountyText = UI.Money(bounty.copper), potCopper = total,
+			level = level, levelText = level and tostring(level) or "?",
+			copper = bounty.copper, bountyText = UI.Money(bounty.copper), potCopper = total, givers = givers,
 			potText = L.BOUNTY_GIVERS:format(UI.Money(total), givers), by = NameOf(bounty.poster),
 			endsAt = bounty.ends or math.huge, endsText = Status(bounty), seenText = SeenText(bounty), changed = bounty.changed,
 		}
@@ -907,7 +935,7 @@ local function ShowDetail(frame, bounty)
 		item.trade:Hide()
 	end
 	if not bounty then return end
-	detail.title:SetText(L.BOUNTY_DETAIL_TITLE:format(bounty.name or "?", bounty.level and tostring(bounty.level) or "?"))
+	detail.title:SetText(L.BOUNTY_DETAIL_TITLE:format(bounty.name or "?", tostring(Bounty.Level(bounty) or "?")))
 	if bounty.class then
 		detail.title:SetTextColor(Theme.ClassColor(bounty.class))
 	else
@@ -983,6 +1011,17 @@ local function ShowDetail(frame, bounty)
 	detail.follow:SetChecked(Bounty.Follows(bounty))
 end
 
+local function PriceSaid(data)
+	return UI.PriceSaid(data.copper)
+end
+
+-- A pot with how many gave in brackets, else its amount alone.
+local function PotSaid(data)
+	local money = UI.Money(data.potCopper)
+	if data.givers == 0 then return { { money } } end
+	return { { ("%s (%d)"):format(money, data.givers) }, { money } }
+end
+
 local function Build(frame)
 	tabFrame = frame
 	frame.view = "open"
@@ -1006,8 +1045,8 @@ local function Build(frame)
 	frame.list = ListView.New(frame, {
 		{ key = "name", title = L.COL_TARGET, width = 170, icon = "race", sort = "text", classColor = "classFile" },
 		{ key = "levelText", title = L.COL_LEVEL_SHORT, width = 36, align = "RIGHT", sort = "number", sortBy = "level" },
-		{ key = "bountyText", title = L.COL_BOUNTY, width = 90, align = "RIGHT", sort = "number", sortBy = "copper" },
-		{ key = "potText", title = L.COL_POT, width = 140, align = "RIGHT", sort = "number", sortBy = "potCopper" },
+		{ key = "bountyText", title = L.COL_BOUNTY, width = 90, align = "RIGHT", sort = "number", sortBy = "copper", shorter = PriceSaid },
+		{ key = "potText", title = L.COL_POT, width = 140, align = "RIGHT", sort = "number", sortBy = "potCopper", shorter = PotSaid },
 		{ key = "by", title = L.COL_POSTED_BY, width = 130, sort = "text" },
 		{ key = "endsText", title = L.COL_ENDS, width = 90, sort = "number", sortBy = "endsAt" },
 		{ key = "seenText", title = L.COL_LAST_SEEN, width = 110, muted = true },
@@ -1079,10 +1118,11 @@ local function SavagesRows(view)
 		local price = Price(bounty)
 		local presence, signal = Watch.Presence(bounty)
 		local seen = SeenText(bounty)
+		local level = Bounty.Level(bounty)
 		rows[#rows + 1] = {
 			id = bounty.id, name = bounty.name or bounty.target, race = bounty.race, sex = bounty.sex, classFile = bounty.class,
-			level = bounty.level, copper = bounty.copper, potCopper = total, bountyText = price,
-			subText = Look.EnemyLine(bounty.race, bounty.class, bounty.level, bounty.sex),
+			level = level, copper = bounty.copper, potCopper = total, bountyText = price, perKill = bounty.mode == "k",
+			subText = Look.EnemyLine(bounty.race, bounty.class, level, bounty.sex),
 			potText = givers > 0 and Look.Plural(givers, L.LOOK_GIVERS_ONE, L.LOOK_GIVERS_MANY) or L.LOOK_POT_NONE,
 			by = NameOf(bounty.poster), endsAt = bounty.ends or math.huge, endsText = Left(bounty),
 			seenText = seen ~= "" and seen or L.LOOK_NOT_SEEN, fresh = presence == "near" or presence == "zone",
@@ -1103,6 +1143,16 @@ end
 local function PriceTone(data)
 	local r, g, b = Look.Rgb(data.honor and "muted" or "gold")
 	return r, g, b, data.honor and 10 or 13
+end
+
+local function PriceShorter(data)
+	return UI.PriceLines(data.potCopper, data.perKill)
+end
+
+-- "12 givers" on two lines: the number over its word.
+local function GiversShorter(data)
+	local count, word = data.potText:match("^(%S+)%s+(.+)$")
+	return { { count or data.potText, word } }
 end
 
 local function SeenTone(data)
@@ -1175,8 +1225,9 @@ local function BuildSavages(frame)
 	frame.list = ListView.New(frame, {
 		{ key = "name", title = L.COL_TARGET, width = 196, kind = "who", sort = "text",
 			face = function(data) return data.race, data.sex, data.classFile end, sub = function(data) return data.subText end },
-		{ key = "bountyText", title = L.COL_BOUNTY, width = 88, kind = "text", sort = "number", sortBy = "potCopper", tone = PriceTone },
-		{ key = "potText", title = L.COL_POT, width = 82, kind = "text", sort = "number", sortBy = "potCopper" },
+		{ key = "bountyText", title = L.COL_BOUNTY, width = 88, kind = "text", sort = "number", sortBy = "potCopper", tone = PriceTone,
+			shorter = PriceShorter },
+		{ key = "potText", title = L.COL_POT, width = 82, kind = "text", sort = "number", sortBy = "potCopper", shorter = GiversShorter },
 		{ key = "by", title = L.COL_POSTED_BY, width = 118, kind = "text", sort = "text" },
 		{ key = "endsText", title = L.COL_ENDS, width = 44, kind = "text", sort = "number", sortBy = "endsAt" },
 		{ key = "seenText", title = L.COL_LAST_SEEN, width = 144, kind = "text", tone = SeenTone, cellTip = SeenTip },
@@ -1213,11 +1264,11 @@ local function ShowCard(card, bounty)
 	CloseShares(card)
 	card:Begin(bounty.name or bounty.target)
 	card:Section(L.COL_TARGET)
-	local className = Look.ClassName(bounty.class, bounty.sex)
+	local className, level = Look.ClassName(bounty.class, bounty.sex), Bounty.Level(bounty)
 	local cr, cg, cb = Theme.ClassColor(bounty.class)
 	card:Portrait({ race = bounty.race, sex = bounty.sex, class = bounty.class, name = bounty.name or bounty.target,
 		guild = Stats.EnemyGuild(bounty.target),
-		line = className and (className .. (bounty.level and (", " .. bounty.level) or "")), lineColor = { cr, cg, cb, 1 } })
+		line = className and (className .. (level and (", " .. level) or "")), lineColor = { cr, cg, cb, 1 } })
 	local function Count(list, tail)
 		for _, row in ipairs(list) do
 			if row.tail == tail then return row.count or 0 end
@@ -1259,7 +1310,7 @@ local function ShowCard(card, bounty)
 		-- the account it would be a share of the whole price (1.0.11).
 		if bounty.poster == Identity.me.tail and not bounty.demo then
 			actions[#actions + 1] = { text = L.LOOK_EDIT_BOUNTY, onClick = function()
-				UI.OpenBountyForm({ tail = bounty.target, name = bounty.name, class = bounty.class, race = bounty.race, level = bounty.level,
+				UI.OpenBountyForm({ tail = bounty.target, name = bounty.name, class = bounty.class, race = bounty.race, level = level,
 					sex = bounty.sex }, { copper = bounty.copper, days = bounty.days, mode = bounty.mode, max = bounty.max, note = bounty.note })
 			end }
 		end

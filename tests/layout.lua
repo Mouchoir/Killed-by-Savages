@@ -1,10 +1,12 @@
 -- Whether the texts a fake client shows stay whole and in their box: not cut
 -- (one line wider than its room, or more lines than its height) and not out
 -- of the box they are drawn in (the nearest frame they hang in that draws a
--- backdrop or cuts what it holds, else the board). Places come from the
--- anchors and sizes the mock keeps (Mock.Rect); the widths of texts are
--- estimates (Mock.TextWidth), a little wide. Read only: nothing here changes
--- a frame. Used by tests/look_harness.lua:
+-- backdrop or cuts what it holds, else the board; and the sides of a scroll
+-- frame on the way), nor one on another (Overlaps); and whether a list's
+-- cell is whole in its column (CellTrouble). Places come from the anchors and
+-- sizes the mock keeps (Mock.Rect); the widths of texts are estimates
+-- (Mock.TextWidth), a little wide. Read only: nothing here changes a frame.
+-- Used by tests/look_harness.lua:
 --   local Layout = dofile("tests/layout.lua")(Mock)
 return function(Mock)
 	local Layout = {}
@@ -73,17 +75,18 @@ return function(Mock)
 		return false
 	end
 
-	-- The box a region is drawn in, and whether a scroll frame lies between
-	-- (what a scroll frame holds goes past it up and down by design).
+	-- The box a region is drawn in, and the scroll frame that lies between,
+	-- if any: the game cuts what it holds at its sides; past it up and down
+	-- is by design.
 	local function BoxOf(region, root)
-		local frame, scrolled, seen = region.parent, false, 0
+		local frame, scroll, seen = region.parent, nil, 0
 		while frame and seen < 64 do
-			if frame == root or frame.backdrop or frame.clips then return frame, scrolled end
-			if frame.kind == "ScrollFrame" then scrolled = true end
+			if frame == root or frame.backdrop or frame.clips then return frame, scroll end
+			if frame.kind == "ScrollFrame" then scroll = scroll or frame end
 			frame = frame.parent
 			seen = seen + 1
 		end
-		return root, scrolled
+		return root, scroll
 	end
 
 	-- What is wrong with a text shown, or nil: cut, or out of its box.
@@ -103,11 +106,12 @@ return function(Mock)
 				return ("cut: %d line(s), %d px high, in %d px"):format(lines, need, math.floor(height + 0.5))
 			end
 		end
-		local box, scrolled = BoxOf(region, root)
+		local box, scroll = BoxOf(region, root)
 		local edges = Mock.Rect(box, cache, root)
+		local sides = scroll and Mock.Rect(scroll, cache, root) or edges
 		if edges then
-			local out = math.max(edges.left - rect.left, rect.right - edges.right)
-			if not scrolled then out = math.max(out, rect.top - edges.top, edges.bottom - rect.bottom) end
+			local out = math.max(edges.left - rect.left, rect.right - edges.right, sides.left - rect.left, rect.right - sides.right)
+			if not scroll then out = math.max(out, rect.top - edges.top, edges.bottom - rect.bottom) end
 			if out > SLACK then
 				return ("out of %s by about %d px"):format(Name(box), math.floor(out + 0.5))
 			end
@@ -138,6 +142,34 @@ return function(Mock)
 		end
 		table.sort(problems)
 		return problems
+	end
+
+	-- The texts shown, of the regions given, that are drawn one on another,
+	-- each pair as '"text" on "text"'.
+	function Layout.Overlaps(root, regions)
+		local cache, drawn, problems = {}, {}, {}
+		for _, region in ipairs(regions) do
+			local rect = HasText(region) and Visible(region, root) and Mock.Rect(region, cache, root)
+			if rect then
+				for _, other in ipairs(drawn) do
+					if math.min(rect.right, other.rect.right) - math.max(rect.left, other.rect.left) > SLACK
+						and math.min(rect.top, other.rect.top) - math.max(rect.bottom, other.rect.bottom) > SLACK then
+						problems[#problems + 1] = ('"%s" on "%s"'):format(region.text:sub(1, 60), other.text:sub(1, 60))
+					end
+				end
+				drawn[#drawn + 1] = { rect = rect, text = region.text }
+			end
+		end
+		return problems
+	end
+
+	-- What is wrong with a list's cell, or nil: its line cut at the width it is
+	-- held to. The game's scroll box places the rows, no anchor does: Problems
+	-- sees none of them (1.0.14).
+	function Layout.CellTrouble(text)
+		local wide, width = Mock.TextWidth(text.text, Mock.FontSize(text)), text.width or 0
+		if not HasText(text) or width <= 0 or wide <= width then return nil end
+		return ('"%s" cut: one line of about %d px in %d px'):format(text.text, wide, width)
 	end
 
 	-- Where one region is drawn, for a test to look at.

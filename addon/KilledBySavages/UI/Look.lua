@@ -993,15 +993,28 @@ function Card:Para(value, color, gap)
 	return text
 end
 
--- A big amount in the display face, a small word after it.
+-- A big amount in the display face, a few small words after it: beside it
+-- when both fit in the card, else on a line of their own under it (1.0.14).
+-- An amount wider than the card goes on two lines.
 function Card:Big(value, small)
 	local big = self:Text(value, 30, "gold", true, 0, 0)
+	local wide, tall = big:GetStringWidth() or INNER, 30
+	if wide > INNER then
+		big:SetWordWrap(true)
+		big:SetWidth(INNER)
+		tall = Height(big, 30)
+	end
+	self.y = self.y - tall - 2
 	if small and small ~= "" then
 		local after = self:Text(small, 11, "muted", false, 0, 0)
-		after:ClearAllPoints()
-		after:SetPoint("BOTTOMLEFT", big, "BOTTOMRIGHT", 6, 5)
+		if wide + 6 + (after:GetStringWidth() or INNER) <= INNER then
+			after:ClearAllPoints()
+			after:SetPoint("BOTTOMLEFT", big, "BOTTOMRIGHT", 6, 5)
+		else
+			self.y = self.y - 14
+		end
 	end
-	self.y = self.y - 36
+	self.y = self.y - 4
 end
 
 -- Buttons in a row: { text, onClick, main, resting }.
@@ -1306,8 +1319,18 @@ local function NumberRows(week, all, withKd)
 	return rows
 end
 
--- Favourite preys and nemesis of a filter ({ guid } or { playerKey }).
-local function Preys(card, filter, period, bucket, sex)
+-- Whether a character is the reader's: one of this game account's, or one
+-- whose profile has the reader's player key (on another game account of the
+-- same Battle.net one).
+local function Mine(guid, playerKey)
+	local Identity = ns.Identity
+	return Identity.IsOwn(guid) or (playerKey ~= nil and playerKey == Identity.me.playerKey)
+end
+
+-- Favourite preys and nemesis of a filter ({ guid } or { playerKey }). On a
+-- card of the reader's own (mine), the nemesis' line speaks to them:
+-- "killed you", not "killed him" (1.0.14).
+local function Preys(card, filter, period, bucket, sex, mine)
 	card:Section(L.LOOK_PREYS)
 	local victims = ns.Stats.Victims(period, bucket, filter, 3)
 	if #victims == 0 then
@@ -1320,8 +1343,14 @@ local function Preys(card, filter, period, bucket, sex)
 	local killers = ns.Stats.Killers(period, bucket, filter, 1)
 	local nemesis = killers[1]
 	if nemesis then
-		local killed = (sex == 3 and L.LOOK_KILLED_HER or L.LOOK_KILLED_HIM):format(nemesis.count)
-		card:Row({ face = true, race = nemesis.race, sex = nemesis.sex, class = nemesis.class }, nemesis.name or nemesis.key, killed, "blood")
+		local killed
+		if mine then
+			killed = sex == 3 and L.LOOK_KILLED_YOU_F or L.LOOK_KILLED_YOU_M
+		else
+			killed = sex == 3 and L.LOOK_KILLED_HER or L.LOOK_KILLED_HIM
+		end
+		card:Row({ face = true, race = nemesis.race, sex = nemesis.sex, class = nemesis.class }, nemesis.name or nemesis.key,
+			killed:format(nemesis.count), "blood")
 	else
 		card:Para(L.LOOK_NOTHING_PERIOD, "muted")
 	end
@@ -1351,7 +1380,9 @@ function Look.ShowPlayer(card, row, period, bucket)
 	local all = PeriodRow(Stats.Players("all", bucket, true), "key", row.key) or EMPTY
 	card:Stats({ L.LOOK_WEEK, L.LOOK_ALWAYS }, NumberRows(week, all, true))
 	local filter = row.key:sub(1, 5) == "char:" and { guid = row.key:sub(6) } or { playerKey = row.key }
-	Preys(card, filter, period, bucket, main.sex)
+	local mine = false
+	for _, character in ipairs(row.characters or {}) do mine = mine or Mine(character.guid, row.key) end
+	Preys(card, filter, period, bucket, main.sex, mine)
 	card:Section(L.TOOLTIP_CHARACTERS)
 	for _, character in ipairs(row.characters or {}) do
 		local r, g, b = Theme.ClassColor(character.class)
@@ -1376,7 +1407,7 @@ function Look.ShowCharacter(card, guid, period, bucket)
 	if classLine and type(info.level) == "number" then classLine = L.LOOK_CLASS_LEVEL:format(classLine, info.level) end
 	if classLine then card:Note(classLine) else card.y = card.y - 12 end
 	card:Stats({ L.LOOK_WEEK, L.LOOK_ALWAYS }, NumberRows(Stats.Character(guid, "week", bucket), Stats.Character(guid, "all", bucket), true))
-	Preys(card, { guid = guid }, period, bucket, info.sex)
+	Preys(card, { guid = guid }, period, bucket, info.sex, Mine(guid, info.playerKey))
 	local key = info.playerKey or ("char:" .. guid)
 	local player = PlayersByKey("all")[key]
 	card:Section(L.TOOLTIP_CHARACTERS)
@@ -1394,10 +1425,13 @@ function Look.ShowCharacter(card, guid, period, bucket)
 end
 
 -- An enemy: { tail, name, race, sex, class, level }. Its numbers against the
--- guild, where it was last met, its hunters, its victims, its bounty.
+-- guild, where it was last met, its hunters, its victims, its bounty. Its
+-- level is the one the guild knows now, also from the line of an old kill or
+-- of a battleground's.
 function Look.ShowEnemy(card, enemy, period, bucket)
 	local Stats = ns.Stats
 	local tail = enemy.tail
+	local level = Stats.EnemyLevel(tail)
 	card:Begin(enemy.name or tail or "?")
 	-- Its race alone: the faction goes without saying (1.0.9).
 	card:Portrait({ race = enemy.race, sex = enemy.sex, class = enemy.class, name = enemy.name or tail, slashes = true,
@@ -1405,7 +1439,7 @@ function Look.ShowEnemy(card, enemy, period, bucket)
 	local className = Look.ClassName(enemy.class, enemy.sex)
 	if className then
 		local r, g, b = Theme.ClassColor(enemy.class)
-		card:Note(type(enemy.level) == "number" and enemy.level > 0 and L.LOOK_CLASS_LEVEL:format(className, enemy.level) or className, { r, g, b, 1 })
+		card:Note(level and L.LOOK_CLASS_LEVEL:format(className, level) or className, { r, g, b, 1 })
 	else
 		card.y = card.y - 12
 	end
@@ -1461,7 +1495,7 @@ function Look.ShowEnemy(card, enemy, period, bucket)
 	else
 		card:Para(L.LOOK_NO_BOUNTY, "sand")
 		card:Buttons({ { text = L.BOUNTY_POST, main = true, onClick = function()
-			ns.UI.OpenBountyForm({ tail = tail, name = enemy.name, class = enemy.class, race = enemy.race, level = enemy.level, sex = enemy.sex })
+			ns.UI.OpenBountyForm({ tail = tail, name = enemy.name, class = enemy.class, race = enemy.race, level = level, sex = enemy.sex })
 		end } }, 4)
 	end
 	card:Finish()

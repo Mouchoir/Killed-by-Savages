@@ -131,11 +131,14 @@ end
 -- Addons: which files a fake client loads
 --------------------------------------------------------------------------------
 
+local sources = {}                   -- path -> the file's text, read once
 local function ReadFile(path)
-	local file = assert(io.open(path, "rb"), "cannot open " .. path)
-	local text = file:read("*a")
-	file:close()
-	return text
+	if not sources[path] then
+		local file = assert(io.open(path, "rb"), "cannot open " .. path)
+		sources[path] = file:read("*a")
+		file:close()
+	end
+	return sources[path]
 end
 
 local function Dir(path)
@@ -171,10 +174,30 @@ Mock.ADDON = {
 	files = Mock.TocFiles("addon/KilledBySavages/KilledBySavages.toc"),
 }
 
-local sources = {}
-local function Source(path)
-	if not sources[path] then sources[path] = ReadFile(path) end
-	return sources[path]
+-- The addon as released under a tag, its files read from this repo's
+-- history with git: a member who has not updated yet, in the same guild.
+-- nil when git or the tag is not there (a copy without the history; with
+-- GIT_DIR set to the repo's, a copy finds it all the same).
+function Mock.Released(tag)
+	local windows = package.config:sub(1, 1) == "\\"
+	local folder = "addon/KilledBySavages"
+	local pipe = io.popen(('git archive --format=tar %s -- ":(glob)%s/**/*.lua" ":(glob)%s/**/*.xml" ":(glob)%s/*.toc" %s'):format(tag,
+		folder, folder, folder, windows and "2>nul" or "2>/dev/null"), windows and "rb" or "r")
+	local tar = pipe and pipe:read("*a") or ""
+	if pipe then pipe:close() end
+	-- A file in a tar: 512 bytes that say its path, its size in octal at 124
+	-- and its kind at 156, then the file, filled up to 512.
+	local at = 1
+	while at + 511 <= #tar do
+		local name, kind = tar:sub(at, at + 99):match("^%Z*"), tar:sub(at + 156, at + 156)
+		if name == "" then break end
+		local size = tonumber(tar:sub(at + 124, at + 135):match("%d+") or "0", 8)
+		if kind == "0" then sources[tag .. "/" .. name] = tar:sub(at + 512, at + 511 + size) end
+		at = at + 512 + math.ceil(size / 512) * 512
+	end
+	local toc = ("%s/%s/KilledBySavages.toc"):format(tag, folder)
+	if not sources[toc] then return nil end
+	return { name = Mock.ADDON.name, savedName = Mock.ADDON.savedName, slash = Mock.ADDON.slash, files = Mock.TocFiles(toc) }
 end
 
 --------------------------------------------------------------------------------
@@ -349,7 +372,9 @@ end
 -- qui", which the shares alone put at 313 px (a screenshot of 1.0.11).
 local WIDER = 1.13
 
--- The width of one line of text at a size.
+-- The width of one line of text at a size. Mock.STRETCH makes every letter
+-- wider still by that factor: in game the same text is wider or narrower as
+-- the interface scale rounds its letters to whole pixels.
 local function LineWidth(text, size)
 	local width = 0
 	for char in text:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
@@ -369,7 +394,7 @@ local function LineWidth(text, size)
 		end
 		width = width + share * size
 	end
-	return width * WIDER
+	return width * WIDER * (Mock.STRETCH or 1)
 end
 
 -- A text's width at a size: its longest line (a "\n" starts one).
@@ -574,10 +599,13 @@ local function NewFrame(client, kind, name)
 	function methods.SetHeight(self, height) self.height = height end
 	-- How wide a text is: 50 px, or with Mock.MEASURE set an estimate from its
 	-- letters and its font's size (Mock.TextWidth), so that what sizes itself
-	-- on its text does so as in game.
+	-- on its text does so as in game. Of a line held to a width, no more than
+	-- that width, as the game may tell: nothing is to count on more (1.0.14).
 	function methods.GetStringWidth(self)
-		if Mock.MEASURE then return Mock.TextWidth(self.text, Mock.FontSize(self)) end
-		return 50
+		if not Mock.MEASURE then return 50 end
+		local wide = Mock.TextWidth(self.text, Mock.FontSize(self))
+		if self.wordWrap == false and (self.width or 0) > 0 then return math.min(wide, self.width) end
+		return wide
 	end
 	-- The level and the strata a frame is drawn at, kept to be read back (1
 	-- and MEDIUM unless set).
@@ -1255,8 +1283,8 @@ function Mock.NewClient(spec)
 			end
 			return playerOf(unit)
 		end
+		-- The player's own too: the level of its facts, 60 unless a test says.
 		env.UnitLevel = function(unit)
-			if unit == "player" then return 60 end
 			local facts = factsOf(unit)
 			return facts and facts.level or 0
 		end
@@ -1264,7 +1292,6 @@ function Mock.NewClient(spec)
 		-- player too far above, whose UnitLevel still says the true level.
 		-- facts.effective when the test sets it, else the level itself.
 		env.UnitEffectiveLevel = function(unit)
-			if unit == "player" then return 60 end
 			local facts = factsOf(unit)
 			if not facts then return 0 end
 			if facts.effective ~= nil then return facts.effective end
@@ -1389,14 +1416,15 @@ function Mock.NewClient(spec)
 			end
 			local note = entry.note
 			if note == nil then note = "" end
-			return facts.name, RANKS[entry.rank + 1], entry.rank, 60, facts.class, st.zone, note, "", online, 0,
+			return facts.name, RANKS[entry.rank + 1], entry.rank, facts.level, facts.class, st.zone, note, "", online, 0,
 				facts.class, 0, 0, false, false, 0, entry.guid
 		end
 		-- The guild's ranks, the first one first, as the guild panel lists them.
 		env.GuildControlGetNumRanks = function() return st.guild and #RANKS or 0 end
 		env.GuildControlGetRankName = function(order) return st.guild and RANKS[order] or nil end
 		env.C_GuildInfo = {
-			GuildRoster = function() later(0.3, function() client.fire("GUILD_ROSTER_UPDATE") end) end,
+			-- The event says whether the list is out of date and may be asked for again: false, it has just come.
+			GuildRoster = function() later(0.3, function() client.fire("GUILD_ROSTER_UPDATE", false) end) end,
 			GuildControlGetRankFlags = function(rankOrder)
 				local flags = {}
 				for index = 1, 20 do flags[index] = false end
@@ -1544,7 +1572,7 @@ function Mock.NewClient(spec)
 		-- Every file of the addon, in TOC order, with one shared namespace.
 		local ns = {}
 		for _, path in ipairs(addon.files) do
-			local chunk = assert(loadstring(Source(path), "@" .. path))
+			local chunk = assert(loadstring(ReadFile(path), "@" .. path))
 			setfenv(chunk, env)
 			chunk(addon.name, ns)
 		end

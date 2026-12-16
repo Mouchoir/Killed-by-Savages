@@ -459,6 +459,74 @@ do
 	advance(62)
 	check("the podium is looked at once that minute is over, and only then", early == nil and pns.Moments.Podium() ~= nil
 		and pns.Moments.Podium().place == 1 and #Since(pheard, 0, "PodiumEnter") == 0, pns.Moments.Podium() and pns.Moments.Podium().place)
+
+	-- A journal whose scores went (a purge, a page that cannot be put in its
+	-- place): the look waits until they are made again, a hundred lines a
+	-- frame, instead of reading it whole in one frame (1.0.14). What it had
+	-- to tell is told all the same, and it never waits for ever. A frame is a
+	-- hundredth of a second here: the fake clock runs what has no delay in
+	-- the same instant.
+	local long, old = M[4].guid, Mock.Server() - 40 * 86400
+	for seq = 1, 900 do
+		local foe = fodder[seq % #fodder + 1]
+		pns.Records.Store(long, seq, pns.Records.Encode({ type = "K", seq = seq, t = old + seq * 60, bucket = "w", how = "kb", vtail = Tail(foe.guid),
+			vname = foe.name, vclass = foe.class, vrace = foe.race, mapID = 1424, x = 0.3, y = 0.4, lifeHK = seq }), "author")
+	end
+	pns.Fire("JournalChanged", long)
+	local whole, each, after = 0, pns.Records.Each, P.env.C_Timer.After
+	advance(700)
+	pns.Records.Each = function(guid, ...)
+		if guid == long then whole = whole + 1 end
+		return each(guid, ...)
+	end
+	P.env.C_Timer.After = function(delay, fn) return after(delay == 0 and 0.01 or delay, fn) end
+	start = #pheard
+	for index = 1, 3 do
+		for foe = 1, 6 do StoreKill(P, M[index], fodder[foe], Mock.Server()) end
+	end
+	pns.Fire("JournalChanged", long)
+	local pushedAt = Mock.Now()
+	local told = Mock.advanceUntil(function() return #Since(pheard, start, "PodiumLeave") == 1 end, 10, 0.05)
+	check("a long journal's scores gone as I am pushed out: told once they are made again, within three seconds, the journal never read in one go",
+		told and Mock.Now() - pushedAt <= 3 and whole == 0 and P.counter("moments.podiumWaited") == 0,
+		("%s, %.2f s, %d read whole"):format(tostring(told), Mock.Now() - pushedAt, whole))
+
+	-- Gone again at every frame: half a minute, then it looks.
+	advance(700)
+	start = #pheard
+	Kill(P, fodder[1], "kb")
+	Kill(P, fodder[2], "kb")
+	local climbedAt, toldAt = Mock.Now(), nil
+	while Mock.Now() - climbedAt < 50 do
+		pns.Fire("JournalChanged", long)
+		advance(0.05)
+		if not toldAt and #Since(pheard, start, "PodiumEnter") == 1 then toldAt = Mock.Now() end
+	end
+	local took = (toldAt or 0) - climbedAt
+	check("gone again and again as I climb back: told after half a minute all the same, and the next look waits its own half minute", toldAt ~= nil
+		and took >= 30 and took <= 33 and P.counter("moments.podiumWaited") == 1 and #Since(pheard, start, "PodiumEnter") == 1,
+		("%.2f s, %d looks that waited"):format(took, P.counter("moments.podiumWaited")))
+
+	-- Another guild while it waits: the minute that follows takes note, then
+	-- the look waits as a first one.
+	advance(5)
+	local function Goes(seconds)
+		local from = Mock.Now()
+		while Mock.Now() - from < seconds do
+			pns.Fire("JournalChanged", long)
+			advance(0.05)
+		end
+	end
+	Goes(10)
+	pns.Fire("GuildChanged")
+	local unknown = pns.Moments.Podium() == nil
+	whole = 0
+	Goes(70)
+	local stillWaits = pns.Moments.Podium() == nil and whole == 0
+	local noted = Mock.advanceUntil(function() return pns.Moments.Podium() ~= nil end, 10, 0.05)
+	check("another guild while it waits: the first look after that minute waits for the scores too", unknown and stillWaits and noted and whole == 0
+		and P.counter("moments.podiumWaited") == 1, ("%s %s %s, %d read whole"):format(tostring(unknown), tostring(stillWaits), tostring(noted), whole))
+	pns.Records.Each, P.env.C_Timer.After = each, after
 	P.logout()
 end
 Me.login()
@@ -1864,6 +1932,59 @@ do
 	check("(the English player's client: no error)", #enErrors == 0, #enErrors)
 	Mock.MEASURE = nil
 	En.logout()
+end
+
+--------------------------------------------------------------------------------
+section("The level an alert says: the one on screen, or the highest the guild knows (1.0.14)")
+--------------------------------------------------------------------------------
+
+-- A head in sight and a camper's window say the enemy's level: the game shows
+-- none at times, or the guild knows a higher one. The skull stays a skull: the
+-- game says there that the enemy is far above the player.
+do
+	local known = { guid = Guid(791), name = "Brakka Thornhide", class = "WARRIOR", race = "Orc", sex = 2 }
+	local unknown = { guid = Guid(792), name = "Ozzek Palefur", class = "HUNTER", race = "Tauren", sex = 2 }
+	for _, enemy in ipairs({ known, unknown }) do
+		Mock.AddPlayer(enemy.guid, { name = enemy.name, class = enemy.class, race = enemy.race, faction = "Horde", sex = enemy.sex })
+	end
+	StoreKill(Me, MEMBERS[1], known)                 -- another member's kill of it says 55
+	Drain()
+	for _, key in ipairs({ "bountyNear", "campOffer" }) do ns.Prefs.Set(key, true) end
+	local function Band(enemy, level, con)
+		ns.Fire("BountyNear", { bounty = { id = "level", target = Tail(enemy.guid), name = enemy.name, class = enemy.class, race = enemy.race,
+			sex = enemy.sex, copper = 2 * GOLD, pot = {}, mode = "1", max = 1 }, unit = "target", how = "target", level = level, con = con,
+			name = enemy.name, class = enemy.class, race = enemy.race })
+		local line = Kind("band") == "near" and Texts("band").line or "no band"
+		Drain()
+		return line
+	end
+	local line = Band(known, nil, nil)
+	check("a head in sight whose level the game does not show: the one the guild knows", line:find("Brakka Thornhide (55), ", 1, true) == 1, line)
+	line = Band(known, 52, nil)
+	check("one it shows lower than the guild knows: the guild's", line:find("Brakka Thornhide (55), ", 1, true) == 1, line)
+	line = Band(known, 57, nil)
+	check("one it shows higher: the one on screen", line:find("Brakka Thornhide (57), ", 1, true) == 1, line)
+	line = Band(known, nil, "S")
+	check("the skull stays a skull", line:find("Brakka Thornhide (", 1, true) == 1 and not line:find("55", 1, true), line)
+	line = Band(unknown, nil, nil)
+	check("none known at all: the name alone", line:find("Ozzek Palefur, ", 1, true) == 1, line)
+	local opens, opened = ns.UI.OpenBountyForm, nil
+	ns.UI.OpenBountyForm = function(given) opened = given end
+	local function Camp(enemy, level)
+		opened = nil
+		ns.Fire("CampProposal", { tail = Tail(enemy.guid), name = enemy.name, class = enemy.class, race = enemy.race, sex = enemy.sex, level = level,
+			deaths = 3, minutes = 2 })
+		Click("camp", "post")
+		local with = opened
+		Drain()
+		return with
+	end
+	local none, higher, nobody = Camp(known, nil), Camp(known, 60), Camp(unknown, nil)
+	ns.UI.OpenBountyForm = opens
+	check("the form opened from a camper's window has that level too", none ~= nil and none.level == 55 and higher ~= nil and higher.level == 60
+		and nobody ~= nil and nobody.level == nil, ("%s %s %s"):format(tostring(none and none.level), tostring(higher and higher.level),
+			tostring(nobody and nobody.level)))
+	for _, key in ipairs({ "bountyNear", "campOffer" }) do ns.Prefs.Set(key, nil) end
 end
 
 --------------------------------------------------------------------------------

@@ -44,6 +44,38 @@ local function ShowMark(mark, column, data)
 	if mark.on then mark:Show() else mark:Hide() end
 end
 
+-- How wide a text is by itself. The client may measure one no wider than the
+-- width it is held to: that width comes off first.
+local function Natural(text, value)
+	text:SetWidth(0)
+	if value then text:SetText(value) end
+	return text:GetStringWidth() or 0
+end
+
+-- Writes a value in its cell: as it is when it fits, else the first way of
+-- column.shorter that does, or the last. Returns what goes under it, if
+-- anything. before (column.grows) is the cell on its left: the value may
+-- start over what that cell's text leaves free, and shortens that text only
+-- when no way fits even so. A text as wide as its cell does not fit: the game
+-- may cut one held to its very width.
+local function Write(cell, value, column, data, before)
+	local text, room, under = cell.text, cell.room - 0.1, nil
+	local wide, most = Natural(text, value), room
+	if before and wide > room then
+		most = room + math.max(0, before.room - math.ceil(Natural(before.text)) - 3)
+	end
+	if wide > most then
+		for _, way in ipairs(column.shorter(data)) do
+			wide, under = Natural(text, way[1]), way[2]
+			if wide <= most then break end
+		end
+	end
+	local more = before and wide > room and math.ceil(wide - cell.room) + 1 or 0
+	text:SetWidth(cell.room + more)
+	if before then before.text:SetWidth(before.room - more) end
+	return under
+end
+
 local function HasScrollBox()
 	return Util.Fn(CreateScrollBoxListLinearView) ~= nil and Util.Fn(CreateDataProvider) ~= nil
 		and type(ScrollUtil) == "table" and Util.Fn(ScrollUtil.InitScrollBoxListWithScrollBar) ~= nil
@@ -53,6 +85,10 @@ end
 --   sortBy = the row field to sort on when it is not the one shown (a time shown as text),
 --   classColor = true (the row's class) or the row field holding the class file to colour the cell with,
 --   tip = a line under the header's name when the mouse rests on it,
+--   shorter = fn(data) -> { { text, under }, ... }: other ways to write a value too wide for its column, the
+--   best first (1.0.14: a price is never cut); under goes on a second line, in the Savages look alone (a
+--   Classic row has room for one),
+--   grows = true: a value on the right too wide for its column may start over the free end of the one before,
 --   mark = the row field that, when set, puts the orange chevron of a rank to give before the text,
 --   markDown = the row field that turns it down (a rank less),
 --   button = { text, onClick = fn(data), selected = fn(data), selectedText }: an action on the row's
@@ -214,6 +250,7 @@ function ListView.New(parent, columns, options)
 			end
 			local text = row.cells[index].text
 			if text then
+				row.cells[index].room = column.width - (column.icon and 28 or 8)
 				-- One line per row: a long value is cut, never wrapped over the next row.
 				text:SetWordWrap(false)
 				text:SetTextColor(Theme.Color("text"))
@@ -248,7 +285,12 @@ function ListView.New(parent, columns, options)
 			else
 				local value = data[column.key]
 				if column.format then value = column.format(value, data) end
-				cell.text:SetText(value == nil and "" or tostring(value))
+				value = value == nil and "" or tostring(value)
+				if column.shorter then
+					Write(cell, value, column, data, column.grows and row.cells[index - 1])
+				else
+					cell.text:SetText(value)
+				end
 				if cell.mark then ShowMark(cell.mark, column, data) end
 				if column.icon == "class" then
 					Theme.ClassIcon(cell.icon, data.class)
@@ -589,6 +631,12 @@ local function MakeCell(row, column, cx)
 		end
 		text:SetWidth(column.width - 8)
 		cell.text = text
+		if column.shorter then
+			-- For a value too wide for one line (columns on the left).
+			cell.nx, cell.room = cx + 2, column.width - 8
+			cell.sub = Look.Text(row, 10, "muted")
+			cell.sub:SetWidth(cell.room)
+		end
 		if column.cellTip then
 			-- The cell's own tooltip (1.0.9: the date of a last seen): a zone
 			-- over it, the row kept lit, its click the row's.
@@ -620,6 +668,22 @@ local function Value(column, data)
 	return value == nil and "" or tostring(value)
 end
 
+-- A cell's text over the line under it, or alone in the middle of the row.
+local function PlaceLines(cell, sub)
+	cell.text:ClearAllPoints()
+	cell.sub:ClearAllPoints()
+	if sub and sub ~= "" then
+		cell.text:SetPoint("BOTTOMLEFT", cell.row, "LEFT", cell.nx, 1)
+		cell.sub:SetPoint("TOPLEFT", cell.row, "LEFT", cell.nx, -1)
+		cell.sub:SetText(sub)
+		cell.sub:Show()
+	else
+		cell.text:SetPoint("LEFT", cell.row, "LEFT", cell.nx, 0)
+		cell.sub:SetText("")
+		cell.sub:Hide()
+	end
+end
+
 local function FillCell(view, cell, column, data)
 	local Look = ns.Look
 	local kind = column.kind or "text"
@@ -640,18 +704,7 @@ local function FillCell(view, cell, column, data)
 		local sub = column.sub and column.sub(data) or nil
 		cell.text:SetText(name == nil and "" or tostring(name))
 		if r then cell.text:SetTextColor(r, g, b) else cell.text:SetTextColor(Look.Rgb("bone")) end
-		cell.text:ClearAllPoints()
-		cell.sub:ClearAllPoints()
-		if sub and sub ~= "" then
-			cell.text:SetPoint("BOTTOMLEFT", cell.row, "LEFT", cell.nx, 1)
-			cell.sub:SetPoint("TOPLEFT", cell.row, "LEFT", cell.nx, -1)
-			cell.sub:SetText(sub)
-			cell.sub:Show()
-		else
-			cell.text:SetPoint("LEFT", cell.row, "LEFT", cell.nx, 0)
-			cell.sub:SetText("")
-			cell.sub:Hide()
-		end
+		PlaceLines(cell, sub)
 	elseif kind == "feed" then
 		local spec = column.feed(data) or {}
 		cell.face:Set(spec.race, spec.sex, spec.class)
@@ -720,7 +773,11 @@ local function FillCell(view, cell, column, data)
 		end
 		Look.Font(cell.text, size or 11)
 		cell.text:SetTextColor(r, g, b)
-		cell.text:SetText(Value(column, data))
+		if column.shorter then
+			PlaceLines(cell, Write(cell, Value(column, data), column, data))
+		else
+			cell.text:SetText(Value(column, data))
+		end
 	end
 end
 

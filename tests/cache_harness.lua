@@ -709,7 +709,7 @@ do
 end
 
 --------------------------------------------------------------------------------
-section("A page received: folded when it comes after what was read, made again otherwise")
+section("A page received: folded when it comes after what was read, put in its place otherwise (1.0.14)")
 --------------------------------------------------------------------------------
 
 -- The aggregate a journal has in the cache, held against the one made from
@@ -731,6 +731,31 @@ local function Same(a, b, path, seen)
 	end
 	return true
 end
+-- An aggregate as it can be held against another: the counts of the kills
+-- and the counters have no order, and whether a week's score is one table
+-- for its bucket and for all of them decides how the next record counts.
+local function Canon(agg)
+	local copy, shared = {}, {}
+	for key, value in pairs(agg) do copy[key] = value end
+	for week, scores in pairs(agg.weekScores) do
+		for kind, whole in pairs({ victims = scores.allVictims, killers = scores.allKillers }) do
+			for bucket, list in pairs(scores[kind]) do
+				for key, entry in pairs(list) do shared[("%d %s %s %s"):format(week, kind, bucket, key)] = rawequal(entry, whole[key]) end
+			end
+		end
+	end
+	copy.lifeKs, copy.counters, copy.shared = {}, {}, shared
+	for index, value in ipairs(agg.lifeKs) do copy.lifeKs[index] = value end
+	for index, value in ipairs(agg.counters) do copy.counters[index] = value end
+	table.sort(copy.lifeKs)
+	table.sort(copy.counters, function(a, b)
+		for _, field in ipairs({ "from", "to", "week", "bucket" }) do
+			if a[field] ~= b[field] then return a[field] < b[field] end
+		end
+		return false
+	end)
+	return copy
+end
 local function MadeRight(guid)
 	local statsCache = Upvalue(Stats.AuthorAggregate, "cache")
 	local kept = statsCache.authors[guid]
@@ -738,7 +763,7 @@ local function MadeRight(guid)
 	statsCache.authors[guid] = nil
 	local anew = Stats.AuthorAggregate(guid)
 	statsCache.authors[guid] = kept
-	return Same(kept, anew, "aggregate")
+	return Same(Canon(kept), Canon(anew), "aggregate")
 end
 local function DeathsAgree(foe)
 	local tail = Tail(foe.guid)
@@ -819,7 +844,8 @@ do
 	PaysAll(T)
 end
 
--- A page that fills a hole under what the aggregate read: made again.
+-- A page that fills a hole under what the aggregate read: put in its
+-- place, the journal not read again.
 do
 	local author = S.db().authors[T.guid]
 	local seq = LastKillOf(T.guid, HORDE[4])
@@ -829,26 +855,28 @@ do
 	ns.Fire("JournalChanged", T.guid)
 	NextRefresh()
 	local without = HuntRow(Tail(HORDE[4].guid)).count
-	local folded = S.counter("stats.pageFolded")
+	local folded, inserted = S.counter("stats.pageFolded"), S.counter("stats.pageInserted")
+	local scores = Stats.AuthorAggregate(T.guid)
 	ns.Records.Store(T.guid, seq, line, "page")
 	ns.Fire("JournalChanged", T.guid, { seq })
+	local same = Stats.AuthorAggregate(T.guid) == scores
 	NextRefresh()
 	local killsOk, killsSay = Agrees(HORDE[4], "all")
 	local right, where = MadeRight(T.guid)
-	check("a page that fills a hole under what the aggregate read: made again, the row and the card say it, the same as made from nothing",
-		S.counter("stats.pageFolded") == folded and killsOk and HuntRow(Tail(HORDE[4].guid)).count == without + 1 and right,
-		killsSay .. "; " .. tostring(where))
+	check("a page that fills a hole under what the aggregate read: put in its place, the row and the card say it, the same as made from nothing",
+		same and S.counter("stats.pageInserted") == inserted + 1 and S.counter("stats.pageFolded") == folded and killsOk
+		and HuntRow(Tail(HORDE[4].guid)).count == without + 1 and right, tostring(same) .. "; " .. killsSay .. "; " .. tostring(where))
 end
 
--- A page from its author that replaces a line: no seqs come with it, the
--- journal is read again.
+-- A page from its author that replaces a line: said with it, the scores
+-- are made again.
 do
 	local seq = LastKillOf(T.guid, HORDE[4])
 	local record = ns.Records.Get(T.guid, seq)
 	record.vtail, record.vname, record.vclass, record.vrace = Tail(HORDE[1].guid), HORDE[1].name, HORDE[1].class, HORDE[1].race
 	local text = ns.Records.EncodeKill(record)
 	local stored, how = ns.Records.Store(T.guid, seq, text, "author")
-	ns.Fire("JournalChanged", T.guid)
+	ns.Fire("JournalChanged", T.guid, { seq }, "changed")
 	NextRefresh()
 	local four, fourSay = Agrees(HORDE[4], "all")
 	local one, oneSay = Agrees(HORDE[1], "all")
@@ -868,6 +896,33 @@ ns.Records.AppendOwn({ type = "D", t = Mock.Server(), bucket = "b", ktail = Tail
 	lifeHK = S.state.lifetime })
 advance(1)
 
+-- The level of each enemy as the journals say it, read one record at a
+-- time: the highest any of them ever noted, by a kill of it, a death to it
+-- or to its pet (its own level, not the pet's), a price on its head or a
+-- level read in passing; what a battleground said left out. What every list
+-- shows of it, whatever its period, its bucket and its filter (1.0.14).
+local function ReadLevels()
+	local levels = {}
+	local function Note(tail, level)
+		if tail and level and level > (levels[tail] or 0) then levels[tail] = level end
+	end
+	for guid in pairs(ns.Records.Scope()) do
+		ns.Records.Each(guid, function(record)
+			if record.type == "L" then
+				for tail, level in pairs(record.levels) do Note(tail, level) end
+			elseif record.type == "O" then
+				Note(record.ttail, record.tlevel)
+			elseif record.type == "K" and record.bucket ~= "b" then
+				Note(record.vtail, record.vlevel)
+			elseif record.type == "D" and record.bucket ~= "b" and not ns.Records.NotPvp(record, guid) then
+				if record.kkind ~= "e" then Note(record.ktail, record.klevel) end
+				Note(record.otail, record.olevel)
+			end
+		end)
+	end
+	return levels
+end
+
 -- The lists of all time as they were made before: every kill and death of
 -- every journal read, one by one.
 local function ReadVictims(bucket)
@@ -884,10 +939,12 @@ local function ReadVictims(bucket)
 				victim.count = victim.count + 1
 				if record.how == "kb" or record.how == "pet" then victim.kb = victim.kb + 1 end
 				if not victim.by[guid] then victim.by[guid], victim.byCount = true, victim.byCount + 1 end
-				if not victim.lastAt or record.t >= victim.lastAt then victim.lastAt, victim.name, victim.level = record.t, record.vname, record.vlevel end
+				if not victim.lastAt or record.t >= victim.lastAt then victim.lastAt, victim.name = record.t, record.vname end
 			end
 		end
 	end
+	local levels = ReadLevels()
+	for tail, victim in pairs(byTail) do victim.level = levels[tail] end
 	return byTail
 end
 local function ReadKillers(bucket)
@@ -895,11 +952,11 @@ local function ReadKillers(bucket)
 	for guid in pairs(ns.Records.Scope()) do
 		for _, item in ipairs(Stats.AuthorAggregate(guid).deaths) do
 			local record = item.record
-			local key, _, name = Stats.Culprit(record)
+			local key, tail, name, _, _, kind = Stats.Culprit(record)
 			if key and (bucket == "all" or record.bucket == bucket) then
 				local killer = byKey[key]
 				if not killer then
-					killer = { count = 0, victims = {}, victimCount = 0 }
+					killer = { count = 0, victims = {}, victimCount = 0, tail = kind ~= "e" and tail or nil }
 					byKey[key] = killer
 				end
 				killer.count = killer.count + 1
@@ -908,6 +965,8 @@ local function ReadKillers(bucket)
 			end
 		end
 	end
+	local levels = ReadLevels()
+	for _, killer in pairs(byKey) do killer.level = killer.tail and levels[killer.tail] end
 	return byKey
 end
 local function Size(set)
@@ -931,7 +990,7 @@ for _, bucket in ipairs({ "all", "w", "b" }) do
 	for _, culprit in ipairs(rowsK) do
 		local truth = readK[culprit.key]
 		if not truth or truth.count ~= culprit.count or truth.victimCount ~= culprit.victimCount or truth.lastAt ~= culprit.lastAt
-			or truth.name ~= culprit.name then
+			or truth.name ~= culprit.name or truth.level ~= culprit.level then
 			same, where = false, ("%s: %s/%s"):format(tostring(culprit.name), tostring(culprit.count), tostring(truth and truth.count))
 		end
 	end
@@ -1938,7 +1997,7 @@ local function ReadWeek(week, bucket, filter)
 				if record.how == "kb" or record.how == "pet" then v.kb = v.kb + 1 end
 				if not v.by[guid] then v.by[guid], v.byCount = true, v.byCount + 1 end
 				if not v.lastAt or record.t >= v.lastAt then
-					v.lastAt, v.name, v.class, v.race, v.level = record.t, record.vname, record.vclass, record.vrace, record.vlevel
+					v.lastAt, v.name, v.class, v.race = record.t, record.vname, record.vclass, record.vrace
 				end
 				if record.vsex ~= nil and (not v.sexAt or record.t >= v.sexAt) then v.sex, v.sexAt = record.vsex, record.t end
 				if record.vguild ~= nil and (not v.guildAt or record.t >= v.guildAt) then v.guild, v.guildAt = record.vguild, record.t end
@@ -1982,10 +2041,13 @@ local function ReadWeek(week, bucket, filter)
 			killers[key] = nil
 		end
 	end
+	local levels = ReadLevels()
+	for tail, v in pairs(victims) do v.level = levels[tail] end
+	for _, k in pairs(killers) do k.level = k.kind ~= "e" and k.tail and levels[k.tail] or nil end
 	return victims, killers
 end
 local VFIELDS = { "count", "kb", "byCount", "lastAt", "name", "class", "race", "level", "sex", "sexAt", "guild", "guildAt" }
-local KFIELDS = { "tail", "kind", "count", "victimCount", "lastAt", "name", "class", "race", "byPet", "petAt", "petName", "sex", "sexAt",
+local KFIELDS = { "tail", "kind", "count", "victimCount", "lastAt", "name", "class", "race", "level", "byPet", "petAt", "petName", "sex", "sexAt",
 	"guild", "guildAt" }
 local function RowsAgree(rows, read, fields, keyOf, label)
 	if #rows ~= Size(read) then return false, ("%s: %d rows, %d read"):format(label, #rows, Size(read)) end
@@ -2321,5 +2383,997 @@ do
 		kept and back and outside == "none" and inside == "14 3 3", ("%s; %s; %s / %s"):format(tostring(keptWhere), tostring(backWhere),
 			outside, inside))
 end
+
+--------------------------------------------------------------------------------
+section("An enemy's level: the highest the guild ever noted, on every list, whatever said it and the order the journals are read in (1.0.14)")
+--------------------------------------------------------------------------------
+
+-- An enemy has one level for the whole guild: the highest any journal ever
+-- said of it, by a kill of it, a death to it or to its pet, a price on its
+-- head or a level read in passing. The same on every list: of this week, of
+-- last week and of all time, of the world and of the battlegrounds, of the
+-- guild, of a player and of a character; the enemies killed and the killers.
+-- And the same whatever the order the journals are read in, which is
+-- another one at each login. A level said in a battleground counts for
+-- nothing. Three members' journals, two characters of one player and one of
+-- another; each enemy is a case of its own, its level written here by hand.
+-- In a function: a file has room for 200 locals.
+local function Levels()
+	local LA, LB, LC = Guid(973), Guid(974), Guid(975)
+	W[LA], W[LB] = { name = "Edda Dorn", key = "Dorn#4004" }, { name = "Finn Dorn", key = "Dorn#4004" }
+	W[LC] = { name = "Gisa Merrow", key = "Merrow#5005" }
+	local ranks = Mock.GuildRoster()
+	for _, guid in ipairs({ LA, LB, LC }) do
+		Mock.AddPlayer(guid, { name = W[guid].name, class = "ROGUE", race = "Human", faction = "Alliance", guild = GUILD })
+		ranks[#ranks + 1] = { guid = guid, rank = 3 }
+	end
+	Mock.SetGuildRoster(ranks)
+	RosterNow()
+	local from = Stats.WeekStart(Stats.CurrentWeek())
+	if Mock.Server() - from < 3600 then advance(3600) end
+	local week, last, old = from + 100, from - WEEK_S + 100, from - 3 * WEEK_S + 100
+
+	-- Inside one journal, then between journals; then whatever else says one.
+	local after = Stranger(151, "Karn Duskmaul", "WARRIOR", "Orc")
+	local pastOne = Stranger(152, "Mirra Coalhand", "MAGE", "Troll")
+	local pastTwo = Stranger(153, "Sutek Palewind", "PRIEST", "Scourge")
+	local twiceOne = Stranger(154, "Oda Grimtotem", "DRUID", "Tauren")
+	local twiceTwo = Stranger(155, "Zenji Saltfang", "HUNTER", "Troll")
+	local twiceTop = Stranger(156, "Hurok Longstride", "SHAMAN", "Tauren")
+	local twiceLow = Stranger(168, "Nazra Emberhide", "WARLOCK", "Orc")
+	local other = Stranger(157, "Velda Ashmere", "WARLOCK", "Scourge")
+	local together = Stranger(158, "Brug Stonejaw", "WARRIOR", "Orc")
+	local higher = Stranger(159, "Teeka Reedwhistle", "ROGUE", "Troll")
+	local lower = Stranger(160, "Morvan Gravesong", "MAGE", "Scourge")
+	local never = Stranger(162, "Yulga Redmane", "HUNTER", "Orc")
+	local battle = Stranger(163, "Aponi Cloudhoof", "DRUID", "Tauren")
+	local weekAgo = Stranger(164, "Drex Marrowgut", "ROGUE", "Scourge")
+	local grown = Stranger(165, "Shura Bloodtusk", "SHAMAN", "Orc")
+	local longAgo = Stranger(166, "Kipani Windrunner", "WARRIOR", "Tauren")
+	local half = Stranger(167, "Ruk Thistlefur", "DRUID", "Tauren")
+	local slayer = Stranger(169, "Gorvash Pyrefist", "WARRIOR", "Orc")
+	local fallen = Stranger(170, "Ilyana Mournveil", "PRIEST", "Scourge")
+	local tamer = Stranger(171, "Rokhan Swiftspear", "HUNTER", "Troll")
+	local tamerPet = Stranger(172, "Sanza Wildmane", "HUNTER", "Tauren")
+	local headPriced = Stranger(173, "Mograt Fellaxe", "WARRIOR", "Orc")
+	local passing = Stranger(174, "Kezra Nightbloom", "ROGUE", "Troll")
+	local passLow = Stranger(175, "Dornak Ashhoof", "SHAMAN", "Tauren")
+	local passOnly = Stranger(176, "Vilma Coldgrasp", "MAGE", "Scourge")
+	local siege = Stranger(177, "Trogg Warbelly", "WARLOCK", "Orc")
+	local CASES = {
+		{ after, 58, "one journal: its newest kill says none" },
+		{ pastOne, 45, "one journal: the newest says none, an older one read after it says one" },
+		{ pastTwo, 47, "one journal: an older kill read after the newest says a lower one" },
+		{ twiceOne, 52, "one journal, one second: the first read says one" },
+		{ twiceTwo, 53, "one journal, one second: the second read says one" },
+		{ twiceTop, 51, "one journal, one second: two levels, the higher, read first" },
+		{ twiceLow, 46, "one journal, one second: two levels, the higher, read last" },
+		{ other, 57, "two journals: the newest kill says none" },
+		{ together, 55, "three journals, one second: one says it" },
+		{ higher, 56, "two journals, one second: two levels, the higher" },
+		{ lower, 60, "two journals: a lower one said later" },
+		{ never, nil, "nothing ever said one" },
+		{ battle, nil, "said in a battleground alone" },
+		{ weekAgo, 50, "said last week, not this week" },
+		{ grown, 42, "a lower one last week" },
+		{ longAgo, 30, "said three weeks ago alone" },
+		{ half, 48, "a time with a fraction, which no addon writes and a record may hold" },
+		{ slayer, 57, "its kills say none, a death to it does" },
+		{ fallen, 58, "a death to it says a higher one than its kills of before and after" },
+		{ tamer, 59, "its pet killed: the owner's level, not the pet's" },
+		{ tamerPet, nil, "its pet killed, the pet's level alone said" },
+		{ headPriced, 56, "a price on its head says it" },
+		{ passing, 44, "read in passing, above its kills'" },
+		{ passLow, 49, "read in passing, under its kills'" },
+		{ passOnly, 41, "read in passing alone, by another than those it killed" },
+		{ siege, nil, "said by a death in a battleground alone" },
+	}
+	lines[LA] = {
+		Kill(1, old + 10, longAgo, "kb", "w", { vlevel = 30 }),
+		Kill(2, last + 10, grown, "kb", "w", { vlevel = 40 }),
+		Kill(3, week + 10, after, "kb", "w", { vlevel = 58 }),
+		Kill(4, week + 20, after, "kb", "w", { vlevel = false }),
+		Kill(5, week + 30, other, "kb", "w", { vlevel = 57 }),
+		Kill(6, week + 40, together, "kb", "w", { vlevel = 55 }),
+		Kill(7, week + 50, higher, "kb", "w", { vlevel = 55 }),
+		Kill(8, week + 60, lower, "kb", "w", { vlevel = 60 }),
+		Kill(9, week + 70, never, "kb", "w", { vlevel = false }),
+		Kill(10, week + 80, battle, "kb", "b", { vlevel = 54 }),
+		Kill(11, week + 90, weekAgo, "kb", "w", { vlevel = false }),
+		Kill(12, week + 95, longAgo, "kb", "w", { vlevel = false }),
+		Kill(13, week + 180.5, half, "kb", "w", { vlevel = 48 }),
+		Kill(14, week + 190, slayer, "kb", "w", { vlevel = false }),
+		Death(15, week + 200, "w", By(slayer, { klevel = 57 })),
+		Kill(16, week + 210, fallen, "kb", "w", { vlevel = 55 }),
+		Death(17, week + 220, "w", By(fallen, { klevel = 58 })),
+		Kill(18, week + 230, fallen, "kb", "w", { vlevel = 56 }),
+		Death(19, week + 240, "w", Fill(PetOf(tamer, "Fangtooth"), { klevel = 60, olevel = 59 })),
+		Death(20, week + 250, "w", Fill(PetOf(tamerPet, "Moonpaw"), { klevel = 58 })),
+		Death(21, week + 260, "b", By(siege, { klevel = 60 })),
+	}
+	lines[LB] = {
+		Kill(1, week + 35, other, "assist", "w", { vlevel = false }),
+		Kill(2, week + 40, together, "assist", "w", { vlevel = false }),
+		Kill(3, week + 50, higher, "assist", "w", { vlevel = 56 }),
+		Kill(4, week + 75, never, "kb", "w", { vlevel = false }),
+		Kill(5, week + 85, battle, "kb", "w", { vlevel = false }),
+		Kill(6, week + 100, grown, "kb", "w", { vlevel = 42 }),
+		Kill(7, week + 120, pastOne, "kb", "w", { vlevel = false }),
+		Kill(8, week + 110, pastOne, "kb", "w", { vlevel = 45 }),
+		Kill(9, week + 140, pastTwo, "kb", "w", { vlevel = 47 }),
+		Kill(10, week + 130, pastTwo, "kb", "w", { vlevel = 46 }),
+		Kill(11, week + 270, passing, "kb", "w", { vlevel = 40 }),
+		Kill(12, week + 280, passLow, "kb", "w", { vlevel = 49 }),
+		ns.Records.EncodeLevels({ seq = 13, t = week + 290, tail = Tail(LB), lifeHK = 512,
+			levels = { [passing.tail] = 44, [passLow.tail] = 43, [passOnly.tail] = 41 } }),
+		Kill(14, week + 300, passing, "kb", "w", { vlevel = 43 }),
+		Kill(15, week + 310, headPriced, "kb", "w", { vlevel = false }),
+		Death(16, week + 320, "w", By(never)),
+	}
+	lines[LC] = {
+		Kill(1, last + 20, weekAgo, "kb", "w", { vlevel = 50 }),
+		Kill(2, week + 40, together, "assist", "w", { vlevel = false }),
+		Kill(3, week + 65, lower, "kb", "w", { vlevel = 59 }),
+		Kill(4, week + 150, twiceOne, "kb", "w", { vlevel = 52 }),
+		Kill(5, week + 150, twiceOne, "kb", "w", { vlevel = false }),
+		Kill(6, week + 160, twiceTwo, "kb", "w", { vlevel = false }),
+		Kill(7, week + 160, twiceTwo, "kb", "w", { vlevel = 53 }),
+		Kill(8, week + 170, twiceTop, "kb", "w", { vlevel = 51 }),
+		Kill(9, week + 170, twiceTop, "kb", "w", { vlevel = 50 }),
+		Kill(10, week + 175, twiceLow, "kb", "w", { vlevel = 44 }),
+		Kill(11, week + 175, twiceLow, "kb", "w", { vlevel = 46 }),
+		Death(12, week + 330, "w", By(passOnly)),
+		Death(13, week + 340, "w", By(weekAgo)),
+		ns.Records.EncodeBounty({ type = "O", seq = 14, t = week + 350, lifeHK = 514, ttail = headPriced.tail, tname = headPriced.name,
+			tclass = headPriced.class, trace = headPriced.race, tlevel = 56, copper = 2 * GOLD, days = 30, mode = "1" }),
+		Death(15, week + 360, "w", By(other, { klevel = 52 })),
+	}
+
+	-- What pairs gives of the guild's journals, in an order of the test's.
+	local order
+	S.env.pairs = function(t)
+		if not order or t ~= ns.Records.Scope() then return pairs(t) end
+		local index = 0
+		return function()
+			index = index + 1
+			local guid = order[index]
+			if guid ~= nil then return guid, t[guid] end
+		end
+	end
+	-- Each order of the three journals, the others read before them.
+	local function EachOrder(fn)
+		local others = {}
+		for guid in pairs(ns.Records.Scope()) do
+			if guid ~= LA and guid ~= LB and guid ~= LC then others[#others + 1] = guid end
+		end
+		table.sort(others)
+		for _, three in ipairs({ { LA, LB, LC }, { LA, LC, LB }, { LB, LA, LC }, { LB, LC, LA }, { LC, LA, LB }, { LC, LB, LA } }) do
+			order = {}
+			for _, guid in ipairs(others) do order[#order + 1] = guid end
+			for _, guid in ipairs(three) do
+				if ns.Records.Scope()[guid] then order[#order + 1] = guid end
+			end
+			ns.Fire("ScopeChanged")
+			local right, where = fn()
+			if not right then
+				order = nil
+				return false, ("%s, then %s, then %s: %s"):format(W[three[1]].name, W[three[2]].name, W[three[3]].name, tostring(where))
+			end
+		end
+		order = nil
+		ns.Fire("ScopeChanged")
+		return true
+	end
+
+	local LISTS = { { label = "the guild" }, { label = "Edda", filter = { guid = LA } }, { label = "Finn", filter = { guid = LB } },
+		{ label = "Gisa", filter = { guid = LC } }, { label = "the Dorn player", filter = { playerKey = "Dorn#4004" } },
+		{ label = "the Merrow player", filter = { playerKey = "Merrow#5005" } } }
+	-- The cases' levels, then every enemy of every list as the journals say;
+	-- first one enemy at a time, with no list made (Stats.EnemyLevel).
+	local function LevelsRight()
+		local read, onAll = ReadLevels(), {}
+		for _, case in ipairs(CASES) do
+			if Stats.EnemyLevel(case[1].tail) ~= case[2] then
+				return false, ("%s: level %s asked alone, not %s"):format(case[3], tostring(Stats.EnemyLevel(case[1].tail)), tostring(case[2]))
+			end
+		end
+		for _, shown in ipairs(Stats.Victims("all", "all")) do onAll[shown.tail] = { shown } end
+		for _, shown in ipairs(Stats.Killers("all", "all")) do
+			if shown.tail then
+				onAll[shown.tail] = onAll[shown.tail] or {}
+				table.insert(onAll[shown.tail], shown)
+			end
+		end
+		for _, case in ipairs(CASES) do
+			local rows = onAll[case[1].tail] or {}
+			if #rows == 0 then return false, case[3] .. ": on no list" end
+			for _, shown in ipairs(rows) do
+				if shown.level ~= case[2] then
+					return false, ("%s: level %s, not %s"):format(case[3], tostring(shown.level), tostring(case[2]))
+				end
+			end
+			if Stats.EnemyLevel(case[1].tail) ~= case[2] then
+				return false, ("%s: level %s asked with the lists, not %s"):format(case[3], tostring(Stats.EnemyLevel(case[1].tail)), tostring(case[2]))
+			end
+		end
+		for _, period in ipairs(Stats.PERIODS) do
+			for _, bucket in ipairs(Stats.BUCKETS) do
+				for _, f in ipairs(LISTS) do
+					for _, shown in ipairs(Stats.Victims(period, bucket, f.filter)) do
+						if shown.level ~= read[shown.tail] then
+							return false, ("%s %s %s, %s: level %s, read %s"):format(period, bucket, f.label, tostring(shown.name),
+								tostring(shown.level), tostring(read[shown.tail]))
+						end
+					end
+					for _, shown in ipairs(Stats.Killers(period, bucket, f.filter)) do
+						local truth = shown.kind ~= "e" and shown.tail and read[shown.tail] or nil
+						if shown.level ~= truth then
+							return false, ("killers %s %s %s, %s: level %s, read %s"):format(period, bucket, f.label, tostring(shown.name),
+								tostring(shown.level), tostring(truth))
+						end
+					end
+				end
+			end
+		end
+		return true
+	end
+	-- Which lists hold an enemy, so that the cases are where they should be.
+	local function On(foe, period, bucket, filter, list)
+		for _, shown in ipairs((list or Stats.Victims)(period, bucket, filter)) do
+			if shown.tail == foe.tail then return shown end
+		end
+		return nil
+	end
+
+	Page(LA, 1, 6)
+	Page(LB, 1, 5)
+	for _, guid in ipairs({ LA, LB, LC }) do Stats.AuthorAggregate(guid) end
+	local folds = S.counter("stats.pageFolded")
+	Page(LA, 7, #lines[LA])
+	Page(LB, 6, #lines[LB])
+	Page(LC, 1, #lines[LC])
+	NextRefresh()
+	local right, where = EachOrder(LevelsRight)
+	local folded = S.counter("stats.pageFolded") - folds
+	check("an enemy's level: the highest the guild ever noted, whatever said it, on every list, in each order of the journals",
+		right and folded >= 2, ("%s; %d folds"):format(tostring(where), folded))
+	local edda, finn, gisa = { guid = LA }, { guid = LB }, { guid = LC }
+	check("the lists of a week, of a zone, of a character show it too, though their own records say none or a lower one",
+		On(longAgo, "week", "w").level == 30 and On(weekAgo, "week", "all").level == 50 and On(weekAgo, "last", "w").level == 50
+		and On(grown, "last", "all").level == 42 and On(grown, "last", "all", edda).level == 42 and On(battle, "week", "w").level == nil
+		and On(other, "all", "all", finn).level == 57 and On(lower, "week", "w", gisa).level == 60 and On(never, "all", "all").level == nil)
+	check("the killers' lists too: one it killed alone, one whose level a kill, a price or a look in passing said",
+		On(slayer, "week", "w", nil, Stats.Killers).level == 57 and On(weekAgo, "week", "w", gisa, Stats.Killers).level == 50
+		and On(passOnly, "all", "all", gisa, Stats.Killers).level == 41 and On(other, "week", "w", gisa, Stats.Killers).level == 57
+		and On(tamer, "week", "w", edda, Stats.Killers).level == 59 and On(tamerPet, "all", "all", nil, Stats.Killers).level == nil
+		and On(siege, "all", "b", nil, Stats.Killers).level == nil and On(never, "week", "w", finn, Stats.Killers).level == nil)
+	-- A line of levels is no kill, no death, no meeting: nothing of it on any
+	-- list, in the feed or in the counts.
+	do
+		local fed = false
+		for _, said in ipairs(Stats.Feed(400, "all", "all")) do
+			if said.guid == LB and said.seq == 13 or said.record.type == "L" then fed = true end
+		end
+		local finnAll = Stats.Character(LB, "all", "all")
+		local met = Stats.LastMet(passOnly.tail)
+		check("a line of levels read in passing counts as nothing else: no kill, no death, no line of the feed, no meeting", not fed
+			and On(passOnly, "all", "all") == nil and On(passOnly, "all", "all", finn, Stats.Killers) == nil and finnAll.kills == 14
+			and finnAll.deaths == 1 and met ~= nil and met.t == week + 330 and Stats.LastMet(passLow.tail).t == week + 280,
+			("%s, %s kills, %s deaths"):format(tostring(fed), tostring(finnAll.kills), tostring(finnAll.deaths)))
+	end
+	local rebuilt, madeWhere = true, nil
+	for _, guid in ipairs({ LA, LB, LC }) do
+		if rebuilt then rebuilt, madeWhere = MadeRight(guid) end
+	end
+	check("the pages folded leave the scores a reading of the whole journal makes", rebuilt, madeWhere)
+
+	-- The row of either board, the card, the form its button opens, and the
+	-- name typed in it.
+	local function ViewsRight()
+		for _, period in ipairs(Stats.PERIODS) do
+			OnHunt(period)
+			NextRefresh()
+			for _, case in ipairs(CASES) do
+				local foe, level, what = case[1], case[2], case[3]
+				local found = false
+				for _, list in ipairs({ "victims", "killers" }) do
+					local shown = HuntRow(foe.tail, list)
+					if shown then
+						found = true
+						if shown.level ~= level or shown.subText ~= ns.Look.EnemyLine(foe.race, foe.class, level) then
+							return false, ("%s, the row of the %s: %s"):format(what, list, tostring(shown.subText))
+						end
+						local className = ns.Look.ClassName(foe.class)
+						local written = Card(foe.tail, list).written
+						if Said(written, L.LOOK_CLASS_LEVEL:format(className, level or 0)) ~= (level ~= nil) or not Said(written, className) then
+							return false, what .. ", the card: " .. table.concat(written, " | ")
+						end
+						local post
+						for _, button in ipairs(board.sheet.pools.button) do
+							if button:IsShown() and button.label.text == L.BOUNTY_POST then post = button end
+						end
+						local opens, target = UI.OpenBountyForm, nil
+						UI.OpenBountyForm = function(given) target = given end
+						if post then post:GetScript("OnClick")(post) end
+						UI.OpenBountyForm = opens
+						-- One with a price on its head has no button to put one.
+						if foe == headPriced then
+							if post then return false, what .. ", the card: a button to put a price" end
+						elseif not target or target.tail ~= foe.tail or target.level ~= level then
+							return false, ("%s, the form: %s"):format(what, tostring(target and target.level))
+						end
+					end
+				end
+				if period == "all" and not found then return false, what .. ": no row" end
+			end
+		end
+		return true
+	end
+	right, where = EachOrder(ViewsRight)
+	check("the Hunt row of either board, the enemy's card and the bounty form opened from it say that level, each period, each order", right, where)
+	for _, typed in ipairs({ { after, 58, "killed" }, { passOnly, 41, "who only killed us" } }) do
+		local foe, level = typed[1], typed[2]
+		local form = UI.OpenBountyForm(nil)
+		form.name:SetText(foe.name)
+		form.name.onText(form.name, true)
+		local found = form.suggestions[1].enemy
+		local className = ns.Look.ClassName(foe.class)
+		check(("a name typed in the form finds the enemy %s with its level"):format(typed[3]), found ~= nil and found.tail == foe.tail
+			and found.level == level and form.suggestions[1].class.text == className .. " " .. level, tostring(form.suggestions[1].class.text))
+		form:Hide()
+	end
+
+	-- What changes it: a kill come live that says none, one that says a lower
+	-- one, one that says a higher one (the lists of the others follow), that
+	-- one purged; a death, a price and a line of levels come live; a journal
+	-- that leaves the guild and comes back.
+	OnHunt("all")
+	local function ComeLive(text, guid)
+		LiveLine(guid or LC, #lines[guid or LC] + 1, text)
+		NextRefresh()
+	end
+	local function NextSeq(guid) return #lines[guid or LC] + 1 end
+	local function Shows(foe, level)
+		local rows = { HuntRow(foe.tail), HuntRow(foe.tail, "killers") }
+		for index = 1, 2 do
+			if rows[index] and rows[index].level ~= level then return false end
+		end
+		local on, killing = On(foe, "all", "all"), On(foe, "all", "all", nil, Stats.Killers)
+		return (rows[1] or rows[2]) ~= nil and (not on or on.level == level) and (not killing or killing.level == level)
+			and Stats.EnemyLevel(foe.tail) == level
+	end
+	local counted = On(after, "all", "all").count
+	ComeLive(Kill(NextSeq(), Mock.Server() - 9, after, "kb", "w", { vlevel = false }))
+	right, where = EachOrder(LevelsRight)
+	check("a kill come live that says no level: one more kill, the level known stays", right and On(after, "all", "all").count == counted + 1
+		and Shows(after, 58), where)
+	ComeLive(Kill(NextSeq(), Mock.Server() - 8, after, "kb", "w", { vlevel = 57 }))
+	right, where = EachOrder(LevelsRight)
+	check("a kill come live that says a lower one: one more kill, the level never goes down", right and On(after, "all", "all").count == counted + 2
+		and Shows(after, 58), where)
+	ComeLive(Kill(NextSeq(), Mock.Server() - 5, other, "kb", "w", { vlevel = 60 }))
+	local told = On(other, "all", "all").level == 60 and On(other, "week", "w", edda).level == 60 and On(other, "all", "all", finn).level == 60
+		and Shows(other, 60)
+	local purged = S.db().authors[LC]
+	purged.log[#lines[LC]] = nil
+	ns.Records.Recount(purged)
+	ns.Fire("JournalChanged", LC)
+	NextRefresh()
+	right, where = EachOrder(LevelsRight)
+	check("a kill come live that says a higher one: every list says it, those of the other members too; purged, the one before is back",
+		told and right and On(other, "all", "all", finn).level == 57 and Shows(other, 57), ("%s; %s"):format(tostring(told), tostring(where)))
+	-- A death to one the guild had no level of, then a higher one read in
+	-- passing, then a price put with a lower one, then with a higher one.
+	local steps = {}
+	ComeLive(Death(NextSeq(), Mock.Server() - 40, "w", By(never, { klevel = 45 })))
+	steps[1] = Shows(never, 45)
+	local killed, died = Truth(never.tail, "all")
+	local fed, met = #Stats.Feed(4000, "all", "all"), Stats.LastMet(never.tail).t
+	ComeLive(ns.Records.EncodeLevels({ seq = NextSeq(), t = Mock.Server() - 30, tail = Tail(LC), lifeHK = 500 + NextSeq(), levels = { [never.tail] = 46 } }))
+	steps[2] = Shows(never, 46) and HuntRow(never.tail).count == killed and HuntRow(never.tail, "killers").count == died
+		and #Stats.Feed(4000, "all", "all") == fed and Stats.LastMet(never.tail).t == met
+	local function PutPrice(guid, level, back)
+		ComeLive(ns.Records.EncodeBounty({ type = "O", seq = NextSeq(guid), t = Mock.Server() - back, lifeHK = 500 + NextSeq(guid), ttail = never.tail,
+			tname = never.name, tclass = never.class, trace = never.race, tlevel = level, copper = GOLD, days = 30, mode = "1" }), guid)
+	end
+	local function OnItsPrice() return Bounty.Level(Bounty.ForTarget(never.tail)) end
+	PutPrice(LC, 44, 20)
+	steps[3] = Shows(never, 46) and OnItsPrice() == 46
+	-- Another member's word of a price, too late for this one: its level is
+	-- one more look at the enemy all the same.
+	PutPrice(LA, 47, 10)
+	steps[4] = Shows(never, 47) and OnItsPrice() == 47
+	for _, case in ipairs(CASES) do
+		if case[1] == never then case[2] = 47 end
+	end
+	right, where = EachOrder(LevelsRight)
+	local asMade, madeSay = MadeRight(LC)
+	for index = 1, 4 do steps[index] = tostring(steps[index]) end
+	check("a death, a line of levels, then prices come live: each higher level on both boards at once, the lower one changing nothing, and no count moves"
+		.. " with the line of levels", table.concat(steps, " ") == "true true true true" and right and asMade,
+		("%s; %s; %s"):format(table.concat(steps, " "), tostring(where), tostring(madeSay)))
+	do
+		local with, without = Mock.GuildRoster(), {}
+		for _, entry in ipairs(with) do
+			if entry.guid ~= LC then without[#without + 1] = entry end
+		end
+		Mock.SetGuildRoster(without)
+		purged.guild = "Elsewhere"
+		RosterNow()
+		local gone = ns.Records.Scope()[LC] == nil and On(weekAgo, "all", "all").level == nil and On(lower, "all", "all").level == 60
+			and Shows(lower, 60) and Shows(never, 47)
+		Mock.SetGuildRoster(with)
+		RosterNow()
+		right, where = EachOrder(LevelsRight)
+		check("a journal that leaves the guild takes the levels it alone said, and brings them back with it", gone and right
+			and On(weekAgo, "all", "all").level == 50 and Shows(lower, 60) and Shows(never, 47), ("%s; %s"):format(tostring(gone), tostring(where)))
+	end
+	S.env.pairs = nil
+end
+Levels()
+
+--------------------------------------------------------------------------------
+section("Lines that come late are put in their place, and no journal is read again for them (1.0.14)")
+--------------------------------------------------------------------------------
+
+-- What the scores of a journal say must be what a reading of it from nothing
+-- says, whatever order its lines came in; and while the player plays, no
+-- journal may be read whole in one frame because a few lines came.
+local function Late()
+	local Records = ns.Records
+	local statsCache = Upvalue(Stats.AuthorAggregate, "cache")
+	local seed = tonumber(arg and arg[1]) or 5
+	math.randomseed(seed)
+	local function OneOf(list) return list[math.random(#list)] end
+	local function Perhaps(share, value) if math.random() < share then return value end return nil end
+
+	-- How many times a whole journal was gone through, by whoever, while fn ran.
+	local function Walks(fn)
+		local each, count = Records.EachText, 0
+		Records.EachText = function(...)
+			count = count + 1
+			return each(...)
+		end
+		fn()
+		Records.EachText = each
+		return count
+	end
+
+	-- A journal drawn at random: few enemies, close in time, some lines older
+	-- than the one before; a death twice in a row; pets, their owner named or
+	-- not; names, classes and races left unsaid; battlegrounds; counters and
+	-- kills recovered inside them; history brought in; scoreboards, prices,
+	-- witnesses and levels.
+	local GUEST = Guid(990)
+	local FOES, GUILDS = { E1, E2, E3, E5, E8 }, { "Blood Pact", "Iron Horde" }
+	local function DrawJournal(count)
+		local log, t, life, last = {}, Mock.Server() - math.random(0, 20) * 86400 - 5000, 1000, nil
+		for seq = 1, count do
+			t = t + OneOf({ 0, 1, 2, 3, 4, 6, 20, 900, 40000 })
+			local foe, kind = OneOf(FOES), math.random(100)
+			local r = { seq = seq, t = math.random(12) == 1 and t - OneOf({ 1, 3, 5, 90000, 700000 }) or t,
+				bucket = OneOf({ "w", "w", "w", "w", "b", "u" }), mapID = 1424, x = 0.4, y = 0.6, lifeHK = life }
+			if kind <= 45 then
+				life = life + 1
+				r.type, r.how, r.backfill = "K", OneOf({ "kb", "kb", "ast", "pet" }), Perhaps(0.06, true)
+				r.lifeHK = Perhaps(0.9, math.random(6) == 1 and life - math.random(0, 6) or life)
+				if math.random() < 0.9 then
+					r.vtail, r.vname, r.vclass, r.vrace = Tail(foe.guid), Perhaps(0.9, foe.name), Perhaps(0.8, foe.class), Perhaps(0.8, foe.race)
+				end
+				r.vlevel, r.vsex, r.vguild = Perhaps(0.7, math.random(40, 60)), Perhaps(0.4, math.random(2, 3)), Perhaps(0.4, OneOf(GUILDS))
+			elseif kind <= 74 then
+				r.type = "D"
+				local way = math.random(10)
+				if last and math.random(4) == 1 then
+					-- The death before again, seconds apart.
+					Fill(r, last.by)
+					r.t, r.bucket = last.t + OneOf({ -2, 0, 1, 3, 4 }), last.bucket
+				elseif way <= 6 then
+					Fill(r, By(foe, { kname = math.random() < 0.7 and OneOf({ foe.name, foe.name:sub(1, 4) }) or false,
+						kclass = math.random() < 0.6 and OneOf({ foe.class, "MAGE" }) or false, krace = math.random() < 0.6 and OneOf({ foe.race, "Troll" }) or false }))
+				elseif way <= 8 then
+					Fill(r, PetOf(foe, OneOf({ "Wolf", "Cat" }), way == 8))
+				elseif way == 9 then
+					Fill(r, OneOf({ { kname = "Imp", kkind = "e" }, {} }))
+				else
+					Fill(r, { ktail = Tail(GUEST), kname = "Guest", kkind = "p" })
+				end
+				r.klevel, r.ksex, r.kguild = Perhaps(0.5, math.random(40, 60)), Perhaps(0.4, math.random(2, 3)), Perhaps(0.4, OneOf(GUILDS))
+				last = { t = r.t, bucket = r.bucket, by = { ktail = r.ktail, kname = r.kname, kkind = r.kkind, otail = r.otail, oname = r.oname } }
+			elseif kind <= 80 then
+				r.type, r.fromHK = "X", life - math.random(0, 3)
+				life = life + math.random(1, 6)
+				r.toHK = life
+			elseif kind <= 88 then
+				r.type, r.instanceID, r.duration, r.hk, r.kb, r.deaths, r.honor, r.live = "M", OneOf({ 30, 489 }), 600, math.random(9), 1, 1, 50, 1
+				r.backfill = Perhaps(0.2, true)
+				r.lines = { Row(OneOf(WLIST), 3, 1, 0) }
+			elseif kind <= 92 then
+				r.type, r.tail, r.levels = "L", Tail(GUEST), { [Tail(foe.guid)] = math.random(40, 60), [Tail(OneOf(FOES).guid)] = math.random(40, 60) }
+			elseif kind <= 96 then
+				r.type, r.ttail, r.tname, r.tlevel, r.copper, r.days, r.mode = "O", Tail(foe.guid), foe.name, Perhaps(0.7, math.random(40, 60)), GOLD, 1, "1"
+			else
+				r.type, r.ttail = "W", Tail(foe.guid)
+			end
+			log[seq] = assert(Records.Encode(r))
+		end
+		return log
+	end
+
+	-- Some of its lines missing, its scores made from the others; then those
+	-- come, a few at a time and in any order, in pages or live, marks set and
+	-- cleared between two: after each, what is kept is what a reading says.
+	local ways = { pageInserted = 0, pageFolded = 0, pageApart = 0, folded = 0, remarked = 0 }
+	for way in pairs(ways) do ways[way] = S.counter("stats." .. way) end
+	local wrong, first, marked = 0, nil, 0
+	for draw = 1, 80 do
+		local log = DrawJournal(math.random(12, 60))
+		local out, author = {}, { log = {}, guild = GUILD }
+		local ends = math.random(3) == 1 and math.random(#log) or #log + 1
+		for seq, text in ipairs(log) do
+			if seq >= ends or math.random() < 0.3 then out[#out + 1] = seq else author.log[seq] = text end
+		end
+		Records.Recount(author)
+		S.db().authors[GUEST] = author
+		statsCache.authors[GUEST] = nil
+		Stats.AuthorAggregate(GUEST)
+		while #out > 0 do
+			local some = {}
+			local inOrder = math.random(2) == 1
+			for _ = 1, math.min(#out, math.random(1, 6)) do some[#some + 1] = table.remove(out, inOrder and 1 or math.random(#out)) end
+			if #some == 1 and math.random(2) == 1 then
+				Records.Store(GUEST, some[1], log[some[1]], "author")
+				ns.Fire("RecordStored", GUEST, some[1], Records.Decode(log[some[1]]), log[some[1]], false)
+			else
+				-- A relayed page above its author's head marks what it brings,
+				-- and what it says again (Sync).
+				if math.random(3) == 1 then
+					author.provisional = author.provisional or {}
+					for seq in pairs(author.log) do if math.random(9) == 1 then author.provisional[seq] = true end end
+					for _, seq in ipairs(some) do author.provisional[seq] = true end
+				end
+				for _, seq in ipairs(some) do Records.Store(GUEST, seq, log[seq], "page") end
+				ns.Fire("JournalChanged", GUEST, some)
+			end
+			if math.random(5) == 1 then
+				author.provisional = math.random(2) == 1 and { [math.random(#log)] = true, [math.random(#log)] = true } or nil
+				ns.Fire("JournalChanged", GUEST, nil, "marks")
+			end
+			-- Whoever asks next has them read again, if the page dropped them.
+			local agg = Stats.AuthorAggregate(GUEST)
+			local right, where = MadeRight(GUEST)
+			if not right then wrong, first = wrong + 1, first or ("draw %d: %s"):format(draw, where) end
+			for _, list in ipairs({ agg.kills, agg.deaths }) do
+				for _, item in ipairs(list) do if item.provisional then marked = marked + 1 end end
+			end
+		end
+	end
+	S.db().authors[GUEST] = nil
+	ns.Fire("JournalChanged", GUEST)
+	for way, had in pairs(ways) do ways[way] = S.counter("stats." .. way) - had end
+	check("journals drawn at random, their missing lines come in pages and live in any order, marks set and cleared: what is kept is what reading each from nothing says",
+		wrong == 0 and ways.pageInserted > 150 and ways.pageApart > 20 and ways.pageFolded > 5 and ways.remarked > 20 and marked > 100,
+		("seed %d: %d wrong, %s; %d put in their place, %d read again, %d after the rest, %d marks"):format(seed, wrong, tostring(first),
+			ways.pageInserted, ways.pageApart, ways.pageFolded, ways.remarked))
+
+	-- The same by the sync itself, the board closed: Ilda misses lines low in
+	-- Bran's journal and in its middle; a page brings them, then Bran kills
+	-- on. Nobody reads the journal again: not the look at the podium, nor
+	-- his kill, nor its line in the chat.
+	UI.Hide()
+	Mock.advanceUntil(function() return Holds(T) end, 900)
+	local function AskPage(client)
+		local tail, stored = Tail(client.guid), S.counter("sync.pageStored")
+		S.ns.Sync.State().requests[tail .. ":1"] = { tail = tail, page = 1, holder = client.name, sentAt = Mock.Server(), deadline = Mock.Server() + 45 }
+		client.fire("CHAT_MSG_ADDON", "KBS", ("Q^%s^1"):format(tail), "WHISPER", S.name)
+		return Mock.advanceUntil(function() return S.counter("sync.pageStored") > stored end, 60)
+	end
+	-- The guild's enemy deaths, as kept and as counted again.
+	local function Distinct() return Stats.Guild("all", "all").distinct end
+	local function DistinctAnew()
+		statsCache.distinct, statsCache.guild = {}, {}
+		return Distinct()
+	end
+	do
+		local author = S.db().authors[T.guid]
+		for _, seq in ipairs({ 2, 3, 5, 9, 10 }) do author.log[seq] = nil end
+		Records.Recount(author)
+		ns.Fire("JournalChanged", T.guid)
+		advance(5)
+		for guid in pairs(Records.Scope()) do Stats.AuthorAggregate(guid) end
+		local deaths = Distinct()
+		local count, looked, told, came = author.count, 0, 0, false
+		local standing = ns.Moments.Standing
+		ns.Moments.Standing = function() looked = looked + 1 return standing() end
+		ns.Hook("GuildKill", function(p) if p.guid == T.guid then told = told + 1 end end)
+		local inserted = S.counter("stats.pageInserted")
+		local walks = Walks(function()
+			came = AskPage(T)
+			advance(3)
+			KillingBlow(T, HORDE[4])
+			advance(3)
+		end)
+		ns.Moments.Standing = standing
+		local right, where = MadeRight(T.guid)
+		check("a page that fills holes in a member's journal, then its next kill, the board closed: no journal is read again, by the podium nor by the kill, and the scores are right",
+			came and author.count >= count + 5 and looked >= 2 and told == 1 and walks == 0 and S.counter("stats.pageInserted") > inserted and right,
+			("%s, %d lines, %d looks, %d kills told, %d journals read; %s"):format(tostring(came), author.count - count, looked, told, walks, tostring(where)))
+		local now = Distinct()
+		check("and the guild's count of enemy deaths has those of the page", now > deaths + 1 and now == DistinctAnew(),
+			("%d, then %d, %d counted again"):format(deaths, now, DistinctAnew()))
+		-- A line that comes live after the next one of its author.
+		local seq = LastKillOf(T.guid, HORDE[4])
+		local line = author.log[seq]
+		lines[T.guid] = {}
+		LiveLine(T.guid, author.head + 1, Kill(author.head + 1, Mock.Server(), HORDE[4], "kb", "w", { lifeHK = T.state.lifetime }))
+		author.log[seq] = nil
+		Records.Recount(author)
+		ns.Fire("JournalChanged", T.guid)
+		advance(5)
+		Stats.AuthorAggregate(T.guid)
+		walks = Walks(function()
+			LiveLine(T.guid, seq, line)
+			advance(3)
+		end)
+		right, where = MadeRight(T.guid)
+		check("a line come live after the next one of its author: put in its place, no journal read again", walks == 0 and right,
+			("%d journals read; %s"):format(walks, tostring(where)))
+		author.log[author.head] = nil
+		Records.Recount(author)
+		ns.Fire("JournalChanged", T.guid)
+	end
+
+	-- What says a page cannot be put in its place: a line the scores were not
+	-- told of; a death seconds from one held, older than the one before it, or
+	-- between one and its repeat; a kill of the same second as another that
+	-- said something of the enemy, in all or in its week.
+	do
+		local base, week = Mock.Server() - 9000, Stats.WeekStart(Stats.CurrentWeek())
+		local mixed = {
+			Kill(1, base, E1, "kb", "w"), Death(2, base + 10, "w", By(E2)), Kill(3, base + 20, E1, "kb", "w", { vsex = 2 }),
+			Death(4, base + 12, "w", By(E2)), Kill(5, base + 20, E1, "kb", "w", { vsex = 3 }), Kill(6, base + 60, E3, "kb", "w"),
+			Kill(7, base + 70, E3, "kb", "w"), Kill(8, base + 80, E3, "kb", "w"),
+		}
+		local looks = { Kill(1, base, E1, "kb", "w", { vsex = 2 }), Kill(2, base, E1, "kb", "w", { vsex = 3 }), Kill(3, base + 30, E1, "kb", "w") }
+		local lastWeek = { Kill(1, week - 5000, E1, "kb", "w", { vclass = false }), Kill(2, week - 5000, E1, "kb", "w"), Kill(3, week + 10, E1, "kb", "w") }
+		local older = { Death(1, base + 200, "w", By(E2, { kclass = false })), Death(2, base + 100, "w", By(E2)), Kill(3, base + 300, E1, "kb", "w") }
+		local between = { Death(1, base, "w", By(E2)), Death(2, base + 10, "w", By(E3)), Death(3, base + 2, "w", By(E2)), Kill(4, base + 300, E1, "kb", "w") }
+		local function Try(log, missing, silent)
+			local author = { log = {}, guild = GUILD }
+			for seq, text in ipairs(log) do author.log[seq] = text end
+			for _, seq in ipairs(missing) do author.log[seq] = nil end
+			Records.Recount(author)
+			S.db().authors[GUEST] = author
+			statsCache.authors[GUEST] = nil
+			Stats.AuthorAggregate(GUEST)
+			if silent then Records.Store(GUEST, silent, log[silent], "page") end
+			local seqs = {}
+			for _, seq in ipairs(missing) do
+				if seq ~= silent then
+					Records.Store(GUEST, seq, log[seq], "page")
+					seqs[#seqs + 1] = seq
+				end
+			end
+			ns.Fire("JournalChanged", GUEST, seqs)
+			local gone = statsCache.authors[GUEST] == nil
+			Stats.AuthorAggregate(GUEST)
+			local right, where = MadeRight(GUEST)
+			return gone, right, where
+		end
+		local cases = {
+			{ mixed, { 7 }, false }, { mixed, { 1 }, false }, { mixed, { 6, 7 }, true, 6 }, { mixed, { 4 }, true }, { mixed, { 2 }, true }, { mixed, { 3 }, true },
+			{ looks, { 1 }, true }, { lastWeek, { 1 }, true }, { older, { 1, 2 }, true }, { between, { 2 }, true },
+		}
+		local bad
+		for index, case in ipairs(cases) do
+			local gone, right, where = Try(case[1], case[2], case[4])
+			if gone ~= case[3] or not right then bad = bad or ("case %d: dropped %s, %s"):format(index, tostring(gone), tostring(where)) end
+		end
+		S.db().authors[GUEST] = nil
+		ns.Fire("JournalChanged", GUEST)
+		check("a line the scores were not told of, deaths seconds apart or out of order, kills of one enemy in the same second: the journal is read again, never guessed",
+			bad == nil, bad)
+	end
+
+	-- Lines above the head their author announced: marked at its hello, and
+	-- no more marked at the next one that covers them. No line changed, no
+	-- journal is read; the scores, the feed and the bounties follow.
+	do
+		local author = S.db().authors[T.guid]
+		local head, life = author.head, T.state.lifetime
+		local wanted = Stranger(180, "Ghrom Ashbrand", "WARRIOR", "Orc")
+		local extra = {
+			Kill(head + 1, Mock.Server() - 50, E1, "kb", "w", { lifeHK = life }),
+			Records.EncodeBounty({ type = "O", seq = head + 2, t = Mock.Server() - 40, lifeHK = life, ttail = Tail(wanted.guid), tname = wanted.name,
+				tclass = wanted.class, trace = wanted.race, tlevel = 60, copper = GOLD, days = 30, mode = "1" }),
+		}
+		for index, text in ipairs(extra) do Records.Store(T.guid, head + index, text, "author") end
+		ns.Fire("JournalChanged", T.guid, { head + 1, head + 2 })
+		advance(3)
+		local function Unconfirmed() return Stats.Character(T.guid, "all", "all").provisional end
+		local function FedMark()
+			for _, item in ipairs(Stats.Feed(400, "all", "all")) do
+				if item.author == T.guid and item.record.seq == head + 1 then return item.provisional == true end
+			end
+			return nil
+		end
+		local function Listed() return Bounty.ForTarget(Tail(wanted.guid)) ~= nil end
+		local plain = { Unconfirmed(), FedMark(), Listed() }
+		local function Hello(said)
+			S.fire("CHAT_MSG_ADDON", "KBS", ("H^1^%s^%s^%d^%d^%s"):format(ns.VERSION, Tail(T.guid), said, life, "Bran#1202"), "GUILD", T.name)
+			advance(3)
+		end
+		local purged = S.counter("sync.purged")
+		local walks = Walks(function() Hello(head) end)
+		local unsure = { Unconfirmed(), FedMark(), Listed() }
+		local right, where = MadeRight(T.guid)
+		local walksAfter = Walks(function() Hello(head + 2) end)
+		local after = { Unconfirmed(), FedMark(), Listed() }
+		local rightAfter, whereAfter = MadeRight(T.guid)
+		check("lines above the head their author says: marked at its hello, no more at the next that covers them, the scores, the feed and the bounties with them, and no journal read",
+			plain[1] == 0 and plain[2] == false and plain[3] and unsure[1] == 2 and unsure[2] == true and not unsure[3] and after[1] == 0
+			and after[2] == false and after[3] and right and rightAfter and walks == 0 and walksAfter == 0 and S.counter("sync.purged") == purged,
+			("%s %s %s / %s %s %s / %s %s %s; %d and %d journals read; %s; %s"):format(tostring(plain[1]), tostring(plain[2]), tostring(plain[3]),
+				tostring(unsure[1]), tostring(unsure[2]), tostring(unsure[3]), tostring(after[1]), tostring(after[2]), tostring(after[3]), walks, walksAfter,
+				tostring(where), tostring(whereAfter)))
+		-- The next hello of its own head, its counter lower: both go, and
+		-- the bounty with them; a copy of its author's replaces a kill of a
+		-- priced head. The bounties read those lines alone.
+		life = life - 1
+		local goes = Walks(function() Hello(head) end)
+		check("its counter too low for them at a later hello: purged, the bounty goes, and no journal is read for it", author.log[head + 1] == nil
+			and author.log[head + 2] == nil and S.counter("sync.purged") == purged + 2 and not Listed() and goes == 0
+			and Unconfirmed() == 0, ("%d purged, %s, %d journals read"):format(S.counter("sync.purged") - purged, tostring(Listed()), goes))
+	end
+
+	-- A head priced for the first time, told late: the kills since are looked
+	-- for where the scores say there are some, and no journal is read.
+	do
+		local prey, other = Stranger(181, "Morga Duskfang", "ROGUE", "Orc"), Stranger(182, "Tarn Bloodhoof", "DRUID", "Tauren")
+		local now = Mock.Server()
+		local function Next(guid, fn)
+			local seq = S.db().authors[guid].head + 1
+			lines[guid][seq] = fn(seq)
+			return seq
+		end
+		local function Post(seq, t, target)
+			target = target or prey
+			return Records.EncodeBounty({ type = "O", seq = seq, t = t, lifeHK = 900, ttail = Tail(target.guid), tname = target.name, tclass = target.class,
+				trace = target.race, tlevel = 60, copper = GOLD, days = 30, mode = "1" })
+		end
+		-- A kill of a member's, come live.
+		local function Slain(guid, t, target, how)
+			local seq = Next(guid, function(next) return Kill(next, t, target, how or "kb", "w") end)
+			LiveLine(guid, seq, lines[guid][seq])
+			return seq
+		end
+		local early = Slain(WB, now - 5 * 3600, prey)
+		Slain(WB, now - 3600, prey)
+		Slain(WA, now - 3600 + 1, prey, "ast")
+		Slain(WC, now - 3000, other)
+		for guid in pairs(Records.Scope()) do Stats.AuthorAggregate(guid) end
+		Bounty.List("open")
+		advance(3)
+		local postSeq = Next(WC, function(seq) return Post(seq, now - 3 * 3600) end)
+		local filled
+		local walks = Walks(function()
+			Page(WC, postSeq, postSeq)
+			advance(1)
+			filled = Bounty.Get(Bounty.IdOf(Tail(WC), postSeq))
+		end)
+		local claim = filled and filled.claims[1]
+		local paid = {}
+		for _, person in ipairs(claim and claim.beneficiaries or {}) do paid[#paid + 1] = person.tail end
+		table.sort(paid)
+		check("a head priced for the first time, its post come late in a page: the kills since fill it, those of before do not, and no journal is read",
+			filled ~= nil and filled.status == "filled" and #filled.claims == 1 and claim.level == "witnessed" and claim.t == now - 3600
+			and table.concat(paid, " ") == Tail(WA) .. " " .. Tail(WB) and walks == 0,
+			("%s, %s claims, %s, paid %s, %d journals read"):format(tostring(filled and filled.status), tostring(filled and #filled.claims),
+				tostring(claim and claim.level), table.concat(paid, " "), walks))
+		-- A post older still, from another member: its first kill is found too.
+		local olderSeq = Next(WA, function(seq) return Post(seq, now - 6 * 3600) end)
+		local older
+		walks = Walks(function()
+			LiveLine(WA, olderSeq, lines[WA][olderSeq])
+			advance(1)
+			older = Bounty.Get(Bounty.IdOf(Tail(WA), olderSeq))
+		end)
+		check("an older post on that head told after it: the kill between the two counts from then on, and no journal is read",
+			older ~= nil and #older.claims >= 1 and older.claims[1].t == now - 5 * 3600 and older.claims[1].key == Tail(WB) .. "." .. early and walks == 0,
+			("%s claims, %d journals read"):format(tostring(older and #older.claims), walks))
+		-- Its author's copy says that kill was another's: the claim goes.
+		local copy = Kill(early, now - 5 * 3600, other, "kb", "w")
+		lines[WB][early] = copy
+		walks = Walks(function()
+			S.fire("CHAT_MSG_ADDON", "KBS", ("R^%s^%d^%s"):format(Tail(WB), early, copy), "GUILD", W[WB].name)
+		end)
+		local replaced = S.db().authors[WB].log[early] == copy
+		older = Bounty.Get(Bounty.IdOf(Tail(WA), olderSeq))
+		check("a kill of a priced head replaced by its author's copy: what it filled goes, and the bounties read that line alone", replaced
+			and older ~= nil and (older.claims[1] == nil or older.claims[1].t == now - 3600) and walks <= 1,
+			("%s, %s claims, %d journals read"):format(tostring(replaced), tostring(older and #older.claims), walks))
+		-- Killed two seconds before the post by one member, two after by
+		-- another: one death, from before it, that fills nothing.
+		local edge = Stranger(183, "Vorga Pikeheart", "MAGE", "Troll")
+		Slain(WB, now - 2002, edge)
+		Slain(WA, now - 1998, edge, "ast")
+		local edgeSeq = Next(WC, function(seq) return Post(seq, now - 2000, edge) end)
+		Page(WC, edgeSeq, edgeSeq)
+		local onEdge = Bounty.Get(Bounty.IdOf(Tail(WC), edgeSeq))
+		check("one death two seconds around the post: it fills nothing", onEdge ~= nil and onEdge.status == "open" and #onEdge.claims == 0,
+			("%s, %s claims"):format(tostring(onEdge and onEdge.status), tostring(onEdge and #onEdge.claims)))
+		-- A journal whose scores are gone as the price comes: its kills are
+		-- found in its lines.
+		local lone = Stranger(184, "Ashka Duskrunner", "HUNTER", "Tauren")
+		Slain(WB, now - 1500, lone)
+		Slain(WA, now - 1499, lone, "ast")
+		ns.Fire("JournalChanged", WB)
+		local loneSeq = Next(WC, function(seq) return Post(seq, now - 1800, lone) end)
+		Page(WC, loneSeq, loneSeq)
+		local onLone = Bounty.Get(Bounty.IdOf(Tail(WC), loneSeq))
+		check("the scores of a journal gone as a price comes: its kills are found all the same", onLone ~= nil and onLone.status == "filled"
+			and #onLone.claims == 1 and #onLone.claims[1].beneficiaries == 2,
+			("%s, %s claims"):format(tostring(onLone and onLone.status), tostring(onLone and #onLone.claims)))
+	end
+
+	-- The scoreboards' credits against each scoreboard held to every match
+	-- known, one by one: times drawn around the two minutes within which two
+	-- are the same match, few battlegrounds, some left with no scoreboard.
+	do
+		local function OneByOne()
+			local matches, byTail, taken, bare = {}, {}, 0, {}
+			local function New(record)
+				local match = { t = record.t, week = Stats.WeekIndex(record.t), instanceID = record.instanceID, lines = {}, from = record.t, to = record.t }
+				matches[#matches + 1] = match
+				return match
+			end
+			for guid in pairs(Records.Scope()) do
+				local tail = Tail(guid)
+				Records.Each(guid, function(record)
+					if record.type ~= "M" then return end
+					if Records.NoScoreboard(record) then
+						bare[#bare + 1] = { record = record, tail = tail }
+						return
+					end
+					local match
+					for _, candidate in ipairs(matches) do
+						if not match and candidate.instanceID == record.instanceID and math.abs(candidate.t - record.t) <= 120
+							and not (candidate.lines[tail] and candidate.lines[tail].own) then
+							match = candidate
+						end
+					end
+					match = match or New(record)
+					match.from, match.to = math.min(match.from, record.t - (record.duration or 0)), math.max(match.to, record.t)
+					match.lines[tail] = { hk = record.hk or 0, kb = record.kb or 0, deaths = record.deaths or 0, own = true }
+					for _, said in ipairs(record.lines or {}) do
+						if not match.lines[said.tail] then match.lines[said.tail] = { hk = said.hk, kb = said.kb, deaths = said.deaths } end
+					end
+				end)
+			end
+			table.sort(bare, function(a, b)
+				if a.record.t ~= b.record.t then return a.record.t > b.record.t end
+				if a.tail ~= b.tail then return a.tail < b.tail end
+				return a.record.seq > b.record.seq
+			end)
+			for _, entry in ipairs(bare) do
+				local record, tail, best = entry.record, entry.tail, nil
+				for _, match in ipairs(matches) do
+					local said = match.lines[tail]
+					if said and not said.own and not said.taken and match.instanceID == record.instanceID and record.t >= match.from and record.t <= match.to + 300 then
+						local gap, bestGap = math.abs(match.to - record.t), best and math.abs(best.to - record.t)
+						if not best or gap < bestGap or (gap == bestGap and match.t < best.t) then best = match end
+					end
+				end
+				if best then
+					best.lines[tail].taken, taken = true, taken + 1
+				else
+					local match
+					for _, candidate in ipairs(matches) do
+						if not match and candidate.instanceID == record.instanceID and math.abs(candidate.t - record.t) <= 120 and not candidate.lines[tail] then
+							match = candidate
+						end
+					end
+					match = match or New(record)
+					match.lines[tail] = { hk = record.hk or 0, kb = 0, deaths = record.deaths or 0, own = true }
+				end
+			end
+			for _, match in ipairs(matches) do
+				for tail, said in pairs(match.lines) do
+					byTail[tail] = byTail[tail] or {}
+					local weekly = byTail[tail][match.week] or { b = { hk = 0, kb = 0, deaths = 0 }, w = { hk = 0, kb = 0, deaths = 0 } }
+					byTail[tail][match.week] = weekly
+					weekly.b.hk, weekly.b.kb, weekly.b.deaths = weekly.b.hk + said.hk, weekly.b.kb + said.kb, weekly.b.deaths + said.deaths
+				end
+			end
+			return { matches = matches, byTail = byTail, absorbed = taken }
+		end
+		local kept = {}
+		for _, guid in ipairs(WLIST) do kept[guid] = S.db().authors[guid] end
+		local others = {}
+		for guid, author in pairs(S.db().authors) do
+			if not kept[guid] then others[guid] = author end
+		end
+		for guid in pairs(others) do S.db().authors[guid] = nil end
+		local base = Mock.Server() - 6 * 86400
+		local bad, shared, taken
+		for draw = 1, 40 do
+			local span = OneOf({ 130, 400, 2000, 90000 })
+			for _, guid in ipairs(WLIST) do
+				local author = { log = {}, guild = GUILD, profile = kept[guid].profile }
+				for seq = 1, math.random(4, 14) do
+					local rows
+					if math.random(4) > 1 then
+						rows = {}
+						for _, mate in ipairs(WLIST) do
+							if mate ~= guid and math.random(2) == 1 then rows[#rows + 1] = Row(mate, math.random(20), math.random(0, 3), math.random(0, 4)) end
+						end
+					end
+					author.log[seq] = Match(seq, base + math.random(0, span), OneOf({ 30, 489 }), math.random(20), rows)
+				end
+				Records.Recount(author)
+				S.db().authors[guid] = author
+			end
+			statsCache.authors, statsCache.credits = {}, nil
+			local said, truth = CreditsDigest(Stats.MatchCredits()), OneByOne()
+			if said ~= CreditsDigest(truth) then bad = bad or ("draw %d: %s / one by one: %s"):format(draw, said, CreditsDigest(truth)) end
+			shared, taken = (shared or 0) + #truth.matches, (taken or 0) + truth.absorbed
+		end
+		check("the scoreboards' credits, each scoreboard held to the matches of its own time alone: what holding it to every match says", bad == nil
+			and taken > 20, ("seed %d: %s; %d matches, %d taken"):format(seed, tostring(bad), shared, taken))
+		-- Two hundred matches over a week: what it costs goes with how many
+		-- there are, not with their square.
+		local author = { log = {}, guild = GUILD, profile = kept[WA].profile }
+		for seq = 1, 200 do author.log[seq] = Match(seq, base + seq * 2000, 30, 5, {}) end
+		Records.Recount(author)
+		S.db().authors[WA] = author
+		statsCache.authors, statsCache.credits = {}, nil
+		local same, compared = Records.SameMatch, 0
+		Records.SameMatch = function(...) compared = compared + 1 return same(...) end
+		Stats.MatchCredits()
+		Records.SameMatch = same
+		check("two hundred scoreboards: each held to the few of its own time", compared <= 400, compared)
+		for guid, theirs in pairs(kept) do S.db().authors[guid] = theirs end
+		for guid, theirs in pairs(others) do S.db().authors[guid] = theirs end
+		Stats.Invalidate()
+	end
+
+	-- A session lost to a crash, of which the guild holds one line out of
+	-- two: that line waits for its author's word while the recovery lasts,
+	-- and no more once its time is over, with nothing else coming.
+	do
+		U.logout()
+		T.logout()
+		advance(5)
+		T.login()
+		advance(60)
+		KillingBlow(T, HORDE[2])
+		advance(5)
+		local deafened = S.prefixes.KBS
+		S.prefixes.KBS = nil
+		KillingBlow(T, HORDE[2])
+		advance(10)
+		T.crash()
+		S.prefixes.KBS = deafened
+		T.login()
+		local Own = T.ns.Stats
+		advance(3)
+		Own.AuthorAggregate(T.guid)
+		local function Marked()
+			local count = 0
+			for _, item in ipairs(Own.Feed(400, "all", "all")) do
+				if item.author == T.guid and item.provisional then count = count + 1 end
+			end
+			return ("%d %d"):format(Own.Character(T.guid, "all", "all").provisional, count)
+		end
+		local came = Mock.advanceUntil(function() return T.counter("sync.pageStored") >= 1 end, 100)
+		advance(1)
+		local during = Marked()
+		local ended = Mock.advanceUntil(function() return T.ns.Sync.State().recovery == nil end, 200)
+		check("a lost session half given back: its line marked while the recovery lasts, no more once its time is over, in the scores and the feed",
+			came and during == "1 1" and ended and T.counter("sync.recoveredPartly") == 1 and Marked() == "0 0",
+			("%s, during %s, %s, %d given back in part, after %s"):format(tostring(came), during, tostring(ended), T.counter("sync.recoveredPartly"), Marked()))
+	end
+end
+Late()
 
 Mock.finish()

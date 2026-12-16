@@ -522,7 +522,7 @@ local function Line(guid, seq, record)
 	-- is no news.
 	if record.type == "M" and type(record.t) == "number" and Util.Now() - record.t > MATCH_NEWS then return nil end
 	local info = Stats.AuthorInfo(guid)
-	local member = Coloured(info.name, info.class) .. Level(info.level)
+	local member = Coloured(info.name, info.class) .. Level(record.alevel or info.level)
 	if record.type == "M" then return Words(member, record) end
 	local agg = Stats.AuthorAggregate(guid)
 	-- A version before 0.1.13 writes some deaths twice: the board counts the

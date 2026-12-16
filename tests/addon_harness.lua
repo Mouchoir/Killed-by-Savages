@@ -299,8 +299,13 @@ advance(6)
 check("a pet's blow is recorded as a pet with its name", Last(A).type == "D" and Last(A).kkind == "e" and Last(A).kname == "Schwarzesau")
 check("a pet nobody saw has no owner, and the trail says none was found", Last(A).oname == nil and Last(A).otail == nil
 	and A.counter("detect.petOwner.none") == 1 and A.db().debug.petOwner[#A.db().debug.petOwner].how == "none")
-check("a death with no owner keeps the text it always had", not Records.EncodeDeath(Last(A)):find(";;;;;;$")
-	and select(2, Records.EncodeDeath(Last(A)):gsub(";", "")) == 16)
+do
+	local bare = {}
+	for key, value in pairs(Last(A)) do bare[key] = value end
+	bare.alevel = nil
+	check("a death with no owner keeps the text it always had, its author's own level aside", Last(A).alevel == 60
+		and not Records.EncodeDeath(bare):find(";;;;;;$") and select(2, Records.EncodeDeath(bare):gsub(";", "")) == 16)
+end
 
 do
 -- A pet shown with its owner, as nameplates: the owner is learned then, and
@@ -1377,6 +1382,12 @@ check("the probe's data from before the addon came in as backfill", #jRecords ==
 check("kills are backfill records at their own time, outside the chain", jRecords[2].type == "K" and jRecords[2].backfill == true
 	and jRecords[2].how == "kb" and jRecords[2].vname == HORDE[1].name and jRecords[2].t < jRecords[1].t and jRecords[2].lifeHK == 41
 	and jRecords[15].lifeHK == 41 and J.ns.Records.Encode(jRecords[2]):sub(1, 2) == "B1", jRecords[2].lifeHK)
+check("none says the level its author had that day, which nothing tells; the kill the addon saw does", jRecords[1].alevel == 60 and (function()
+	for index = 2, #jRecords do
+		if jRecords[index].alevel ~= nil then return false end
+	end
+	return true
+end)(), jRecords[1].alevel)
 check("counter records stay out, a match keeps its board as a backfill match", (function()
 	local matches = 0
 	for _, r in ipairs(jRecords) do
@@ -5937,7 +5948,7 @@ local function Upkeep()
 		("%d kills, %d deaths, %d taken"):format(afterThree.kills, afterThree.deaths, S.MatchCredits().absorbed))
 	-- A record heard live is folded into what the stats keep of its journal:
 	-- the same as reading the journal again, whatever the record is. One
-	-- that comes before what was read is not folded: the journal is read again.
+	-- that comes before what was read is put in its place (1.0.14).
 	local function Alike(here, there)
 		if type(here) ~= "table" or type(there) ~= "table" then return here == there end
 		for key, value in pairs(here) do
@@ -5988,10 +5999,19 @@ local function Upkeep()
 		("%s, %d folded, %d kills, %d deaths, alike %s"):format(tostring(sameTable), foldedNow, numbers.kills, numbers.deaths,
 			tostring(Alike(keptAggregate, readAgain))))
 	foldedBefore = U.counter("stats.folded")
+	local insertedBefore = U.counter("stats.pageInserted")
 	HeardLive(9, Kill(foldAt + 4000, 20, "kb"))
-	check("one that comes before what was read is not folded: the journal is read again",
-		U.counter("stats.folded") == foldedBefore and S.AuthorAggregate(folder) ~= readAgain and S.AuthorAggregate(folder).records == 11
-		and S.Character(folder, "all", "all").kills == 15, S.Character(folder, "all", "all").kills)
+	local put = S.AuthorAggregate(folder)
+	numbers = S.Character(folder, "all", "all")
+	S.Invalidate(folder)
+	local anew = S.AuthorAggregate(folder)
+	-- The counts after each kill have no order.
+	table.sort(put.lifeKs)
+	table.sort(anew.lifeKs)
+	check("one that comes before what was read is put in its place: the journal is not read again, and the scores say what reading it says",
+		U.counter("stats.folded") == foldedBefore and U.counter("stats.pageInserted") == insertedBefore + 1 and put == readAgain and put ~= anew
+		and Alike(put, anew) and put.records == 11 and numbers.kills == 15 and Alike(numbers, S.Character(folder, "all", "all")),
+		("%d kills, alike %s"):format(numbers.kills, tostring(Alike(put, anew))))
 	local thisWeek = S.Players("week", "all")
 	U.db().weekAnchor = U.db().weekAnchor - 7 * 86400
 	local nextWeek = S.Players("week", "all")
@@ -6688,7 +6708,7 @@ local function PvpDeathsOnly()
 	local encoded = Records.EncodeDeath(died or {})
 	check("the blow's kind and the seconds travel in the record, after the time alive", Records.Decode(encoded).via == "n"
 		and Records.Decode(encoded).after == 6 and Records.Decode(encoded).ksex == 2
-		and select(2, encoded:gsub(";", "")) == 27, encoded)
+		and select(2, encoded:gsub(";", "")) == 28, encoded)
 	check("a blow's kind or a time this version does not know reads as none",
 		Records.Decode("D1;1;100;w;6938-0000AAAA;Vex;;;p;;;;;5;;;;;x;3").via == nil
 		and Records.Decode("D1;1;100;w;6938-0000AAAA;Vex;;;p;;;;;5;;;;;n;11").after == nil
@@ -6843,8 +6863,8 @@ local function SexAndGuild()
 		and A.counter("detect.victimGuild.seen") == seen + 1, ("%s %s"):format(tostring(hit.vsex), tostring(hit.vguild)))
 	local raw = Head()
 	local base = raw:match("^(" .. ("[^;]*;"):rep(16) .. "[^;]*);")
-	check("the two come after the seventeen fields a version before reads, which read the same", base ~= nil
-		and select(2, raw:gsub(";", "")) == 18 and raw:sub(-#";3;Les Crocs Noirs") == ";3;Les Crocs Noirs"
+	check("the two come after the seventeen fields a version before reads, which read the same, and its author's level after them", base ~= nil
+		and select(2, raw:gsub(";", "")) == 19 and raw:sub(-#";3;Les Crocs Noirs;60") == ";3;Les Crocs Noirs;60"
 		and R.Decode(base).vsex == nil and R.Decode(base).vtail == hit.vtail and R.Decode(base).lifeHK == hit.lifeHK
 		and R.Decode(base).vname == hit.vname and R.Decode(base).guild == hit.guild and R.Decode(base).vcon == hit.vcon, raw)
 	check("and the book keeps the guild for the week", A.db().enemyGuilds[tail] ~= nil and A.db().enemyGuilds[tail].g == "Les Crocs Noirs"
@@ -6864,7 +6884,7 @@ local function SexAndGuild()
 	hit = Kill(victim)
 	check("more than a week after it was last seen in it, the guild is not written", hit.vguild == nil and hit.vsex == 3
 		and Identity.BookedGuild(tail) == nil and A.counter("detect.victimGuild.none") == none + 1
-		and Head():sub(-3) == ";3;", Head())
+		and Head():sub(-6) == ";3;;60", Head())
 
 	-- A sex the client does not know, a guild it keeps secret: none.
 	vFacts.sex, vFacts.guild = 1, SECRET
@@ -6872,7 +6892,7 @@ local function SexAndGuild()
 	hit = Kill(victim)
 	A.state.target = nil
 	check("a sex the client does not know and a secret guild are written as nothing", hit.vsex == nil and hit.vguild == nil
-		and select(2, Head():gsub(";", "")) == 16, Head())
+		and select(2, Head():gsub(";", "")) == 19 and Head():sub(-5) == ";;;60", Head())
 	vFacts.sex, vFacts.guild = nil, nil
 
 	-- Killed by a player in a guild: its sex and guild after every field of 1.0.7.
@@ -6881,8 +6901,8 @@ local function SexAndGuild()
 	local fell = Die(killer)
 	A.state.target = nil
 	raw = Head()
-	check("a death writes its killer's sex and guild", fell ~= nil and fell.ksex == 3 and fell.kguild == "Corne Brisée"
-		and raw:sub(-#";3;Corne Brisée") == ";3;Corne Brisée" and select(2, raw:gsub(";", "")) == 27, raw)
+	check("a death writes its killer's sex and guild, then its author's level", fell ~= nil and fell.ksex == 3 and fell.kguild == "Corne Brisée"
+		and raw:sub(-#";3;Corne Brisée;60") == ";3;Corne Brisée;60" and select(2, raw:gsub(";", "")) == 28, raw)
 	check("read back the same, the fields before them as they were", R.Validate(fell) == true
 		and R.Decode(R.EncodeDeath(fell)).kguild == "Corne Brisée" and R.Decode(R.EncodeDeath(fell)).ksex == 3
 		and R.Decode(raw:match("^(" .. ("[^;]*;"):rep(25) .. "[^;]*);")).ksex == nil
@@ -10828,6 +10848,9 @@ local function Rules()
 		return R1.counter("sync.hello.login") > sent[1] and R1b.counter("sync.hello.login") > sent[2]
 	end, 45)
 	advance(1)
+	-- A page the newcomer asks for on those hellos is in before it hears
+	-- nothing any more: lost, it would be waited for past the minute.
+	Mock.advanceUntil(function() return next(Nw.ns.Sync.State().requests) == nil end, 10, 0.5)
 	local byHello, helloSay = PosterPlays()
 	local beforePresence = Mock.Server() - helloAt < 60
 	check("D1: the grown page from the relayer's other character, its player known by its presence, then by its hello: no line held turns sure",
@@ -11224,6 +11247,8 @@ local function OwnJournals()
 	advance(5)
 	Rs.login()
 	refused = Rs.counter("sync.ownRefused")
+	advance(5)
+	Announce(Fo, Rs)
 	local whole = Mock.advanceUntil(function() return Own(Rs).count >= 450 end, 400)
 	advance(30)
 	check("after the /reload the rest comes back, no higher than that head, though a holder announced a line above it",
@@ -11283,6 +11308,9 @@ local function OwnJournals()
 	end
 	Rt.login()
 	local small = Mock.advanceUntil(function() return (Own(Rt) or { count = 0 }).count >= 3 end, 120)
+	-- The holder's own words first: one of before the line, heard after the
+	-- announcement, would take its place.
+	Mock.advanceUntil(function() return #Fo.ns.Sync.State().queue == 0 end, 60)
 	local forgedRt = Forge(Fo, Rt, 4)
 	sentMark = #Mock.network.sent
 	Announce(Fo, Rt)
@@ -11459,6 +11487,11 @@ local function Vouching()
 	-- they hold it on a word or say nothing; it never counts.
 	-- (Who answers a newcomer's list is whoever's pause ends first: Fenn
 	-- says it again for Nora, Abel for Nico.)
+	-- The others hear of Abel's copy once Nora has asked him for it: he sends
+	-- three pages at a time, and one who asks fourth is told he is busy and
+	-- goes on to the next holder.
+	local hearing = {}
+	for _, client in ipairs({ Va, Wr, Od, Nc }) do hearing[#hearing + 1] = DeafTo(client, { Ab }, "IA") end
 	hear = DeafTo(Na, { Ab, Va, Wr, Od, Nc }, "IA")
 	Na.login()
 	advance(20)
@@ -11468,7 +11501,10 @@ local function Vouching()
 	hear()
 	asked = ConfirmsAsked(Na)
 	local sentMark = #Mock.network.sent
-	for _, client in ipairs({ Ab, Va, Wr, Od, Nc }) do
+	Announce(Ab, Gh)
+	advance(5)
+	for _, again in ipairs(hearing) do again() end
+	for _, client in ipairs({ Va, Wr, Od, Nc }) do
 		if client.db().authors[Gh.guid] then Announce(client, Gh) end
 	end
 	advance(1300)
@@ -12716,12 +12752,14 @@ local function MainsByDefault()
 	check("its first page come, folded: it is the main by default at once, on the board too",
 		Vesna.counter("stats.pageFolded") == folded + 1 and MainOf(Vesna, "Cole Imber") == "Cole Hadley"
 		and Board(Vesna, "Cole Imber").name == "Cole Hadley", Board(Vesna, "Cole Imber").name)
-	-- The first page of a journal held from its newer pages: read again.
+	-- The first page of a journal held from its newer pages: put in its place.
 	local jarrow = GuidOf("Dove Jarrow")
+	local inserted = Vesna.counter("stats.pageInserted")
 	Vesna.ns.Records.Store(jarrow, 1, Line(Vesna, 1, base + 5), "page")
 	Vesna.ns.Fire("JournalChanged", jarrow, { 1 })
-	check("the first page under the newer ones held: the journal read again, it is the main by default at once",
-		Vesna.counter("stats.pageFolded") == folded + 1 and MainOf(Vesna, "Dove Keel") == "Dove Jarrow"
+	check("the first page under the newer ones held: put in its place, it is the main by default at once",
+		Vesna.counter("stats.pageFolded") == folded + 1 and Vesna.counter("stats.pageInserted") == inserted + 1
+		and MainOf(Vesna, "Dove Keel") == "Dove Jarrow"
 		and Board(Vesna, "Dove Keel").name == "Dove Jarrow", Board(Vesna, "Dove Keel").name)
 	-- A first line live.
 	local marsh = GuidOf("Ewan Marsh")
@@ -12997,7 +13035,9 @@ end
 -- strict rule of the recap, their counters and trail, about 1400 bytes.
 -- 41200 since 1.0.12: the player key each member said last in a hello or
 -- a presence message (playerKeys), about 350 bytes for the members heard.
-check("the saved data stays small", #Serialize(A.db()) < 41200, #Serialize(A.db()))
+-- 42200 since 1.0.14: its author's own level on each kill and death, and the
+-- level each member has with since when it was seen, about 950 bytes.
+check("the saved data stays small", #Serialize(A.db()) < 42200, #Serialize(A.db()))
 check("records are stored as strings, not tables", (function()
 	for _, entry in pairs(A.db().authors[Guid(1)].log) do
 		if type(entry) ~= "string" then return false end

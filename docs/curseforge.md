@@ -94,7 +94,9 @@ salted hash of their BattleTag: the tag itself is never kept or sent.
 ### What leaves your client
 
 Only hidden addon messages to your own guild, never chat text, never
-anything outside the game: your kill and death records, your battleground
+anything outside the game: your kill and death records, with your own level
+at that moment, the level of an enemy your guild knows when your client reads
+a higher one, your battleground
 scoreboards, your profile (name, class, race, realm, level, the BattleTag
 hash, your display name, the role and the main you chose, the addon
 version) and, every ten minutes, your addon version. A guild master's rule

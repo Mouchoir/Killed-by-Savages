@@ -30,10 +30,13 @@ local _, ns = ...
 -- nemesis or the favourite prey, says so in its OwnKill: its own banner
 -- gives way to theirs.
 --
--- The podium is looked at a moment after the stats change. At most one
--- podium event per 10 minutes; nothing at the weekly reset, and nothing for
--- what the guild's journals bring in during the minute after login (that is
--- what happened while the player was away, not news).
+-- The podium is looked at a moment after the stats change, once every
+-- journal has its scores: one whose scores went (a line purged or replaced,
+-- rare) has them made again out of the way first, half a minute at most
+-- (1.0.14). At most one podium event per 10 minutes; nothing at the weekly
+-- reset, and nothing for what the guild's journals bring in during the
+-- minute after login (that is what happened while the player was away, not
+-- news).
 --------------------------------------------------------------------------------
 
 local Util = ns.Util
@@ -56,12 +59,15 @@ Moments.PODIUM = 3              -- the places of the podium
 Moments.PODIUM_GAP = 600        -- one podium event at most this often
 Moments.PODIUM_SETTLE = 60      -- seconds after login (or a guild joined) the podium only takes note
 Moments.PODIUM_DELAY = 1        -- the ranking is looked at this long after the stats change
+Moments.PODIUM_WAIT = 30        -- the longest it waits then for the journals' scores
 Moments.LIVE = 120              -- a record this recent is news; older ones only count
 
 local spree                     -- my world kills since my last death; nil until counted
 local podium                    -- what the last look at the week's ranking saw
 local podiumDue = false
+local podiumSince                -- since when the look waits for the journals' scores
 local settleUntil = 0
+local PodiumDue
 local lastPodiumAt
 
 local function IsWorldKill(record)
@@ -297,7 +303,8 @@ local function OnStored(guid, seq, record)
 	local tail = record.vtail
 	ns.Fire("GuildKill", Victim(record, {
 		guid = guid, seq = seq, how = record.how, blow = Blow(record.how),
-		member = info.name, memberClass = info.class, memberLevel = info.level, memberRace = info.race, memberSex = info.sex,
+		member = info.name, memberClass = info.class, memberLevel = record.alevel or info.level, memberRace = info.race,
+		memberSex = info.sex,
 		kills = tail and agg.victims[tail] and agg.victims[tail].count or nil,
 		deaths = tail and agg.killers[tail] and agg.killers[tail].count or 0,
 	}))
@@ -336,6 +343,15 @@ function Moments.LookAtPodium()
 	-- when it ends (Settle), not made at the first roster read, while the
 	-- journals' aggregates are still being made a slice at a time.
 	if Now() < settleUntil then return end
+	-- A journal without its scores would be read whole in this very frame.
+	if Stats.Made() then
+		podiumSince = nil
+	else
+		podiumSince = podiumSince or Now()
+		if Now() - podiumSince < Moments.PODIUM_WAIT then return PodiumDue() end
+		ns.Count("moments.podiumWaited")
+		podiumSince = nil
+	end
 	local week = Stats.CurrentWeek()
 	local mine, rows = Moments.Standing()
 	local place = mine and mine.rank or nil
@@ -369,7 +385,7 @@ function Moments.LookAtPodium()
 	end
 end
 
-local function PodiumDue()
+function PodiumDue()
 	if podiumDue then return end
 	podiumDue = true
 	Util.After(Moments.PODIUM_DELAY, "moments-podium", Moments.LookAtPodium)
@@ -378,7 +394,7 @@ end
 -- A fresh start: the next look only takes note.
 local function Settle()
 	settleUntil = Now() + Moments.PODIUM_SETTLE
-	podium = nil
+	podium, podiumSince = nil, nil
 	Util.After(Moments.PODIUM_SETTLE + 1, "moments-settled", PodiumDue)
 end
 

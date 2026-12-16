@@ -16,6 +16,9 @@ local _, ns = ...
 --                 the victim's sex as the client numbers it (2 male, 3
 --                 female) and the guild the victim was last seen in
 --                 (Identity.PlayerFacts). guild is the author's own.
+--                 ;alevel since 1.0.14, the 20th, the two before written
+--                 empty to reach it: the author's own level at that moment.
+--                 An imported kill has none: nothing says it
 --   B1  backfill  the same fields: a kill the character's probe saw before
 --                 the addon's first count (see Import), counted like a kill
 --                 at its own time, but outside the chain: lifeHK repeats the
@@ -36,6 +39,17 @@ local _, ns = ...
 --                 ;ksex;kguild since 1.0.7, after all of those (written
 --                 empty to reach them): the sex and the guild of the player
 --                 behind the death, the killer or the pet's owner
+--                 ;alevel since 1.0.14, the 29th: the author's own level
+--                 when it died
+--                 ;levels since 1.0.14, the 30th: no death at all but what
+--                 enemies' levels its author read in passing (Levels), as
+--                 "tail:level" pairs with a comma between, read here as a
+--                 record of its own, type L. Every other field but the
+--                 author's own tail as the killer (p, bucket b) is empty:
+--                 versions from 1.0.7 on keep such a line and pass it on,
+--                 and count it nowhere, as a death to the character's own
+--                 blow (NotPvp); a new kind would be thrown away live by
+--                 them, then asked for again a page at a time
 --   M1  match     seq;t;instanceID;duration;winner;hk;kb;deaths;honor;damage;healing;lifeHK;live;mapID;lines
 --   C1  backfill  the same fields: a match the probe saw before the addon's
 --                 first count, credited like a match, outside the chain
@@ -97,6 +111,8 @@ Records.VIA = { n = true, e = true, s = true, u = true }
 Records.MAX_SEQ = 1000000
 local MAX_FUTURE = 300
 local MAX_LEVEL = 60
+Records.MAX_LEVEL = MAX_LEVEL
+Records.MAX_LEVELS = 40          -- enemies whose level one line says, at most
 local MAX_COUNT = 100000000     -- no lifetime count is that high
 local MAX_TEXT = 64             -- bytes of a name, a spell or a place
 
@@ -175,22 +191,30 @@ local function Join(...)
 	return table.concat(fields, ";")
 end
 
--- The fields of a record. Kills, deaths and matches have sixteen or
--- seventeen, a kill that knows its victim's sex or guild nineteen: one
--- pattern cuts them, faster than field by field. Anything else is cut
--- field by field, however many it has.
+-- The fields of a record. One pattern cuts sixteen or seventeen of them
+-- (matches, kills and deaths before 1.0.14), another nineteen or twenty
+-- (kills since), faster than field by field; but one that does not fit costs
+-- as much as one that does, and a journal's lines come in runs of one shape:
+-- the pattern of the last line of the same kind (its first letter) is the
+-- only one tried. Anything else is cut field by field, however many it has.
 local FIELD = "([^;]*)"
 local SEVENTEEN = "^" .. FIELD .. (";" .. FIELD):rep(15) .. ";?" .. FIELD .. "$"
-local NINETEEN = "^" .. FIELD .. (";" .. FIELD):rep(17) .. ";?" .. FIELD .. "$"
+local TWENTY = "^" .. FIELD .. (";" .. FIELD):rep(18) .. ";?" .. FIELD .. "$"
+local SHAPES = { [16] = SEVENTEEN, [17] = SEVENTEEN, [19] = TWENTY, [20] = TWENTY }
+local shapes = {}              -- the first letter of a line -> the pattern of the last one
 
 local function Split(text)
-	local fields = { text:match(SEVENTEEN) }
-	if fields[1] then return fields end
-	fields = { text:match(NINETEEN) }
-	if fields[1] then return fields end
+	local kind = text:byte(1)
+	local shape = shapes[kind]
+	if shape then
+		local fields = { text:match(shape) }
+		if fields[1] then return fields end
+	end
+	local fields = {}
 	for field in (text .. ";"):gmatch("([^;]*);") do
 		fields[#fields + 1] = field
 	end
+	if kind then shapes[kind] = SHAPES[#fields] end
 	return fields
 end
 
@@ -201,9 +225,11 @@ end
 function Records.EncodeKill(r)
 	local text = Join(r.backfill and "B1" or "K1", r.seq, r.t, r.bucket, r.how, r.vtail, r.vname, r.vclass, r.vrace, r.vlevel,
 		r.mapID, r.x, r.y, r.guild, r.lifeHK, r.sub, r.vcon)
-	-- A kill that knows nothing of its victim's sex or guild keeps the text
-	-- it always had.
-	if r.vsex ~= nil or r.vguild ~= nil then text = text .. ";" .. Join(r.vsex, r.vguild) end
+	-- A kill that says neither its author's level (one from before 1.0.14,
+	-- or an imported one) nor its victim's sex or guild keeps the text it
+	-- always had.
+	if r.vsex ~= nil or r.vguild ~= nil or r.alevel ~= nil then text = text .. ";" .. Join(r.vsex, r.vguild) end
+	if r.alevel ~= nil then text = text .. ";" .. Field(r.alevel) end
 	return text
 end
 
@@ -211,9 +237,10 @@ function Records.EncodeDeath(r)
 	local text = Join("D1", r.seq, r.t, r.bucket, r.ktail, r.kname, r.kclass, r.krace, r.kkind, r.spell,
 		r.mapID, r.x, r.y, r.lifeHK, r.sub, r.klevel, r.kcon)
 	-- Only a death with a time alive, a blow that was no enemy's, a pet's
-	-- owner or the killer's sex or guild has those fields, as far as the
-	-- last one there: every other death keeps the text it always had.
-	local killer = r.ksex ~= nil or r.kguild ~= nil
+	-- owner, the killer's sex or guild or its author's level has those
+	-- fields, as far as the last one there: every other death keeps the text
+	-- it always had.
+	local killer = r.ksex ~= nil or r.kguild ~= nil or r.alevel ~= nil
 	local owner = r.oname ~= nil or r.otail ~= nil or killer
 	local via = r.via ~= nil or owner
 	if r.alive ~= nil or via then text = text .. ";" .. Field(r.alive) end
@@ -222,7 +249,33 @@ function Records.EncodeDeath(r)
 		text = text .. ";" .. Join(r.otail, r.oname, r.oclass, r.orace, r.olevel, r.ocon)
 	end
 	if killer then text = text .. ";" .. Join(r.ksex, r.kguild) end
+	if r.alevel ~= nil then text = text .. ";" .. Field(r.alevel) end
 	return text
+end
+
+-- Enemies' levels read in passing (type L): tail is the author's own, levels
+-- { [tail] = level }. Always in the same order, so a line encoded again is
+-- the same text.
+local NO_DEATH = (";"):rep(16)           -- the fields of a death from sub to alevel, empty
+function Records.EncodeLevels(r)
+	local list = {}
+	for tail, level in pairs(r.levels) do list[#list + 1] = ("%s:%d"):format(tail, level) end
+	table.sort(list)
+	return Join("D1", r.seq, r.t, "b", r.tail, nil, nil, nil, "p", nil, nil, nil, nil, r.lifeHK) .. NO_DEATH .. table.concat(list, ",")
+end
+
+-- The pairs that read, the higher level of a tail said twice; nil when none does.
+local function DecodeLevels(text)
+	if type(text) ~= "string" or text == "" then return nil end
+	local levels, count = nil, 0
+	for tail, value in text:gmatch("(%d+%-%x+):(%d+)") do
+		local level = Level(value)
+		if level and count < Records.MAX_LEVELS then
+			levels, count = levels or {}, count + 1
+			if level > (levels[tail] or 0) then levels[tail] = level end
+		end
+	end
+	return levels
 end
 
 -- One scoreboard line: tail:name:kb:hk:deaths:honor. Built from cleaned
@@ -307,6 +360,7 @@ function Records.Encode(r)
 	if r.type == "D" then return Records.EncodeDeath(r) end
 	if r.type == "M" then return Records.EncodeMatch(r) end
 	if r.type == "X" then return Records.EncodeCounter(r) end
+	if r.type == "L" then return Records.EncodeLevels(r) end
 	if Records.BOUNTY[r.type] then return Records.EncodeBounty(r) end
 	return nil
 end
@@ -337,8 +391,17 @@ local function DecodeFields(f)
 		if sex then record.vsex = sex end
 		local guild = Text(f[19])
 		if guild then record.vguild = guild end
+		-- Since 1.0.14, after those: the author's own level then.
+		local own = Level(f[20])
+		if own then record.alevel = own end
 		return record
 	elseif kind == "D1" then
+		-- Since 1.0.14, last: enemies' levels read in passing, no death. A
+		-- list that does not read leaves the line what it is without it.
+		local levels = DecodeLevels(f[30])
+		if levels then
+			return { type = "L", seq = Num(f[2]), t = Num(f[3]), tail = Str(f[5]), lifeHK = Num(f[14]), levels = levels }
+		end
 		local record = {
 			type = "D", seq = Num(f[2]), t = Num(f[3]), bucket = Str(f[4]),
 			ktail = Str(f[5]), kname = Text(f[6]), kclass = Str(f[7]), krace = Text(f[8]), kkind = Str(f[9]),
@@ -372,6 +435,9 @@ local function DecodeFields(f)
 		if sex then record.ksex = sex end
 		local guild = Text(f[28])
 		if guild then record.kguild = guild end
+		-- Since 1.0.14, after those: the author's own level then.
+		local own = Level(f[29])
+		if own then record.alevel = own end
 		return record
 	elseif kind == "M1" or kind == "C1" then
 		return {
@@ -558,6 +624,9 @@ function Records.Validate(r, now)
 		if not Records.BUCKET[r.bucket] then return false, "bucket" end
 		if type(r.fromHK) ~= "number" or type(r.toHK) ~= "number" or r.toHK <= r.fromHK then return false, "range" end
 		if r.fromHK < 0 or r.toHK > MAX_COUNT then return false, "range" end
+	elseif r.type == "L" then
+		if not IsTail(r.tail) then return false, "author" end
+		if type(r.lifeHK) ~= "number" or r.lifeHK < 0 or r.lifeHK > MAX_COUNT then return false, "lifeHK" end
 	elseif Records.BOUNTY[r.type] then
 		if type(r.lifeHK) ~= "number" or r.lifeHK < 0 or r.lifeHK > MAX_COUNT then return false, "lifeHK" end
 		local ok, why = ValidBounty(r)
@@ -582,10 +651,10 @@ end
 -- Whether two match records describe the same battleground: the same
 -- instance, closed within two minutes of each other. Members write theirs
 -- within seconds; a fixed window would split a match closed across its edge.
-local MATCH_TOLERANCE = 120
+Records.MATCH_TOLERANCE = 120
 function Records.SameMatch(a, b)
 	if a.instanceID ~= b.instanceID then return false end
-	return math.abs((a.t or 0) - (b.t or 0)) <= MATCH_TOLERANCE
+	return math.abs((a.t or 0) - (b.t or 0)) <= Records.MATCH_TOLERANCE
 end
 
 -- Whether a match record was written with no scoreboard read: the counter's
@@ -730,6 +799,21 @@ function Records.Rescope()
 	if not same then ns.Fire("ScopeChanged") end
 end
 
+-- The level the roster gives each member with a journal, and when this
+-- client first saw the member at it: kept with the journal, for the lines
+-- that do not say their author's level (Stats.LevelThen).
+local function NoteLevels()
+	local roster = ns.Identity.roster
+	for guid, author in pairs(ns.db.authors) do
+		local member = roster.byTail[Util.Tail(guid)]
+		local level = member and member.level
+		if type(level) == "number" and level > 0 and author.level ~= level then
+			author.level, author.levelAt = level, roster.at
+		end
+	end
+end
+
+ns.Hook("RosterRead", NoteLevels)
 ns.Hook("RosterUpdated", Records.Rescope)
 ns.Hook("GuildChanged", Records.Rescope)
 ns.Hook("JournalChanged", Records.Rescope)

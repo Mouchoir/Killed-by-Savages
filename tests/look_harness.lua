@@ -539,6 +539,53 @@ for _, entry in ipairs(same) do
 	if not entry:find(" ok$") then allSame = false end
 end
 check("players, characters, the feed and both hunting boards hold the same rows in both looks", allSame, table.concat(same, "; "))
+
+-- An enemy whose newest kill does not say its level (the game hid it from
+-- that member): both looks keep the highest the guild noted (1.0.14), not
+-- one's own older one, on the Hunt tab and among one's own enemies (under
+-- the name there, in the Savages look); so do the card of the one and the
+-- bounty form a click opens in the other.
+do
+	local foe = { guid = Guid(151), name = "Karn Duskmaul", class = "WARRIOR", race = "Orc", level = 55, faction = "Horde" }
+	Mock.AddPlayer(foe.guid, foe)
+	local tail = ns.Util.Tail(foe.guid)
+	KillingBlow(U, foe)
+	KillingBlow(S, foe)
+	foe.level = 57
+	KillingBlow(S, foe)
+	foe.effective = -1
+	KillingBlow(T, foe)
+	advance(30)
+	local newest = Stats.LastMet(tail)
+	local levels, wrong = {}, ""
+	for _, player in ipairs({ { look = "Savages", ui = UI, board = board }, { look = "Classic", ui = U.ns.UI, board = classicBoard } }) do
+		for _, tab in ipairs({ "hunt", "me" }) do
+			player.ui.SelectTab(tab)
+			player.ui.Refresh()
+			local frame = player.board.tabFrames[tab]
+			local row = RowFor(tab == "me" and frame.boards.victims or frame.victims, function(data) return data.tail == tail end)
+			levels[#levels + 1] = tostring(row and row.data.level)
+			if row and player.look == "Classic" then
+				local open, target = player.ui.OpenBountyForm, nil
+				player.ui.OpenBountyForm = function(given) target = given end
+				Click(row)
+				player.ui.OpenBountyForm = open
+				levels[#levels + 1] = tostring(target and target.tail == tail and target.level)
+			elseif row then
+				if tab == "hunt" and not row.data.subText:find(" 57|r", 1, true) then wrong = wrong .. row.data.subText end
+				local under = row.cells[1].sub
+				if tab == "me" and not (Shown(under) and under.text == L.LOOK_LEVEL:format(57)) then wrong = wrong .. tostring(under.text) end
+				Click(row)
+				if not Said(board.sheet.written, L.LOOK_CLASS_LEVEL:format(Look.ClassName(foe.class), 57)) then
+					wrong = wrong .. table.concat(board.sheet.written, " | ")
+				end
+			end
+		end
+	end
+	check("an enemy whose newest kill says no level: the highest the guild noted, in both looks, on the rows, the card and the bounty form",
+		newest ~= nil and newest.vlevel == nil and newest.vcon == "S" and table.concat(levels, " ") == "57 57 57 57 57 57" and wrong == "",
+		("newest %s, %s; %s"):format(tostring(newest and newest.vlevel), table.concat(levels, " "), wrong))
+end
 U.slash("")
 UI.SelectTab("me")
 
@@ -979,6 +1026,127 @@ end
 RankChevrons()
 
 --------------------------------------------------------------------------------
+section("The nemesis' line on my own cards (1.0.14)")
+--------------------------------------------------------------------------------
+
+-- Isolde's alt, on another game account of her Battle.net one, comes back in
+-- English and dies once, as Corin did on the first night. On Isolde's board
+-- (French) her player's card, hers and her alt's are said to her ("t'a tué",
+-- "t'a tuée" for the alt, a woman there), Corin's stay "l'a tué" ("l'a tuée"
+-- once a woman); on her alt's (English) "killed you" on her player's card,
+-- Isolde's and her own, "killed him" on Corin's.
+local function NemesisLine()
+	-- A card opened from its row, its nemesis' line: the pattern with the
+	-- count of the card's own nemesis, and that enemy's name. (A line writes
+	-- what it counts, then the name.)
+	local function Says(client, tab, field, value, filter, pattern)
+		local ui, window = client.ns.UI, client.env.KilledBySavagesFrame
+		ui.SelectTab(tab)
+		local row = RowFor(window.tabFrames[tab].view, function(data) return data[field] == value end)
+		if not row then return false, "no row" end
+		Click(row)
+		local state = ui.State()
+		local nemesis = client.ns.Stats.Killers(state.period, state.bucket, filter, 1)[1]
+		local texts = window.sheet.written or {}
+		local said, name
+		for index, text in ipairs(texts) do
+			if text == client.ns.L.LOOK_NEMESIS then said, name = texts[index + 1], texts[index + 2] end
+		end
+		return nemesis ~= nil and said == pattern:format(nemesis.count) and name == nemesis.name, tostring(said) .. " / " .. tostring(name)
+	end
+
+	Alt.state.locale = "enUS"
+	Alt.login()
+	advance(30)
+	DiedTo(Alt, HORDE[2])
+	local function Deaths(client, guid)
+		local count = 0
+		for _, row in ipairs(client.ns.Stats.Killers("all", "all", { guid = guid })) do count = count + row.count end
+		return count
+	end
+	local synced = Mock.advanceUntil(function()
+		return Deaths(S, Alt.guid) == 1 and Deaths(Alt, S.guid) >= 1 and Deaths(Alt, T.guid) >= 1
+	end, 120)
+	for _, client in ipairs({ S, Alt }) do
+		client.ns.UI.Show()
+		client.ns.UI.SetBucket("all")
+		client.ns.UI.SetPeriod("all")
+	end
+	-- The roster a board asks for as it opens comes now, not in what follows.
+	advance(1)
+	-- Women in the profile the other board holds of them: the alt on
+	-- Isolde's, Isolde on the alt's (and Corin, further down). No time passes
+	-- before all is put back, so nothing of it is sent.
+	local altHeld, isoldeHeld = S.db().authors[Alt.guid].profile, Alt.db().authors[S.guid].profile
+	local corinHeld = S.db().authors[T.guid].profile
+	local altSex, isoldeSex, corinSex = altHeld.sex, isoldeHeld.sex, corinHeld.sex
+	local function Redraw(client)
+		client.ns.Stats.Invalidate()
+		client.ns.UI.Refresh()
+	end
+	altHeld.sex, isoldeHeld.sex = 3, 3
+	Redraw(S)
+	Redraw(Alt)
+	local key, corinKey = S.ns.Identity.me.playerKey, S.ns.Stats.AuthorInfo(T.guid).playerKey
+	check("the alt's board is in English, the same player as Isolde's, both hold each other's deaths", synced and Alt.ns.L.LOOK_NEMESIS == "Nemesis"
+		and Alt.env.KilledBySavagesFrame.savages == true and key ~= nil and Alt.ns.Identity.me.playerKey == key and corinKey ~= nil
+		and S.ns.Identity.IsOwn(Alt.guid) == false and Alt.ns.Identity.IsOwn(S.guid) == false)
+
+	-- Isolde's board: her player goes by her alt, her main by default, whose
+	-- sex the card takes.
+	local ok, said = Says(S, "players", "key", key, { playerKey = key }, "t'a tuée %d fois")
+	check("French, my player's card: \"t'a tuée\"", ok, said)
+	ok, said = Says(S, "characters", "guid", S.guid, { guid = S.guid }, "t'a tué %d fois")
+	check("French, the card of the character I play: \"t'a tué\"", ok, said)
+	ok, said = Says(S, "characters", "guid", Alt.guid, { guid = Alt.guid }, "t'a tuée %d fois")
+	check("French, the card of my alt on another game account: \"t'a tuée 1 fois\"", ok and said:sub(1, 16) == "t'a tuée 1 fois", said)
+	ok, said = Says(S, "characters", "guid", T.guid, { guid = T.guid }, "l'a tué %d fois")
+	check("French, another member's card: still \"l'a tué\"", ok, said)
+	ok, said = Says(S, "players", "key", corinKey, { playerKey = corinKey }, "l'a tué %d fois")
+	check("French, another player's card: still \"l'a tué\"", ok, said)
+	corinHeld.sex = 3
+	Redraw(S)
+	ok, said = Says(S, "characters", "guid", T.guid, { guid = T.guid }, "l'a tuée %d fois")
+	check("French, another member's card, a woman: still \"l'a tuée\"", ok, said)
+
+	-- Her alt's board, her player by the alt too.
+	ok, said = Says(Alt, "players", "key", key, { playerKey = key }, "killed you %d time(s)")
+	check("English, my player's card: \"killed you\"", ok, said)
+	ok, said = Says(Alt, "characters", "guid", Alt.guid, { guid = Alt.guid }, "killed you %d time(s)")
+	check("English, the card of the character I play: \"killed you\"", ok, said)
+	ok, said = Says(Alt, "characters", "guid", S.guid, { guid = S.guid }, "killed you %d time(s)")
+	check("English, the card of my character on another game account: \"killed you\"", ok, said)
+	ok, said = Says(Alt, "characters", "guid", T.guid, { guid = T.guid }, "killed him %d time(s)")
+	check("English, another member's card: still \"killed him\"", ok, said)
+	ok, said = Says(Alt, "players", "key", corinKey, { playerKey = corinKey }, "killed him %d time(s)")
+	check("English, another player's card: still \"killed him\"", ok, said)
+
+	-- A character of this game account whose last profile went out under an
+	-- older key (a BattleTag not readable then): mine all the same, on its
+	-- card and on the card of the player it makes alone.
+	local OLD = "acc:0ddba11e"
+	altHeld.playerKey = OLD
+	S.db().characters[Alt.guid] = { createdAt = 0 }
+	Redraw(S)
+	ok, said = Says(S, "characters", "guid", Alt.guid, { guid = Alt.guid }, "t'a tuée %d fois")
+	local okPlayer, saidPlayer = Says(S, "players", "key", OLD, { playerKey = OLD }, "t'a tuée %d fois")
+	check("French, a character of this game account under an older player key: \"t'a tuée\" on its card and its player's",
+		ok and okPlayer, said .. " | " .. saidPlayer)
+	altHeld.playerKey, S.db().characters[Alt.guid] = key, nil
+	altHeld.sex, isoldeHeld.sex, corinHeld.sex = altSex, isoldeSex, corinSex
+	Redraw(S)
+	Redraw(Alt)
+
+	for _, client in ipairs({ S, Alt }) do
+		client.ns.UI.Hide()
+		check(client.name .. ": no error recorded", #client.db().errors == 0,
+			client.db().errors[1] and (tostring(client.db().errors[1].where) .. ": " .. tostring(client.db().errors[1].message)))
+	end
+	Alt.logout()
+end
+NemesisLine()
+
+--------------------------------------------------------------------------------
 section("Every text whole and inside its panel (1.0.12)")
 --------------------------------------------------------------------------------
 
@@ -1029,6 +1197,13 @@ local function TextsInPanels()
 		link = "https://discord.com/channels/1234567890123456789/1234567890123456789/1234567890123456789" })
 	advance(5)
 	first.ns.News.Publish({ title = "Raid du soir", when = Mock.Server() + 3 * 86400, text = "Potions et réparations." })
+	-- A price on a head, the longest one member's form takes, paid at each of
+	-- ten kills: the Bounties tab opens on its card (1.0.14).
+	local function Wanted(number, name)
+		Mock.AddPlayer(Guid(number), { name = name, class = "ROGUE", race = "Orc", faction = "Horde" })
+		return { guid = Guid(number), tail = first.ns.Util.Tail(Guid(number)), name = name, class = "ROGUE", race = "Orc", level = 60 }
+	end
+	local dearId = first.ns.Bounty.Post(Wanted(823, "Zulgarath"), first.ns.Records.MAX_COPPER - 100, 30, "k", 10)
 	advance(30)
 
 	-- Every text of the board: every tab and the four option pages, the
@@ -1042,6 +1217,10 @@ local function TextsInPanels()
 		for _, key in ipairs(ui.tabOrder) do
 			Click(window.tabButtons[key])
 			Add(key, Layout.Problems(window, client.frames, window))
+			if key == "bounties" and window.savages and not (Shown(window.sheet)
+				and Said(window.sheet.written, client.ns.L.LOOK_EACH_SMALL:format(10, 0))) then
+				Add(key, { "no card of a bounty paid at each kill" })
+			end
 		end
 		Click(window.tabButtons.options)
 		for _, key in ipairs({ "general", "animations", "bounties", "tests" }) do
@@ -1145,6 +1324,69 @@ local function TextsInPanels()
 		end
 	end
 
+	-- The price on a bounty's card (1.0.14), whatever the form takes: no
+	-- gold, silver alone, gold of one figure to the seven a pot has when a
+	-- thousand members give the most, with silver or without; paid once, or
+	-- at each of 3 or 10 kills, none or all of them paid. The amount and the
+	-- words after it are whole and in the card, no text is on another; the
+	-- words are beside the amount, the next line where it always was, when
+	-- both fit in the card, else under it.
+	local function PriceCards(client)
+		local sheet, texts, bounty = client.env.KilledBySavagesFrame.sheet, client.ns.L, {}
+		for key, value in pairs(client.ns.Bounty.Get(dearId)) do bounty[key] = value end
+		local pool, room = sheet.pools.text, client.ns.Look.CARD_W - 40
+		local seen, troubles = { beside = 0, under = 0, lines = 0 }, {}
+		local function Price(copper, mode, max, paid)
+			bounty.pot = { [first.ns.Identity.me.tail] = copper > 0 and copper or nil }
+			bounty.mode, bounty.max, bounty.paidKills = mode, max, paid
+			client.ns.UI.BountyCard(sheet, bounty)
+			local words = copper == 0 and texts.LOOK_NO_GOLD or mode == "k" and texts.LOOK_EACH_SMALL:format(max, paid) or texts.LOOK_ONCE_SMALL
+			-- The amount, the only text at 30; the words come next, then "Posted by".
+			local at
+			for index, region in ipairs(pool) do
+				if region.shown and region.font.size == 30 then at = index end
+			end
+			local amount, after, below = Layout.Where(pool[at], sheet), Layout.Where(pool[at + 1], sheet), Layout.Where(pool[at + 2], sheet)
+			local where = Mock.TextWidth(pool[at].text, 30) + 6 + Mock.TextWidth(words, 11) <= room and "beside" or "under"
+			local placed
+			if where == "beside" then
+				placed = after.left == amount.right + 6 and after.bottom == amount.bottom + 5 and below.top == amount.top - 36
+			else
+				placed = after.left == amount.left and after.top <= amount.bottom and below.top <= after.bottom - 4
+			end
+			local wrong = Layout.Problems(sheet, pool)
+			for _, overlap in ipairs(Layout.Overlaps(sheet, pool)) do wrong[#wrong + 1] = overlap end
+			if pool[at + 1].text ~= words then wrong[#wrong + 1] = "its words are " .. tostring(pool[at + 1].text) end
+			if not placed then wrong[#wrong + 1] = "its words not " .. where .. " it" end
+			if #wrong > 0 then troubles[#troubles + 1] = ("%s, %s: %s"):format(pool[at].text, words, table.concat(wrong, " ; ")) end
+			seen[where] = seen[where] + 1
+			if amount.top - amount.bottom > 30 then seen.lines = seen.lines + 1 end
+		end
+		for figures = 0, 7 do
+			local gold = (tonumber(("8"):rep(figures)) or 0) * GOLD
+			for _, silver in ipairs({ 0, 5, 88 }) do
+				for _, paying in ipairs({ { "1", 1, 0 }, { "k", 3, 0 }, { "k", 10, 0 }, { "k", 10, 10 } }) do
+					Price(gold + silver * 100, unpack(paying))
+				end
+			end
+		end
+		return troubles, seen
+	end
+	for _, player in ipairs(cast) do
+		if not player.classic then
+			player.client.ns.UI.SelectBounty(dearId)
+			local troubles, seen = PriceCards(player.client)
+			check(player.label .. ": a bounty's card at any price: every text whole, inside, clear of the others; the words beside the amount or under it",
+				#troubles == 0 and seen.beside > 0 and seen.under > 0, ("%d wrong of %d beside and %d under; %s"):format(#troubles, seen.beside,
+				seen.under, table.concat(troubles, " | "):sub(1, 400)))
+			-- "88888 po 88 pa" and more, in French: wider than the card by the
+			-- mock's widths only, the game's own letters are narrower.
+			if player.client.state.locale == "frFR" then
+				check(player.label .. ": an amount wider than the card goes on two lines", seen.lines > 0, seen.lines)
+			end
+		end
+	end
+
 	-- The bounties of 1.0.12 on the board: a kill two members hold, its
 	-- "Shares" list open on two names of twelve letters, and a kill alone a
 	-- member saw die, its witness by name in the kill's line. The four are
@@ -1165,10 +1407,6 @@ local function TextsInPanels()
 	Mock.SetGuildRoster(roster)
 	for _, member in ipairs({ hunter, partner, seer }) do member.login() end
 	advance(30)
-	local function Wanted(number, name)
-		Mock.AddPlayer(Guid(number), { name = name, class = "ROGUE", race = "Orc", faction = "Horde" })
-		return { guid = Guid(number), tail = first.ns.Util.Tail(Guid(number)), name = name, class = "ROGUE", race = "Orc", level = 60 }
-	end
 	local together, watched = Wanted(821, "Grukmalthar"), Wanted(822, "Vexalindra")
 	local togetherId = first.ns.Bounty.Post(together, 4 * GOLD, 30, "1")
 	local watchedId = first.ns.Bounty.Post(watched, 2 * GOLD, 30, "1")
@@ -1259,6 +1497,33 @@ local function TextsInPanels()
 		#cut == 1 and cut[1]:find("cut: one line", 1, true) ~= nil and #tall == 1 and tall[1]:find("line(s)", 1, true) ~= nil
 		and #out == 1 and out[1]:find("out of board", 1, true) ~= nil and #hidden == 0,
 		table.concat(cut, ";") .. " / " .. table.concat(tall, ";") .. " / " .. table.concat(out, ";"))
+	-- A list's cell is told cut by the width it is held to alone (1.0.14): the
+	-- mock knows no place for a row.
+	local lone = Look.Text(probeBoard, 11, "bone")
+	lone:SetWidth(40)
+	lone:SetText("Wider than forty pixels")
+	local tight = Layout.CellTrouble(lone)
+	lone:SetWidth(400)
+	check("the checker sees a list's cell cut at its width, and passes it in a wider one", tight ~= nil and Layout.CellTrouble(lone) == nil, tostring(tight))
+	lone:Hide()
+	-- In the card, what passes the side of its scroll frame is cut there by
+	-- the game, short of the card's own edge (1.0.14); two texts one on
+	-- another are seen, side by side they pass.
+	local sheet = probeBoard.sheet
+	local past, under = Look.Text(sheet.child, 11, "bone"), Look.Text(sheet.child, 11, "bone")
+	past:SetPoint("TOPRIGHT", sheet.child, "TOPRIGHT", 5, 0)
+	past:SetText("Past the side")
+	under:SetPoint("TOPRIGHT", sheet.child, "TOPRIGHT", 0, -6)
+	under:SetText("Under it")
+	sheet:Show()
+	local side, over = Layout.Problems(sheet, { past, under }), Layout.Overlaps(sheet, { past, under })
+	under:SetPoint("TOPRIGHT", past, "TOPLEFT", -2, 0)
+	local apart = Layout.Overlaps(sheet, { past, under })
+	past:Hide()
+	under:Hide()
+	check("the checker sees a text past the side of the card's scroll frame, and two texts one on another", #side == 1
+		and side[1]:find("Past the side", 1, true) ~= nil and side[1]:find("by about 5 px", 1, true) ~= nil and #over == 1 and #apart == 0,
+		table.concat(side, ";") .. " / " .. table.concat(over, ";") .. " / " .. table.concat(apart, ";"))
 
 	-- The ranks to give (1.0.13): the list empty, then with a rule and a
 	-- member without the addon whose note, 29 letters long, calls it an alt,
@@ -1290,6 +1555,255 @@ local function TextsInPanels()
 		local problems, lines = RanksAudit(player.client)
 		check(player.label .. ": the ranks to give, a line with two long ranks and a long note: every text whole and inside its panel",
 			lines >= 1 and #problems == 0, lines .. " lines; " .. table.concat(problems, " | "):sub(1, 400))
+	end
+
+	-- The prices in the lists (1.0.14), whatever a bounty takes: no gold,
+	-- silver alone, gold of one figure to six, with silver or without; given
+	-- by one member, by twelve, by more; paid once or at each kill; at the
+	-- mock's widths, with letters a tenth wider (another interface scale),
+	-- then with letters that make one of these texts as wide as its cell to
+	-- the px, where the game may cut it. A cell writes its price whole, in the
+	-- first way its column holds: on one line, where it always was; "/ kill"
+	-- under the amount; the silver under the gold. A Classic row has one line:
+	-- the honor in one word, "8 po 88", the givers in brackets; on its hunting
+	-- boards the price starts over the end of the name's room first, when the
+	-- name leaves it free, and shortens the name only when no way fits. The
+	-- rest of the row stays as it was, and every head is whole, with its arrow
+	-- when its column is the sorted one. The bounties of the boards are on an
+	-- enemy with a short name and on one with a name of 25 letters.
+	local hunted = { Wanted(824, "Grukk Ash"), Wanted(825, "Morgathianes Ebonwhispers") }
+	for index, enemy in ipairs(hunted) do
+		KillingBlow(first, enemy)
+		DiedTo(first, enemy)
+		hunted[index] = first.ns.Bounty.Post(enemy, 5 * GOLD, 30, "1")
+	end
+	advance(30)
+	local function PriceLists(player)
+		local client = player.client
+		local ui, texts, window = client.ns.UI, client.ns.L, client.env.KilledBySavagesFrame
+		local copper, givers, each
+		local used, troubles = {}, {}
+		local function Kill(text) return each and texts.LOOK_PER_KILL:format(text) or text end
+		-- The ways a column may write the price, the best first: a line, or
+		-- one and what goes under it.
+		local function Amount(honor)
+			local kill = each and "/ kill" or nil
+			if copper == 0 then return { { Kill(honor) }, { honor, kill }, { texts.LOOK_HONOR, kill } } end
+			local silver = copper % GOLD
+			local ways = { { Kill(ui.Money(copper)) }, { ui.Money(copper), kill } }
+			if silver > 0 and copper > silver then ways[3] = { ui.Money(copper - silver), Kill(ui.Money(silver)) } end
+			return ways
+		end
+		local WAYS = {
+			["list price"] = function() return copper > 0 and Amount() or { { texts.LOOK_HONOR } } end,
+			["list pot"] = function()
+				if copper == 0 then return { { texts.LOOK_POT_NONE } } end
+				local count = (givers == 1 and texts.LOOK_GIVERS_ONE or texts.LOOK_GIVERS_MANY):format(givers)
+				return { { count }, { count:match("^(%d+) (.+)$") } }
+			end,
+			["board price"] = function() return Amount(texts.MONEY_HONOR) end,
+		}
+		if player.classic then
+			local function OneLine(amount, honor)
+				local silver = amount % GOLD
+				local ways = { { amount > 0 and ui.Money(amount) or honor } }
+				if amount == 0 then ways[2] = { texts.LOOK_HONOR } end
+				if silver > 0 and amount > silver then ways[2] = { ("%s %d"):format(ui.Money(amount - silver), silver / 100) } end
+				return ways
+			end
+			-- The poster's own price, at most what one form takes; then the pot.
+			WAYS["list price"] = function() return OneLine(math.min(copper, first.ns.Records.MAX_COPPER), texts.MONEY_HONOR) end
+			WAYS["list pot"] = function()
+				local money, count = ui.Money(copper), copper > 0 and givers or 0
+				return { { texts.BOUNTY_GIVERS:format(money, count) }, { count > 0 and ("%s (%d)"):format(money, count) or money }, { money } }
+			end
+			WAYS["board price"] = function() return OneLine(copper, texts.LOOK_HONOR) end
+		end
+		-- What is wrong with a cell, or nil: a price is written in the way
+		-- expected, whole and in its place; another cell is as it was at rest.
+		local function Wrong(where, row, index, column, x, rest)
+			local cell, text = row.cells[index], row.cells[index].text
+			local what = column.key == "bountyText" and " price" or column.key == "potText" and " pot"
+			local name = player.classic and where == "board" and row.cells[1].text or nil
+			if not what then
+				local held = text == name and column.width - 28 or text.width
+				return (text.text ~= rest[index].text or held ~= rest[index].width) and ("its %s changed"):format(column.key) or nil
+			end
+			local room, size, ways, number = column.width - 8, Mock.FontSize(text), WAYS[where .. what](), nil
+			local free = name and math.max(0, rest[1].width - math.ceil(Mock.TextWidth(name.text, Mock.FontSize(name))) - 3) or 0
+			for at, way in ipairs(ways) do
+				if not number and Mock.TextWidth(way[1], size) <= room + free - 0.1 then number = at end
+			end
+			number = number or #ways
+			used[where .. what .. " " .. number] = true
+			local sub = cell.sub and Shown(cell.sub) and cell.sub or nil
+			local second = sub and sub.text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") or nil
+			if text.text ~= ways[number][1] or second ~= ways[number][2] then return ("says %s / %s"):format(tostring(text.text), tostring(second)) end
+			local trouble = Layout.CellTrouble(text) or sub and Layout.CellTrouble(sub)
+			if trouble then return trouble end
+			if player.classic then
+				-- The name gives nothing to a price that fits, else what it
+				-- lacks and a px or two to spare, from its free end first.
+				local lack, given = Mock.TextWidth(text.text, size) - room, name and rest[1].width - name.width or 0
+				local held = text.width == room + given and text.points[1].point == "RIGHT"
+				if lack <= -0.1 then
+					held = held and given == 0
+				else
+					used[lack <= free and "board name whole" or "board name shortened"] = true
+					held = held and given > lack and given <= lack + 2 and not (free > 0 and lack <= free and Layout.CellTrouble(name))
+				end
+				return not held and ("held to %d px, %d off the name"):format(text.width, given) or nil
+			end
+			-- As a name over the line under it; alone, in the middle of the row.
+			local function At(region, point, y)
+				local anchor = region.points[1]
+				return #region.points == 1 and anchor.point == point and anchor.relativeTo == row and anchor.relativePoint == "LEFT"
+					and anchor.x == x + 2 and anchor.y == y and region.width == room
+			end
+			local placed = sub and At(text, "BOTTOMLEFT", 1) and At(sub, "TOPLEFT", -1) or not sub and At(text, "LEFT", 0)
+			local sized = size == (where .. what == "list price" and (copper > 0 and 13 or 10) or 11) and (not sub or Mock.FontSize(sub) == 10)
+			-- The silver under the gold is gold too, as the amount it ends.
+			local toned = number < 3 or copper == 0 or sub.text:find(client.ns.Look.Code("gold") .. ui.Money(copper % GOLD) .. "|r", 1, true) == 1
+			return not (placed and sized and toned) and ("%s / %s: not in its place, its size or its colour"):format(text.text, tostring(second)) or nil
+		end
+		for _, place in ipairs({ { tab = "bounties", where = "list", views = { "list" }, ids = { dearId } },
+			{ tab = "hunt", where = "board", views = { "victims", "killers" }, ids = hunted } }) do
+			local tab, kept, rest = window.tabFrames[place.tab], {}, {}
+			for _, id in ipairs(place.ids) do
+				local bounty = client.ns.Bounty.Get(id)
+				kept[id] = { pot = bounty.pot, copper = bounty.copper, mode = bounty.mode, max = bounty.max }
+			end
+			ui.SelectTab(place.tab)
+			-- The card stays closed: it has its own sweep above.
+			tab.sheetClosed = true
+			local function Cells(name, id)
+				local row, x = RowFor(tab[name], function(data) return data.id == id or data.bountyId == id end), 8
+				rest[name .. id] = rest[name .. id] or {}
+				for index, column in ipairs(tab[name].columns) do
+					local text = row.cells[index].text
+					rest[name .. id][index] = rest[name .. id][index] or { text = text.text, width = text.width }
+					local wrong = Wrong(place.where, row, index, column, x, rest[name .. id])
+					if wrong then troubles[#troubles + 1] = ("%s, %s"):format(name, wrong) end
+					x = x + column.width
+				end
+			end
+			local function Price(gold, silver, mode, count)
+				copper, each, givers = gold * GOLD + silver * 100, mode == "k", gold > 0 and count or 1
+				for _, id in ipairs(place.ids) do
+					local bounty = client.ns.Bounty.Get(id)
+					bounty.pot = { [first.ns.Identity.me.tail] = copper > 0 and copper - (givers - 1) * 100 or nil }
+					for giver = 2, givers do bounty.pot["9-" .. giver] = 100 end
+					bounty.copper, bounty.mode, bounty.max = math.min(copper, first.ns.Records.MAX_COPPER), mode, each and 10 or 1
+				end
+				ui.Refresh()
+				for _, name in ipairs(place.views) do
+					for _, id in ipairs(place.ids) do Cells(name, id) end
+				end
+			end
+			Price(5, 0, "1", 1)
+			-- The widest pot (Classic) or price (Savages) of the list that fits
+			-- in its cell, made as wide as it.
+			local even
+			for figures = 1, 6 do
+				local money = ui.Money(tonumber(("8"):rep(figures)) * GOLD)
+				local share = player.classic and 132 / Mock.TextWidth(texts.BOUNTY_GIVERS:format(money, 1), 12)
+					or 80 / Mock.TextWidth(texts.LOOK_PER_KILL:format(money), 13)
+				if share > 1 then even = share end
+			end
+			for _, stretch in ipairs({ 1, 1.1, even }) do
+				Mock.STRETCH = stretch
+				for figures = 0, 6 do
+					local gold = tonumber(("8"):rep(figures)) or 0
+					for _, silver in ipairs({ 0, 5, 88 }) do
+						for _, count in ipairs({ 1, 12, 120 }) do
+							Price(gold, silver, "1", count)
+							Price(gold, silver, "k", count)
+						end
+					end
+				end
+			end
+			Mock.STRETCH = nil
+			for _, name in ipairs(place.views) do
+				local view = tab[name]
+				local key, desc, field = view.sortKey, view.sortDesc, view.sortField
+				for _, header in ipairs(view.headers) do
+					if header.column.sort then Click(header) end
+					local box, label = Layout.Where(header, window), Layout.Where(header.label, window)
+					local arrow = header.arrow and Shown(header.arrow) and Layout.Where(header.arrow, window) or label
+					if math.min(label.left, arrow.left) < box.left or math.max(label.right, arrow.right) > box.right then
+						troubles[#troubles + 1] = ("%s, the head %s out of its column"):format(name, header.label.text)
+					end
+				end
+				view.sortKey, view.sortDesc, view.sortField = key, desc, field
+			end
+			for id, was in pairs(kept) do
+				local bounty = client.ns.Bounty.Get(id)
+				bounty.pot, bounty.copper, bounty.mode, bounty.max = was.pot, was.copper, was.mode, was.max
+			end
+			tab.sheetClosed = false
+			ui.Refresh()
+		end
+		local list = {}
+		for way in pairs(used) do list[#list + 1] = way end
+		table.sort(list)
+		return troubles, table.concat(list, ", ")
+	end
+	-- Every way is met where the language's words are long enough for it.
+	local WAYS_MET = {
+		["Savages fr"] = "board price 1, board price 2, board price 3, list pot 1, list pot 2, list price 1, list price 2, list price 3",
+		["Savages en"] = "board price 1, board price 2, list pot 1, list price 1, list price 2, list price 3",
+		["Classic fr"] = "board name shortened, board name whole, board price 1, board price 2, list pot 1, list pot 2, list pot 3, list price 1, list price 2",
+		["Classic en"] = "board name shortened, board name whole, board price 1, board price 2, list pot 1, list pot 2, list price 1",
+	}
+	for _, player in ipairs(cast) do
+		local troubles, ways = PriceLists(player)
+		check(player.label .. ": at any price, its cells in the list of bounties and on the hunting boards are whole, the rest of the row and the heads as they were",
+			#troubles == 0 and ways == WAYS_MET[player.label], ("%d wrong: %s; met %s"):format(#troubles, table.concat(troubles, " | "):sub(1, 300), ways))
+	end
+
+	-- The Me tab's boards (1.0.14): the level of an enemy under its name, whole
+	-- in its column, on nothing else, both lines in the height of the row; the
+	-- name alone, in the middle, when the guild knows no level. Two digits, and
+	-- letters a tenth wider, as some scales of the interface make them.
+	for number, player in ipairs(cast) do
+		if not player.classic then
+			local client, texts = player.client, player.client.ns.L
+			local window = client.env.KilledBySavagesFrame
+			local skulled = { guid = Guid(860 + number), name = "Vok Nightmantle", class = "WARLOCK", race = "Orc", faction = "Horde", effective = -1 }
+			Mock.AddPlayer(skulled.guid, skulled)
+			for _, enemy in ipairs({ HORDE[6], skulled }) do
+				KillingBlow(client, enemy)
+				DiedTo(client, enemy)
+			end
+			Click(window.tabButtons.me)
+			client.ns.UI.Refresh()
+			local boards, level, alone, troubles = window.tabFrames.me.boards, 0, 0, {}
+			for _, stretch in ipairs({ 1, 1.1 }) do
+				Mock.STRETCH = stretch
+				for _, view in ipairs({ boards.victims, boards.killers }) do
+					for _, held in ipairs(Rows(view)) do
+						local row = held.row
+						local name, sub, class = row.cells[1].text, row.cells[1].sub, row.cells[2].text
+						local at = Layout.Where(name, row)
+						if row.data.level then
+							level = level + 1
+							local below = Layout.Where(sub, row) or at
+							if not Shown(sub) or sub.text ~= texts.LOOK_LEVEL:format(row.data.level) then troubles[#troubles + 1] = "no level under " .. name.text end
+							troubles[#troubles + 1] = Layout.CellTrouble(sub)
+							for _, entry in ipairs(Layout.Overlaps(row, { name, sub, class })) do troubles[#troubles + 1] = entry end
+							local middle = -row.height / 2
+							if math.max(at.top - middle, middle - below.bottom) > 16 then troubles[#troubles + 1] = "out of its row: " .. sub.text end
+						else
+							alone = alone + 1
+							if Shown(sub) or math.abs((at.top + at.bottom) / 2 + row.height / 2) > 0.5 then troubles[#troubles + 1] = "not alone: " .. name.text end
+						end
+					end
+				end
+			end
+			Mock.STRETCH = nil
+			check(player.label .. ": the Me tab's boards have the level under the name, whole, clear of the rest; the name alone where none is known",
+				#troubles == 0 and level >= 4 and alone >= 4, ("%d with, %d without; %s"):format(level, alone, table.concat(troubles, " | "):sub(1, 400)))
+		end
 	end
 
 	for _, player in ipairs(cast) do

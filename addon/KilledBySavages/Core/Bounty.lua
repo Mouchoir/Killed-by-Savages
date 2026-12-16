@@ -73,16 +73,17 @@ Bounty.UNPAID_AFTER = 48 * 3600   -- a debt this old is unpaid
 Bounty.REFUSED_AFTER = 3 * DAY    -- a payer this late has its new bounties and shares refused
 Bounty.FILLED_KEEP = 7 * DAY      -- a filled bounty stays in the "Filled" view this long
 Bounty.TOLD_MAX_AGE = 7 * DAY     -- what happened longer ago is never told as news
+local BEFORE_POST = 60            -- kills are kept from this long before the post: two seconds apart are one death (SAME_DEATH)
 local MAX_GOLD = Records.MAX_COPPER
 
 local index = {}                  -- guid -> { [seq] = record }, every bounty record of the journals held
 local indexed = false
-local targetKills = {}            -- guid -> { [seq] = record }, the kills of priced targets the journals hold
-local killsIndexed = false        -- targetKills holds those of every target priced so far
+local targetKills = {}            -- guid -> { [seq] = record }, the kills of priced targets the journals hold, since they were priced
+local sought = {}                 -- tail -> true, the targets just priced: their kills are still to be looked for
 local waiting = false             -- after login, until the journals' aggregates are made (StatsWarmed)
 local dirty = true
 local state                       -- what the journals say, worked out (see Build)
-local targets = {}                -- tail -> true, every target ever priced: their kills matter
+local targets = {}                -- tail -> when it was first priced, every target ever: its kills matter from then on
 local changeDue = false
 local expiryToken                 -- the timer due when a bounty runs out, or a filled one leaves its view
 
@@ -152,17 +153,21 @@ local function Note(guid, seq, record)
 	if list[seq] == record then return false end
 	list[seq] = record
 	if record.type == "O" and record.ttail then
-		-- A head priced for the first time: its kills, of before too, are
-		-- looked for in every journal at the next look.
-		if not targets[record.ttail] then killsIndexed = false end
-		targets[record.ttail] = true
+		-- A head priced for the first time, or earlier than was known: its
+		-- kills held since then are looked for at the next look.
+		local t, since = type(record.t) == "number" and record.t or 0, targets[record.ttail]
+		if not since or t < since then
+			targets[record.ttail], sought[record.ttail] = t, true
+		end
 	end
 	return true
 end
 
--- One kill of a priced target, kept by its journal and seq.
+-- One kill of a priced target, kept by its journal and seq. One from before
+-- its first price counts for nothing (Build): left out.
 local function NoteKill(guid, seq, record)
-	if not (record and record.type == "K" and record.vtail and targets[record.vtail]) then return false end
+	local since = record and record.type == "K" and record.vtail and targets[record.vtail]
+	if not since or (record.t or 0) < since - BEFORE_POST then return false end
 	local list = targetKills[guid]
 	if not list then
 		list = {}
@@ -199,8 +204,11 @@ local function IndexKills(guid)
 	end)
 end
 
--- One line added to a journal, read the same way.
+-- One line of a journal, added, replaced or purged, read the same way: what
+-- it said before goes first.
 local function IndexLine(guid, seq)
+	if index[guid] then index[guid][seq] = nil end
+	if targetKills[guid] then targetKills[guid][seq] = nil end
 	local text = Records.Line(guid, seq)
 	if not text then return end
 	local prefix = KIND_OF_FIRST[text:byte(1)]
@@ -212,18 +220,41 @@ local function IndexLine(guid, seq)
 	end
 end
 
-local function IndexAllKills()
-	targetKills = {}
-	for guid in pairs(ns.db.authors) do IndexKills(guid) end
-	killsIndexed = true
+-- The kills of the targets just priced, in every journal. The journals'
+-- scores say who killed one since, and which lines say so: those are read,
+-- and no other (1.0.14: every journal gone through as text, with its packed
+-- pages, was a frame of a third of a second and more, for each new head). A
+-- journal whose scores are not ready is gone through.
+local function SeekKills()
+	local tails = sought
+	sought = {}
+	for guid in pairs(ns.db.authors) do
+		local agg = ns.Stats.Ready(guid)
+		if agg then
+			local from
+			for tail in pairs(tails) do
+				local victim, since = agg.victims[tail], targets[tail] - BEFORE_POST
+				if victim and victim.lastAt >= since and (not from or since < from) then from = since end
+			end
+			for week, list in pairs(from and agg.killWeeks or {}) do
+				if week >= ns.Stats.WeekIndex(from) then
+					for _, item in ipairs(list) do
+						if item.v and tails[item.v] and item.t >= targets[item.v] - BEFORE_POST then NoteKill(guid, item.seq, item.record) end
+					end
+				end
+			end
+		else
+			IndexKills(guid)
+		end
+	end
 end
 
 -- Every journal's bounty lines first (they say the targets), then their
 -- targets' kills.
 local function IndexAll()
-	index, targets = {}, {}
+	index, targets, targetKills, sought = {}, {}, {}, {}
 	for guid in pairs(ns.db.authors) do IndexAuthor(guid) end
-	IndexAllKills()
+	SeekKills()
 	indexed = true
 	-- The pages the warm-up unpacked were held for this index (Records).
 	if not waiting then Records.ReleasePages() end
@@ -277,7 +308,7 @@ end
 local function Deaths(scope, toConfirm, waitingBy)
 	local byTarget = {}
 	if next(targets) == nil then return {} end
-	if not killsIndexed then IndexAllKills() end
+	if next(sought) then SeekKills() end
 	for guid in pairs(scope) do
 		for seq, record in pairs(targetKills[guid] or {}) do
 			local tail = record.vtail
@@ -920,7 +951,7 @@ end
 -- Whether a character was ever a bounty's target: its deaths matter.
 function Bounty.IsTarget(tail)
 	State()
-	return tail ~= nil and targets[tail] == true
+	return tail ~= nil and targets[tail] ~= nil
 end
 
 -- The whole pot of a bounty, in copper, and how many give to it.
@@ -931,6 +962,13 @@ function Bounty.Pot(bounty)
 		givers = givers + 1
 	end
 	return total, givers
+end
+
+-- The level of a bounty's target, as every view shows it (1.0.14): the
+-- highest the guild noted of it, when the price was put or since, whoever
+-- did. nil when nobody ever read one.
+function Bounty.Level(bounty)
+	return ns.Stats.EnemyLevel(bounty.target, bounty.level)
 end
 
 -- The bounties of a view: "open", "filled" (filled lately), or "all",
@@ -1173,7 +1211,7 @@ function Bounty.Post(target, copper, days, mode, max, note)
 	end
 	local seq, why = Append({
 		type = "O", ttail = target.tail, tname = target.name, tclass = target.class, trace = target.race,
-		tlevel = type(target.level) == "number" and target.level >= 1 and target.level or nil, tsex = Identity.Sex(target.sex),
+		tlevel = ns.Stats.EnemyLevel(target.tail, target.level), tsex = Identity.Sex(target.sex),
 		copper = copper, days = days, mode = mode, max = mode == "k" and max or nil, note = note,
 	})
 	if not seq then return nil, why end
@@ -1422,11 +1460,9 @@ ns.Hook("RecordAdded", function(guid, seq, _, record)
 end)
 
 ns.Hook("RecordStored", function(guid, seq, record, _, replaced)
-	-- A line replaced by its author's copy may be anything now: the journal
-	-- is read again for its bounty lines and its targets' kills.
+	-- A line replaced by its author's copy may be anything now.
 	if replaced and indexed then
-		IndexAuthor(guid)
-		IndexKills(guid)
+		IndexLine(guid, seq)
 		Changed()
 		return
 	end
@@ -1434,12 +1470,13 @@ ns.Hook("RecordStored", function(guid, seq, record, _, replaced)
 	if NoteKill(guid, seq, record) then Changed() end
 end)
 
--- A page that only added lines (seqs): those lines are read. Anything else
--- (a purge, a repair, a line replaced): the whole journal.
-ns.Hook("JournalChanged", function(guid, seqs)
+-- The lines touched are read (a page, a purge), none when only the marks
+-- changed (Waits reads them); the whole journal when nothing says which
+-- (a repair of our own).
+ns.Hook("JournalChanged", function(guid, seqs, how)
 	if indexed and type(seqs) == "table" then
 		for _, seq in ipairs(seqs) do IndexLine(guid, seq) end
-	elseif indexed then
+	elseif indexed and how ~= "marks" then
 		IndexAuthor(guid)
 		IndexKills(guid)
 	end

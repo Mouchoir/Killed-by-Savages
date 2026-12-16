@@ -184,11 +184,19 @@ local function VictimFields(facts)
 	}
 end
 
+-- My own level now, for the line of a kill or a death: taken when it
+-- happens, not when the line is written a moment later, and never changed
+-- after. nil when the client does not say it.
+local function MyLevel()
+	local level = Identity.me.level
+	return type(level) == "number" and level > 0 and level or nil
+end
+
 local function KillRecord(pending, how, facts, index)
 	local record = {
 		type = "K", t = pending.t, bucket = pending.bucket, how = how,
 		mapID = pending.pos and pending.pos.mapID, x = pending.pos and pending.pos.x, y = pending.pos and pending.pos.y,
-		guild = pending.guild, lifeHK = pending.lifeHK - pending.count + index,
+		guild = pending.guild, lifeHK = pending.lifeHK - pending.count + index, alevel = pending.level,
 	}
 	for key, value in pairs(VictimFields(facts)) do record[key] = value end
 	return record
@@ -384,7 +392,7 @@ function Detect.OnKillsChanged()
 		for index = 1, delta do
 			Records.AppendOwn({
 				type = "K", t = Util.Now(), bucket = "b", how = "bg", guild = Identity.me.guild,
-				lifeHK = lifeHK - delta + index, sub = Get(GetSubZoneText),
+				lifeHK = lifeHK - delta + index, sub = Get(GetSubZoneText), alevel = MyLevel(),
 			})
 		end
 		if bgEntry then bgEntry.live = (bgEntry.live or 0) + delta end
@@ -399,7 +407,7 @@ function Detect.OnKillsChanged()
 	end
 	local pending = {
 		t = Util.Now(), clock = Util.Clock(), bucket = bucket, count = delta, lifeHK = lifeHK,
-		guild = Identity.me.guild, pos = Util.Position(), guid = Identity.me.guid,
+		guild = Identity.me.guild, pos = Util.Position(), guid = Identity.me.guid, level = MyLevel(),
 	}
 	local list = ns.db.pending
 	list[#list + 1] = pending
@@ -835,7 +843,8 @@ function Detect.OnPlayerDead()
 	local bucket = Bucket()
 	if not bucket then return end
 	-- The recap is readable in battlegrounds too; the position is not.
-	local death = { t = now, bucket = bucket, pos = Util.Position(), lifeHK = lastHK, sub = Get(GetSubZoneText), alive = alive }
+	local death = { t = now, bucket = bucket, pos = Util.Position(), lifeHK = lastHK, sub = Get(GetSubZoneText), alive = alive,
+		level = MyLevel() }
 	local attempt = 0
 	local function try()
 		attempt = attempt + 1
@@ -845,7 +854,7 @@ function Detect.OnPlayerDead()
 				local record = {
 					type = "D", t = death.t, bucket = death.bucket, lifeHK = death.lifeHK or Detect.ReadLifeHK() or 0,
 					mapID = death.pos.mapID, x = death.pos.x, y = death.pos.y, sub = death.bucket == "b" and death.sub or nil,
-					alive = death.alive,
+					alive = death.alive, alevel = death.level,
 				}
 				for key, value in pairs(fields) do record[key] = value end
 				Records.AppendOwn(record)

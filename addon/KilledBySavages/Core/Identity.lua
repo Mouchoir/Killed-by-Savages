@@ -17,8 +17,11 @@ ns.Identity = Identity
 local me = {}
 Identity.me = me
 
-local roster = { byCanon = {}, byTail = {}, count = 0, at = 0 }
+-- at: when the roster was last read; listAt: when the list it was read from
+-- came from the server.
+local roster = { byCanon = {}, byTail = {}, count = 0, at = 0, listAt = 0 }
 Identity.roster = roster
+local listCame = 0                -- when the server's last list came
 
 local ROSTER_MIN_GAP = 10
 -- Index of "speak in officer chat" in the rank permission table of the retail
@@ -110,7 +113,10 @@ function Identity.Refresh()
 	else
 		me.enemyFaction = nil
 	end
-	me.level = Get(UnitLevel, "player")
+	-- A level never goes down: one gained a moment ago (PLAYER_LEVEL_UP says
+	-- it) stays while the client still gives the one before.
+	local level = Get(UnitLevel, "player")
+	if type(me.level) ~= "number" or (type(level) == "number" and level > me.level) then me.level = level end
 	me.guild, me.rankName, me.rankIndex = Get(GetGuildInfo, "player")
 	if me.guild == SECRET then me.guild = nil end
 	me.bnet, me.bnetHash = BattleTagHash()
@@ -161,6 +167,9 @@ local function RosterChanges(old, new)
 	return changed, online
 end
 
+-- The event says whether the list is out of date and may be asked for again
+-- (outdated true) or has just come from the server (false), as the game's
+-- own guild window reads it: a level read in a list was true when it came.
 -- GUILD_ROSTER_UPDATE fires often; the roster is rebuilt at most every few
 -- seconds. An update that comes too soon is not lost: the roster is read
 -- once more when the gap is over, or a member who just joined or logged in
@@ -171,8 +180,9 @@ end
 -- bounties, the stats, the board, the podium, the news, the ranks, the
 -- journals in scope), RosterOnline when who is online alone did (the sync's
 -- footer, who has an outdated addon).
-function Identity.UpdateRoster(force)
+function Identity.UpdateRoster(force, outdated)
 	local now = Util.Now()
+	if outdated == false then listCame = now end
 	if not force and now - roster.at < ROSTER_MIN_GAP then
 		if not roster.pending then
 			roster.pending = true
@@ -192,7 +202,7 @@ function Identity.UpdateRoster(force)
 		end
 		return false
 	end
-	roster.at = now
+	roster.at, roster.listAt = now, listCame
 	local byCanon, byTail = {}, {}
 	for index = 1, count do
 		local values = Util.Call(GetGuildRosterInfo, index)
@@ -397,7 +407,7 @@ Identity.LevelOf = LevelOf
 local SEEN_FOR = 300             -- seconds a level seen stays good to use
 local SEEN_CAP = 200             -- players kept
 local SEEN_AGAIN = 2             -- seconds before a player seen is read again
-local seen = {}                  -- guid -> { level, con, at, guild, sex }
+local seen = {}                  -- guid -> { level, con, at, guild, sex, battle }
 local seenCount = 0
 
 -- The guild of an enemy player, kept from one session to the next: the
@@ -498,8 +508,13 @@ local function Remember(unit)
 	-- earlier look found stays when this one finds nothing.
 	local guild = GuildName(Get(GetGuildInfo, unit))
 	if guild then Identity.BookGuild(Util.Tail(guid), guild) end
-	seen[guid] = { level = level, con = Identity.Con(unit, level), at = Util.Clock(),
+	-- The game may raise a player's level in a battleground: one read there
+	-- (battle) says nothing outside.
+	local place = Util.Bucket()
+	seen[guid] = { level = level, con = Identity.Con(unit, level), at = Util.Clock(), battle = place == "bg",
 		guild = guild or (known and known.guild), sex = Identity.Sex(Get(UnitSex, unit)) or (known and known.sex) }
+	-- One that shows in the open world may be news for the guild (Levels).
+	if level > 0 and place == "world" then ns.Fire("EnemySeen", Util.Tail(guid), level) end
 end
 
 --------------------------------------------------------------------------------
@@ -694,7 +709,7 @@ function Identity.PlayerFacts(guid)
 	local last = seen[guid]
 	local recent = last and Util.Clock() - last.at <= SEEN_FOR
 	if type(facts.level) ~= "number" or facts.level == 0 then
-		if recent then
+		if recent and (not last.battle or Util.Bucket() == "bg") then
 			facts.level, facts.con, facts.levelSeen = last.level, last.con, true
 		end
 	end

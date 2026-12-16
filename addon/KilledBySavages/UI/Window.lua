@@ -1157,6 +1157,8 @@ local function OutdatedNow()
 end
 
 ns.Hook("StatsChanged", QueueRefresh)
+-- An enemy's level read in passing: its rows and its sheet show it.
+ns.Hook("LevelsChanged", QueueRefresh)
 ns.Hook("RosterUpdated", QueueRefresh)
 -- Who is online alone changed: the footer (members around, who is behind).
 ns.Hook("RosterOnline", OutdatedNow)

@@ -272,6 +272,12 @@ local function SendGuild(kind, text, priority)
 	return Enqueue({ kind = kind, text = text, channel = "GUILD", priority = priority or 1 })
 end
 
+-- Whether a word that can wait would go out at once, in nothing's way:
+-- nothing live waits in the queue, and the chat is open.
+function Sync.Quiet()
+	return not (queue[1] and queue[1].priority == 1) and not ChatBlocked()
+end
+
 -- A word to the guild from another module (the rule on ranks).
 function Sync.Say(kind, text, priority)
 	if not Identity.InGuild() then return false end
@@ -1388,8 +1394,8 @@ local function StorePage(sender, tail, page, text, vouch)
 		return false
 	end
 	local added = 0
-	-- The seqs the page added, for what reads only those (Stats, Bounty);
-	-- none when a line was replaced: then anything may have changed.
+	-- The seqs the page added or, from their author, replaced, for what
+	-- reads only those (Stats, Bounty).
 	local seqs, replaced = {}, false
 	-- For the bounties (1.0.12): what a relayer's page adds waits, held on
 	-- the word of the relayer if it vouched for it (fresh), else on nobody's
@@ -1487,7 +1493,7 @@ local function StorePage(sender, tail, page, text, vouch)
 	end
 	ns.Count("sync.pageStored")
 	pagesIn, lastPageAt = pagesIn + 1, Now()
-	if added > 0 then ns.Fire("JournalChanged", guid, not replaced and seqs or nil) end
+	if added > 0 then ns.Fire("JournalChanged", guid, seqs, replaced and "changed" or nil) end
 	-- A member who held nothing of the guild hears once that it is coming in.
 	if added > 0 and guid ~= Me().guid and heldAtLogin == 0 and not firstPagesSaid then
 		firstPagesSaid = true
@@ -1626,7 +1632,7 @@ local function ConfirmAuthor(tail, head, lifeHK)
 	if type(lifeHK) == "number" then author.confirmedLifeHK = lifeHK end
 	author.lastHello = Now()
 	if (author.head or 0) > head and not author.own then
-		local purged, kept, marked = 0, 0, 0
+		local purged, kept, marked = {}, 0, 0
 		for seq, text in pairs(author.log) do
 			if seq > head then
 				local record = Records.Decode(text)
@@ -1639,22 +1645,23 @@ local function ConfirmAuthor(tail, head, lifeHK)
 					author.provisional[seq] = true
 				else
 					author.log[seq] = nil
-					purged = purged + 1
+					purged[#purged + 1] = seq
 				end
 			end
 		end
-		if purged > 0 then
+		if purged[1] then
 			-- From what is left, packed pages included.
 			Records.Recount(author)
-			ns.Count("sync.purged", purged)
-			ns.Fire("JournalChanged", GuidOf(tail))
+			ns.Count("sync.purged", #purged)
+			ns.Fire("JournalChanged", GuidOf(tail), purged, "changed")
 		end
 		if kept > 0 then ns.Count("sync.keptForAuthor", kept) end
-		-- The stats count the records not confirmed yet: told when that changed.
-		if marked > 0 and purged == 0 then ns.Fire("JournalChanged", GuidOf(tail)) end
+		-- The stats count the records not confirmed yet: told when that changed,
+		-- and that no line did.
+		if marked > 0 and not purged[1] then ns.Fire("JournalChanged", GuidOf(tail), nil, "marks") end
 	elseif author.provisional then
 		author.provisional = nil
-		ns.Fire("JournalChanged", GuidOf(tail))
+		ns.Fire("JournalChanged", GuidOf(tail), nil, "marks")
 	end
 end
 
@@ -1928,13 +1935,24 @@ end
 -- Our own records, live
 --------------------------------------------------------------------------------
 
+local MAX_MESSAGE = 255            -- bytes of one addon message
+
+local function LiveLine(seq, text)
+	return ("R^%s^%d^%s"):format(Me().tail, seq, text)
+end
+
+-- Whether a line of our journal goes out whole in one message.
+function Sync.FitsLive(seq, text)
+	return #LiveLine(seq, text) <= MAX_MESSAGE
+end
+
 local function OnOwnRecord(guid, seq, text, _, source)
 	if guid ~= Me().guid or not Identity.InGuild() then return end
 	-- Imported history is not news: the hello that follows announces the
 	-- head and the guild takes the pages by whisper.
 	if source == "import" then return end
-	local message = ("R^%s^%d^%s"):format(Me().tail, seq, text)
-	if #message > 255 then
+	local message = LiveLine(seq, text)
+	if #message > MAX_MESSAGE then
 		-- A scoreboard with several guild teammates on it does not fit one
 		-- message. The guild is told our head instead, the way any holder
 		-- says it is ahead, and takes the page: versions before 1.0.4 dropped
@@ -1969,8 +1987,10 @@ local function EndRecovery(why)
 	local last = author and author.head and Records.Get(Me().guid, author.head)
 	local lifeAfter = last and Records.LifeAfter(last)
 	if author then
+		local marked = author.provisional ~= nil
 		author.provisional = nil
 		author.confirmedHead = author.head
+		if marked then ns.Fire("JournalChanged", Me().guid, nil, "marks") end
 	end
 	-- The records are ours again. Whatever the guild could not give back is
 	-- a counter record, which comes before the records held meanwhile so the

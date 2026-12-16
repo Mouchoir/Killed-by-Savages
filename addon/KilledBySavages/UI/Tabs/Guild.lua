@@ -6,6 +6,7 @@ local _, ns = ...
 -- and the name in its class colour followed by the level, as the kill feed
 -- writes it in the chat (the member's in grey, the enemy's in the colour
 -- the game rated it with, or the skull of a level it hid); no class column.
+-- Both levels are those of that moment, and stay: a card shows today's.
 -- A click on the enemy's name shows its numbers in the Hunt tab, anywhere
 -- else on the line the member's in the Characters tab.
 --
@@ -27,9 +28,26 @@ local COLUMNS = {
 	{ key = "enemyText", width = 226 }, { key = "zone", width = 158 },
 }
 
-local function MemberText(info)
+-- A line just come from a member on a version before 1.0.14: the next list
+-- of the guild may say its author's level then. The board is drawn again
+-- when it is read.
+local awaited = false
+ns.Hook("RosterRead", function()
+	if not awaited then return end
+	awaited = false
+	ns.UI.QueueRefresh()
+end)
+
+-- The level the author of a line had then, nil when nothing says it.
+local function LevelThen(item)
+	local level, later = Stats.LevelThen(item.author, item.record)
+	if later then awaited = true end
+	return level
+end
+
+local function MemberText(info, level)
 	local name = ns.Killfeed.Coloured(info.name or "?", info.class)
-	if type(info.level) == "number" and info.level > 0 then name = name .. (" %s(%d)|r"):format(GREY, info.level) end
+	if level then name = name .. (" %s(%d)|r"):format(GREY, level) end
 	return name
 end
 
@@ -53,7 +71,7 @@ local function FeedRows(period, bucket)
 		local record = item.record
 		local info = item.info
 		local row = {
-			t = item.t, time = Theme.Time(item.t), member = info.name, memberText = MemberText(info),
+			t = item.t, time = Theme.Time(item.t), member = info.name, memberText = MemberText(info, LevelThen(item)),
 			memberRace = info.race, memberSex = info.sex, provisional = item.provisional, rank = index,
 		}
 		if record.type == "K" then
@@ -161,7 +179,7 @@ local function SavagesRows(period, bucket)
 		local record, info = item.record, item.info
 		local row = {
 			t = item.t, time = Look.ShortTime(item.t), member = info.name, author = item.author, rank = index,
-			memberSpec = { race = info.race, sex = info.sex, class = info.class, name = info.name or "?", level = info.level },
+			memberSpec = { race = info.race, sex = info.sex, class = info.class, name = info.name or "?", level = LevelThen(item) },
 		}
 		if record.type == "K" then
 			row.kind = Blow(record)

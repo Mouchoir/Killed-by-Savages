@@ -104,8 +104,8 @@ ns.On("PLAYER_GUILD_UPDATE", function(unit)
 	ns.Fire("GuildChanged")
 end)
 
-ns.On("GUILD_ROSTER_UPDATE", function()
-	ns.Identity.UpdateRoster()
+ns.On("GUILD_ROSTER_UPDATE", function(outdated)
+	ns.Identity.UpdateRoster(false, Util.Safe(outdated))
 end)
 
 -- Enemy players' levels as they show, for a killer gone from sight when
@@ -166,11 +166,10 @@ local function Debug()
 		ns.Print(("officer flag check: client says %s, flag %d says %s, true flags [%s]"):format(
 			tostring(officer.isOfficer), 4, tostring(officer.byFlag), tostring(officer.trueFlags)))
 	end
-	ns.Print(("roster %d members, %d with a guid"):format(ns.Identity.roster.count, (function()
-		local n = 0
-		for _ in pairs(ns.Identity.roster.byTail) do n = n + 1 end
-		return n
-	end)()))
+	local roster, withGuid = ns.Identity.roster, 0
+	for _ in pairs(roster.byTail) do withGuid = withGuid + 1 end
+	ns.Print(("roster %d members, %d with a guid, as the server's list of %s"):format(roster.count, withGuid,
+		roster.listAt > 0 and Util.Stamp(roster.listAt, true) or "no known time"))
 	local keys = {}
 	for key in pairs(ns.db.counters) do keys[#keys + 1] = key end
 	table.sort(keys)

@@ -76,6 +76,7 @@ function Db.Init()
 	db.news = type(db.news) == "table" and db.news or {}                 -- the announcements of each guild, by guild name (see News)
 	db.newsRules = type(db.newsRules) == "table" and db.newsRules or {}  -- who may publish them, by guild name
 	db.enemyGuilds = type(db.enemyGuilds) == "table" and db.enemyGuilds or {}  -- enemy players' guilds seen this week, by GUID tail (see Identity)
+	db.levels = type(db.levels) == "table" and db.levels or {}           -- enemies' levels read in passing, not in a journal yet, by guild name (see Levels)
 	db.errors = db.errors or {}
 	db.counters = db.counters or {}
 	db.debug = db.debug or {}

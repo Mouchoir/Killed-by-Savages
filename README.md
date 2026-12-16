@@ -57,6 +57,20 @@ it was written (see `probe/`):
   character's own blow as deaths to a player: every 1.0.7 client leaves
   them out, whoever's journal holds them. The client fires PLAYER_DEAD
   twice at times: within a few seconds it is one death.
+- **An enemy's level** is one for the whole guild since 1.0.14: the highest
+  any member's client ever read, in a kill, a death, a price on its head, or
+  because a member met again, in the open world, an enemy the guild knows.
+  That member's board shows it at once, the others' within a few minutes. It
+  never goes down and it is the same on every list, card and bounty. One
+  read in a battleground is left out.
+- **The levels on a line of the Guild tab** are those of that moment, the
+  member's and its enemy's, and stay so: since 1.0.14 each kill and each
+  death carries its author's own level. A line from a version before, or an
+  imported one, does not say it: the member's level shows there only when it
+  was surely that one, since this client had already seen the member at it
+  and the guild's roster still gives it after the line; else none shows. The
+  enemy's shows when the member's client read it then, so never for a
+  battleground, which hides it.
 - **Battlegrounds**: enemies are secret inside, so each HK is recorded live
   with its time and subzone only. When the match ends the scoreboard becomes
   readable and is kept as a match record: your row, and the row of every
@@ -123,9 +137,10 @@ death of the guild in the world is a line of the chat, the member of the
 guild always first: "X
 (38) killed Y (41) (2-1)", "X (38) was killed by Y (41) (2-2)". The score
 is the member's kills on that enemy against the enemy's on the member, in
-the world. A name is followed by its level: the member's from the guild
-roster (its profile when the roster has none), the enemy's as the member's
-client read it at that kill or death, in the colour the game itself rated
+the world. A name is followed by its level: the member's as it was then
+(from a version before 1.0.14 the guild roster's, its profile's when the
+roster has none), the enemy's as the member's client read it at that kill or
+death, in the colour the game itself rated
 it with against the member (grey, green, yellow, orange or red, as on the
 target frame), and as the target frame's skull when the game hid it as too
 high. The addon rates nothing by itself: a level recorded by a version
@@ -667,7 +682,10 @@ Only hidden addon messages to your own guild (the guild channel and whispers
 to guild members), never chat text, and never anything outside the game:
 your kill and death records (time, the victim's or killer's name, class,
 race and level, how the game rated that level against your character, the
-map position, your lifetime honorable kill count), the
+map position, your lifetime honorable kill count and, since 1.0.14, your own
+level then), since 1.0.14 also the level of an enemy your guild knows when
+your client reads a higher one (the enemy's GUID and that level, at most one
+line every five minutes), the
 scoreboard rows of your battlegrounds, and your profile (character name,
 class, race, realm, level, the salted BattleTag hash, your display name, the
 role you chose for the character, which of your characters is your main,
